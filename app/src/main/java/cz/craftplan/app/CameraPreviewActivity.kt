@@ -74,6 +74,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -715,7 +716,7 @@ class CameraPreviewActivity : ComponentActivity() {
                         imageHeight >= CAMERA_FLOATING_SHUTTER_DP.dp
                     ) {
                         FloatingCameraShutter(
-                            modifier = Modifier.align(Alignment.TopStart),
+                            modifier = Modifier.align(AbsoluteAlignment.TopLeft),
                             position = floatingPosition,
                             travelWidthDp = layout.imageWidthDp - CAMERA_FLOATING_SHUTTER_DP,
                             travelHeightDp = layout.imageHeightDp - CAMERA_FLOATING_SHUTTER_DP,
