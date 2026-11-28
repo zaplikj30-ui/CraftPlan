@@ -1,5 +1,12 @@
 package cz.craftplan.app
 
+internal const val CAMERA_CONTROL_SIZE_DP = 64f
+internal const val CAMERA_CONTROL_EDGE_DP = 12f
+internal const val CAMERA_CONTROL_GAP_DP = 8f
+internal const val CAMERA_CONTROL_RAIL_DP = CAMERA_CONTROL_SIZE_DP + 2f * CAMERA_CONTROL_EDGE_DP
+internal const val CAMERA_CONTROLS_ROW_MIN_DP =
+    4f * CAMERA_CONTROL_SIZE_DP + 2f * CAMERA_CONTROL_EDGE_DP + 3f * CAMERA_CONTROL_GAP_DP
+
 /** Viewfinder layout in dp only, unrelated to photo pixels or measured dimensions. */
 internal data class CameraPreviewLayout(
     val sideControls: Boolean,
@@ -12,7 +19,7 @@ internal fun cameraPreviewLayout(widthDp: Float, heightDp: Float): CameraPreview
     require(widthDp.isFinite() && heightDp.isFinite() && widthDp >= 0f && heightDp >= 0f)
     val landscape = widthDp > heightDp
     val sideControls = landscape && widthDp >= 300f
-    val rail = minOf(56f, if (sideControls) widthDp else heightDp)
+    val rail = minOf(CAMERA_CONTROL_RAIL_DP, if (sideControls) widthDp else heightDp)
     val availableWidth = widthDp - if (sideControls) rail else 0f
     val availableHeight = heightDp - if (sideControls) 0f else rail
     val ratio = if (landscape) 4f / 3f else 3f / 4f

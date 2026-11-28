@@ -6,10 +6,18 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CameraPreviewLayoutTest {
+    @Test fun buttonRailFitsVisibleTouchTargetAndEdgePadding() {
+        assertEquals(64f, CAMERA_CONTROL_SIZE_DP, 0f)
+        assertEquals(12f, CAMERA_CONTROL_EDGE_DP, 0f)
+        assertEquals(8f, CAMERA_CONTROL_GAP_DP, 0f)
+        assertEquals(88f, CAMERA_CONTROL_RAIL_DP, 0f)
+        assertEquals(304f, CAMERA_CONTROLS_ROW_MIN_DP, 0f)
+    }
+
     @Test fun portraitPhoneUsesFullWidth() {
         val layout = cameraPreviewLayout(400f, 900f)
         assertFalse(layout.sideControls)
-        assertEquals(56f, layout.railDp, 0f)
+        assertEquals(88f, layout.railDp, 0f)
         assertEquals(400f, layout.imageWidthDp, .001f)
         assertEquals(533.3333f, layout.imageHeightDp, .001f)
     }
@@ -17,7 +25,7 @@ class CameraPreviewLayoutTest {
     @Test fun landscapePhoneUsesFullHeight() {
         val layout = cameraPreviewLayout(900f, 400f)
         assertTrue(layout.sideControls)
-        assertEquals(56f, layout.railDp, 0f)
+        assertEquals(88f, layout.railDp, 0f)
         assertEquals(533.3333f, layout.imageWidthDp, .001f)
         assertEquals(400f, layout.imageHeightDp, .001f)
     }
@@ -25,15 +33,15 @@ class CameraPreviewLayoutTest {
     @Test fun tabletReservesControlRailWithoutStretching() {
         val layout = cameraPreviewLayout(800f, 600f)
         assertTrue(layout.sideControls)
-        assertEquals(744f, layout.imageWidthDp, .001f)
-        assertEquals(558f, layout.imageHeightDp, .001f)
+        assertEquals(712f, layout.imageWidthDp, .001f)
+        assertEquals(534f, layout.imageHeightDp, .001f)
     }
 
     @Test fun narrowLandscapeWindowKeepsLandscapeAspect() {
         val layout = cameraPreviewLayout(280f, 200f)
         assertFalse(layout.sideControls)
-        assertEquals(192f, layout.imageWidthDp, .001f)
-        assertEquals(144f, layout.imageHeightDp, .001f)
+        assertEquals(149.33333f, layout.imageWidthDp, .001f)
+        assertEquals(112f, layout.imageHeightDp, .001f)
     }
 
     @Test fun zeroAndVerySmallWindowsNeverProduceNegativeSizes() {

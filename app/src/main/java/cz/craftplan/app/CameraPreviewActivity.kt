@@ -25,6 +25,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -40,11 +41,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.Button
-import androidx.compose.material3.IconButton
+import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
@@ -404,7 +407,7 @@ class CameraPreviewActivity : ComponentActivity() {
         BoxWithConstraints(modifier) {
             val layout = cameraPreviewLayout(maxWidth.value, maxHeight.value)
             val wide = layout.sideControls
-            val controlsFitHorizontally = maxWidth >= 192.dp
+            val controlsFitHorizontally = maxWidth.value >= CAMERA_CONTROLS_ROW_MIN_DP
             val rail = layout.railDp.dp
             val imageWidth = layout.imageWidthDp.dp
             val imageHeight = layout.imageHeightDp.dp
@@ -426,20 +429,23 @@ class CameraPreviewActivity : ComponentActivity() {
                         Text(
                             stringResource(if (failed) R.string.camera_x_unavailable else R.string.camera_x_waiting),
                             color = Color.White,
-                            modifier = Modifier.background(Color.Black).padding(12.dp),
+                            modifier = Modifier.widthIn(max = minOf(imageWidth, imageHeight))
+                                .rotate(iconRotation.toFloat())
+                                .background(Color.Black).padding(12.dp),
                         )
                     }
                 }
             }
             if (wide) {
                 Column(
-                    Modifier.align(Alignment.CenterEnd).width(rail).fillMaxHeight(),
+                    Modifier.align(Alignment.CenterEnd).width(rail).fillMaxHeight()
+                        .padding(vertical = CAMERA_CONTROL_EDGE_DP.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
+                    verticalArrangement = Arrangement.spacedBy(CAMERA_CONTROL_GAP_DP.dp),
                 ) {
                     Column(Modifier.weight(1f).verticalScroll(rememberScrollState()),
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center) {
+                        verticalArrangement = Arrangement.spacedBy(CAMERA_CONTROL_GAP_DP.dp, Alignment.CenterVertically)) {
                         switchButton()
                         torchButton()
                         gridButton()
@@ -448,8 +454,9 @@ class CameraPreviewActivity : ComponentActivity() {
                 }
             } else {
                 Row(
-                    Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(rail),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(rail)
+                        .padding(horizontal = CAMERA_CONTROL_EDGE_DP.dp),
+                    horizontalArrangement = Arrangement.spacedBy(CAMERA_CONTROL_GAP_DP.dp, Alignment.CenterHorizontally),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (controlsFitHorizontally) {
@@ -457,7 +464,10 @@ class CameraPreviewActivity : ComponentActivity() {
                         torchButton()
                         gridButton()
                     } else {
-                        Row(Modifier.weight(1f).horizontalScroll(rememberScrollState())) {
+                        Row(
+                            Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(CAMERA_CONTROL_GAP_DP.dp),
+                        ) {
                             switchButton()
                             torchButton()
                             gridButton()
@@ -563,12 +573,17 @@ private fun CameraIconButton(
         animationSpec = tween(durationMillis = 180),
         label = "camera icon orientation",
     )
-    IconButton(
+    FilledIconButton(
         onClick = onClick,
         enabled = enabled,
-        modifier = Modifier.size(48.dp).semantics { contentDescription = description },
+        shape = CircleShape,
+        colors = IconButtonDefaults.filledIconButtonColors(
+            containerColor = Color(0xFF383838),
+            disabledContainerColor = Color(0xFF242424),
+        ),
+        modifier = Modifier.size(CAMERA_CONTROL_SIZE_DP.dp).semantics { contentDescription = description },
     ) {
-        Canvas(Modifier.size(24.dp).rotate(animatedRotation)) {
+        Canvas(Modifier.size(32.dp).rotate(animatedRotation)) {
             val color = when {
                 !enabled -> Color.White.copy(alpha = 0.35f)
                 selected -> Color(0xFFFFD54F)
