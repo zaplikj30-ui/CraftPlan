@@ -7,6 +7,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.Surface
+import android.view.View
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.ComponentActivity
@@ -246,48 +247,74 @@ class CameraPreviewActivity : ComponentActivity() {
      * display coordinate space; CameraController manages its own use-case rotation.
      */
     @Composable
-    private fun cameraIconRotation(): Int {
-        var target by remember { mutableStateOf(0) }
-        DisposableEffect(Unit) {
+    private fun cameraIconRotation(preview: PreviewView): CameraRotationReading {
+        var reading by remember { mutableStateOf(CameraRotationReading(0, emptyList())) }
+        DisposableEffect(preview) {
             val manager = getSystemService(DisplayManager::class.java)
             val executor = ContextCompat.getMainExecutor(this@CameraPreviewActivity)
             var physicalRotation: Int? = null
             var provider: RotationProvider? = null
+            var rotationListener: RotationProvider.Listener? = null
             var listening = false
-            fun update() {
-                val screenRotation = display?.rotation ?: Surface.ROTATION_0
+            var generation = 0L
+            fun update(source: String) {
+                // Use the display of the actual viewfinder when attached, not a
+                // default portrait assumption during an activity/window transition.
+                val viewRotation = preview.display?.rotation
+                val activityRotation = display?.rotation
+                val screenRotation = viewRotation ?: activityRotation ?: return
                 val screenDegrees = surfaceDegrees(screenRotation)
                 val physicalDegrees = physicalRotation?.let(::surfaceDegrees) ?: screenDegrees
-                target = nearestCameraIconRotation(target, physicalDegrees, screenDegrees)
-            }
-            val rotationListener = RotationProvider.Listener { rotation ->
-                if (listening) {
-                    physicalRotation = rotation
-                    update()
+                val target = nearestCameraIconRotation(reading.degrees, physicalDegrees, screenDegrees)
+                // Bounded, temporary orientation-only evidence for the test camera.
+                // No image, capture ID, touch location, or other user data.
+                val line = "$source V=${viewRotation?.let(::surfaceDegrees) ?: "-"} " +
+                    "A=${activityRotation?.let(::surfaceDegrees) ?: "-"} " +
+                    "S=${physicalRotation?.let(::surfaceDegrees) ?: "-"} UI=${Math.floorMod(target, 360)}"
+                if (line != reading.events.lastOrNull() || target != reading.degrees) {
+                    reading = CameraRotationReading(target, (reading.events + line).takeLast(6))
                 }
             }
             val displayListener = object : DisplayManager.DisplayListener {
                 override fun onDisplayAdded(displayId: Int) = Unit
                 override fun onDisplayRemoved(displayId: Int) = Unit
                 override fun onDisplayChanged(displayId: Int) {
-                    if (listening) update()
+                    if (listening && displayId == (preview.display ?: display)?.displayId) update("display")
                 }
+            }
+            val attachListener = object : View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(v: View) {
+                    if (listening) update("attach")
+                }
+                override fun onViewDetachedFromWindow(v: View) = Unit
             }
             fun start() {
                 if (listening) return
                 listening = true
-                // A fresh provider delivers the first available sample on each resume.
+                val session = ++generation
                 physicalRotation = null
-                update()
+                update("resume")
                 manager?.registerDisplayListener(displayListener, Handler(Looper.getMainLooper()))
                 val next = RotationProvider(this@CameraPreviewActivity)
-                if (next.addListener(executor, rotationListener)) provider = next
+                val listener = RotationProvider.Listener { rotation ->
+                    // A callback queued by a previous resume must not affect this one.
+                    if (listening && generation == session) {
+                        physicalRotation = rotation
+                        update("sensor")
+                    }
+                }
+                if (next.addListener(executor, listener)) {
+                    provider = next
+                    rotationListener = listener
+                }
             }
             fun stop() {
                 if (!listening) return
                 listening = false
-                provider?.removeListener(rotationListener)
+                generation++
+                rotationListener?.let { provider?.removeListener(it) }
                 provider = null
+                rotationListener = null
                 manager?.unregisterDisplayListener(displayListener)
             }
             val observer = LifecycleEventObserver { _, event ->
@@ -297,13 +324,15 @@ class CameraPreviewActivity : ComponentActivity() {
                     else -> Unit
                 }
             }
+            preview.addOnAttachStateChangeListener(attachListener)
             lifecycle.addObserver(observer)
             onDispose {
                 lifecycle.removeObserver(observer)
+                preview.removeOnAttachStateChangeListener(attachListener)
                 stop()
             }
         }
-        return target
+        return reading
     }
 
     @Composable
@@ -475,7 +504,8 @@ class CameraPreviewActivity : ComponentActivity() {
             }
         }
 
-        val iconRotation = cameraIconRotation()
+        val orientationReading = cameraIconRotation(preview)
+        val iconRotation = orientationReading.degrees
         val zoom = zoomState
         val zoomPresets = if (zoom == null) emptyList() else cameraZoomPresets(zoom.minZoomRatio, zoom.maxZoomRatio)
         val zoomButtons: @Composable () -> Unit = {
@@ -803,6 +833,7 @@ class CameraPreviewActivity : ComponentActivity() {
                 saving = settingsSaving,
                 error = settingsError,
                 rotationDegrees = iconRotation,
+                orientationEvents = orientationReading.events,
                 onGridChange = { next ->
                     if (next != showGrid) saveGuidePreference("show_grid", next) { showGrid = next }
                 },
@@ -828,6 +859,7 @@ private fun CameraSettingsDialog(
     saving: Boolean,
     error: Boolean,
     rotationDegrees: Int,
+    orientationEvents: List<String>,
     onGridChange: (Boolean) -> Unit,
     onCenterChange: (Boolean) -> Unit,
     onDismiss: () -> Unit,
@@ -909,6 +941,13 @@ private fun CameraSettingsDialog(
                             modifier = Modifier.semantics { contentDescription = floatingLabel },
                         )
                     }
+                    if (BuildConfig.ENABLE_STRESS_TOOLS && orientationEvents.isNotEmpty()) {
+                        Text(
+                            stringResource(R.string.camera_x_orientation_diagnostics) + "\n" +
+                                orientationEvents.joinToString("\n"),
+                            style = MaterialTheme.typography.labelSmall,
+                        )
+                    }
                     if (saving) Text(stringResource(R.string.camera_x_settings_saving))
                     if (error) Text(
                         stringResource(R.string.camera_x_settings_failed),
@@ -933,6 +972,8 @@ private fun surfaceDegrees(rotation: Int): Int = when (rotation) {
     Surface.ROTATION_270 -> 270
     else -> 0
 }
+
+private data class CameraRotationReading(val degrees: Int, val events: List<String>)
 
 private data class FocusMarker(val point: Offset, val state: Int)
 

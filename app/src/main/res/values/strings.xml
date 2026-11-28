@@ -36,6 +36,7 @@
     <string name="camera_x_torch_failed">Světlo se nepodařilo přepnout.</string>
     <string name="camera_x_torch_label">Trvalé světlo</string>
     <string name="camera_x_floating_shutter">Plovoucí spoušť</string>
+    <string name="camera_x_orientation_diagnostics">Orientace – dočasná diagnostika (V: náhled, A: aktivita, S: senzor, UI: ikony)</string>
     <string name="camera_x_flash_off">Blesk vypnutý</string>
     <string name="camera_x_flash_on">Blesk zapnutý při focení</string>
     <string name="camera_x_flash_auto">Automatický blesk</string>
