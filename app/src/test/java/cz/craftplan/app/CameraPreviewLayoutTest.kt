@@ -12,7 +12,7 @@ class CameraPreviewLayoutTest {
         assertEquals(12f, CAMERA_CONTROL_SIDE_MARGIN_DP, 0f)
         assertEquals(8f, CAMERA_CONTROL_GAP_DP, 0f)
         assertEquals(120f, CAMERA_CONTROL_RAIL_DP, 0f)
-        assertEquals(304f, CAMERA_CONTROLS_ROW_MIN_DP, 0f)
+        assertEquals(376f, CAMERA_CONTROLS_ROW_MIN_DP, 0f)
     }
 
     @Test fun portraitPhoneUsesFullWidth() {

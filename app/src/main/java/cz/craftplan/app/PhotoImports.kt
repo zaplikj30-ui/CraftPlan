@@ -166,6 +166,7 @@ internal class PhotoImports(
 
     suspend fun stageCapture(id: PhotoId): ImportCandidate = captureLock.withLock {
         storagePhase(StoragePhase.CAMERA_CAPTURE) {
+            requireCaptureIdle(id)
             transactions.read { check(head(id.documentId)?.revisionId == null && !hasRevisions(id.documentId)) }
             check(staging.rejectedCapture(id) == null)
             val existing = captureCandidate(id)
@@ -294,6 +295,7 @@ internal class PhotoImports(
 
     suspend fun discardCaptureSource(source: CaptureSource, digest: String) = captureLock.withLock {
         val id = source.photoId
+        requireCaptureIdle(id)
         val candidate = ImportCandidate(id, digest)
         transactions.write {
             val hasPendingPublication = head(id.documentId)?.revisionId == null && catalog.exists(id.name)
@@ -317,6 +319,7 @@ internal class PhotoImports(
 
     private suspend fun finishCaptureRejection(candidate: ImportCandidate) {
         val id = candidate.photoId
+        requireCaptureIdle(id)
         transactions.write {
             if (head(id.documentId) != null || hasRevisions(id.documentId) || catalog.exists(id.name)) {
                 throw ImportValidationFailure(ImportRejection.CAMERA_SOURCE_PROTECTED)
@@ -334,6 +337,10 @@ internal class PhotoImports(
             staging.remove(candidate)
             staging.clearCaptureRejection(id)
         }
+    }
+
+    private fun requireCaptureIdle(id: PhotoId) {
+        if (BuiltInCaptureWrites.contains(id)) throw ImportValidationFailure(ImportRejection.CAMERA_OUTPUT_WRITING)
     }
 
     private fun checkCaptureBytes(candidate: ImportCandidate) {

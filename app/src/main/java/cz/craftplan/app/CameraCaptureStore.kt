@@ -43,6 +43,7 @@ internal class CameraCaptureStore(
     }
 
     fun <T> readOutput(id: PhotoId, read: (FileInputStream) -> T): T {
+        requireNoBuiltInWriter(id)
         val output = file(id)
         if (!Files.isRegularFile(output.toPath(), NOFOLLOW_LINKS)) throw FileNotFoundException()
         return FileInputStream(output).use {
@@ -64,6 +65,7 @@ internal class CameraCaptureStore(
     }
 
     fun discardEmpty(id: PhotoId) {
+        requireNoBuiltInWriter(id)
         val output = file(id).toPath()
         if (Files.isRegularFile(output, NOFOLLOW_LINKS) && Files.size(output) == 0L) remove(id)
     }
@@ -100,6 +102,7 @@ internal class CameraCaptureStore(
     }
 
     fun removeApprovedOutput(id: PhotoId, digest: String) {
+        requireNoBuiltInWriter(id)
         if (hasOutput(id)) {
             if (!matches(id, digest)) throw ImportValidationFailure(ImportRejection.CAMERA_OUTPUT_CHANGED)
             Files.deleteIfExists(file(id).toPath())
@@ -109,7 +112,12 @@ internal class CameraCaptureStore(
     }
 
     fun remove(id: PhotoId) {
+        requireNoBuiltInWriter(id)
         if (Files.deleteIfExists(file(id).toPath())) syncDirectory(directory)
+    }
+
+    private fun requireNoBuiltInWriter(id: PhotoId) {
+        if (BuiltInCaptureWrites.contains(id)) throw ImportValidationFailure(ImportRejection.CAMERA_OUTPUT_WRITING)
     }
 
     private fun file(id: PhotoId): File = File(directory, outputName(id))
@@ -117,6 +125,11 @@ internal class CameraCaptureStore(
     companion object {
         const val DIRECTORY = "camera-output"
         fun outputFile(filesDir: File, id: PhotoId): File = File(File(filesDir, DIRECTORY), outputName(id))
+
+        fun unusedOutputFile(filesDir: File, id: PhotoId): File = outputFile(filesDir, id).also {
+            val attrs = Files.readAttributes(it.toPath(), BasicFileAttributes::class.java, NOFOLLOW_LINKS)
+            check(attrs.isRegularFile && attrs.size() == 0L)
+        }
 
         private fun outputName(id: PhotoId): String {
             require(id != PhotoId.SYNTHETIC_WORKBENCH)

@@ -154,6 +154,20 @@ class MainActivity : ComponentActivity() {
         return true
     }
 
+    private fun requestBuiltInPhoto() {
+        val request = SystemCameraRequest(
+            editorState.importPreview?.candidate.takeIf { editorState.ordinaryCameraReview },
+        )
+        if (!BuildConfig.ENABLE_STRESS_TOOLS || !matchesSystemPhotoRequest(request)) return
+        if (editorState.ordinaryCameraReview &&
+            checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED
+        ) {
+            Toast.makeText(this, R.string.camera_permission_denied, Toast.LENGTH_SHORT).show()
+            return
+        }
+        editorState.requestCapture { id -> systemCamera.launch(id, builtIn = true) }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // Consume a user-armed recording before setContent, once per new ViewModel.
@@ -166,7 +180,7 @@ class MainActivity : ComponentActivity() {
             val colors = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()
             MaterialTheme(colorScheme = colors) {
                 CraftPlan(
-                    editorState, window, onCapture = ::requestSystemPhoto,
+                    editorState, window, onCapture = ::requestSystemPhoto, onBuiltInCapture = ::requestBuiltInPhoto,
                     onStopCameraWait = systemCamera::stopWaiting,
                 )
             }
@@ -557,7 +571,20 @@ internal class PhotoEditorState(application: Application) : AndroidViewModel(app
         }
     }
 
-    fun cameraResult(id: PhotoId, success: Boolean, mode: CameraResultMode) {
+    fun interruptedBuiltInCapture(writeFailed: Boolean) {
+        // A canceled Activity result does not prove CameraX finished writing.
+        // Keep the reserved output for the existing recovery flow.
+        if (writeFailed) {
+            newPhotoFailed = true
+            importDiagnostic = "CAMERA_CAPTURE / BUILT_IN_WRITE_FAILED"
+        }
+        refreshImports()
+    }
+
+    var builtInCameraReview by mutableStateOf(false)
+        private set
+
+    fun cameraResult(id: PhotoId, success: Boolean, mode: CameraResultMode, builtIn: Boolean) {
         try {
             revokeCameraOutput(getApplication(), id)
         } catch (error: Exception) {
@@ -570,19 +597,20 @@ internal class PhotoEditorState(application: Application) : AndroidViewModel(app
                 withContext(Dispatchers.IO) { storage.imports.finishCanceledCapture(id) }
             }
         } else if (cameraPreviewId == null && importCandidate == null) {
-            loadCameraResult(id, mode, fresh = true)
+            loadCameraResult(id, mode, fresh = true, builtIn = builtIn)
         }
     }
 
     fun previewCapture(id: PhotoId) = loadCameraResult(id, CameraResultMode.CRAFTPLAN_PREVIEW)
 
-    private fun loadCameraResult(id: PhotoId, mode: CameraResultMode, fresh: Boolean = false) {
+    private fun loadCameraResult(id: PhotoId, mode: CameraResultMode, fresh: Boolean = false, builtIn: Boolean = false) {
         if (captureInFlight == id) return
         runImport(StoragePhase.CAMERA_CAPTURE) {
             cameraReviewHidden = mode == CameraResultMode.DIRECT_AFTER_SUCCESS
             try {
                 clearImportPreview()
                 cameraPreviewId = id
+                builtInCameraReview = builtIn
                 try {
                     val candidate = withContext(Dispatchers.IO) {
                         revokeCameraOutput(getApplication(), id)
@@ -748,6 +776,7 @@ internal class PhotoEditorState(application: Application) : AndroidViewModel(app
         importCandidate = null
         failedImportDiscardCandidate = null
         cameraPreviewId = null
+        builtInCameraReview = false
         captureSources = emptyList()
         selectedCaptureSource = null
         selectedCaptureDigest = null
@@ -1361,7 +1390,8 @@ internal fun EditorDialogStatusBarEffect(hidden: Boolean) {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CraftPlan(
-    editorState: PhotoEditorState, window: Window, onCapture: () -> Unit, onStopCameraWait: () -> Unit,
+    editorState: PhotoEditorState, window: Window, onCapture: () -> Unit,
+    onBuiltInCapture: () -> Unit, onStopCameraWait: () -> Unit,
 ) {
     val photo = editorState.photo
     val photoOpen = photo != null
@@ -1519,7 +1549,7 @@ private fun CraftPlan(
                     Text(stringResource(R.string.document_open_failed))
                     Text(stringResource(R.string.document_storage_diagnostic, code))
                 }
-                PhotoImportControls(editorState, onCapture, onStopCameraWait)
+                PhotoImportControls(editorState, onCapture, onBuiltInCapture, onStopCameraWait)
                 if (BuildConfig.ENABLE_STRESS_TOOLS) HomeDiagnosticMenu(editorState)
                 val number = BuildConfig.M1_BUILD_NUMBER
                 Text(

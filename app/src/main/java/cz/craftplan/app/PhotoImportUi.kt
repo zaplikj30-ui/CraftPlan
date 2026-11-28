@@ -1,7 +1,6 @@
 package cz.craftplan.app
 
 import android.content.ActivityNotFoundException
-import android.content.Intent
 import android.graphics.Bitmap
 import android.widget.Toast
 import android.view.ViewTreeObserver
@@ -100,7 +99,9 @@ internal fun CameraPreviewSetting(state: PhotoEditorState, enabled: Boolean = tr
 }
 
 @Composable
-internal fun PhotoImportControls(state: PhotoEditorState, onCapture: () -> Unit, onStopCameraWait: () -> Unit) {
+internal fun PhotoImportControls(
+    state: PhotoEditorState, onCapture: () -> Unit, onBuiltInCapture: () -> Unit, onStopCameraWait: () -> Unit,
+) {
     val pickerContext = LocalContext.current
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         state.diagnostics.finishExternalImportPicker()
@@ -115,9 +116,7 @@ internal fun PhotoImportControls(state: PhotoEditorState, onCapture: () -> Unit,
     CameraPreviewSetting(state, enabled && state.captureInFlight == null)
     if (BuildConfig.ENABLE_STRESS_TOOLS) {
         TextButton(
-            onClick = {
-                pickerContext.startActivity(Intent(pickerContext, CameraPreviewActivity::class.java))
-            },
+            onClick = onBuiltInCapture,
             enabled = enabled && state.captureInFlight == null &&
                 state.cameraPreviewId == null && state.importCandidate == null,
         ) {
@@ -484,7 +483,8 @@ internal fun PhotoImportControls(state: PhotoEditorState, onCapture: () -> Unit,
                     }
                 },
                 retake = if (ordinary) ReviewAction(R.string.camera_retake,
-                    enabled && state.captureInFlight == null, onCapture) else null,
+                    enabled && state.captureInFlight == null,
+                    if (state.builtInCameraReview) onBuiltInCapture else onCapture) else null,
                 discard = if (canDiscard || pagingImport)
                     reviewAction(discardLabel, canDiscard && reviewEnabled) { confirmDiscard = true } else null,
                 confirm = reviewAction(confirmLabel, reviewEnabled && shown != null && !shown.sourceDamaged) {

@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.result.ActivityResultLauncher
+import androidx.activity.result.contract.ActivityResultContract
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.FileProvider
 import androidx.lifecycle.Lifecycle
@@ -30,14 +31,28 @@ private class TakeFullPhoto : ActivityResultContracts.TakePicture() {
     }
 }
 
+internal const val BUILT_IN_CAPTURE_ID = "cz.craftplan.app.capture_id"
+// CANCELED also covers a destroyed Activity or a failed writer; only this code proves no writer started.
+internal const val BUILT_IN_UNUSED = android.app.Activity.RESULT_FIRST_USER
+internal const val BUILT_IN_WRITE_FAILED = android.app.Activity.RESULT_FIRST_USER + 1
+
+private class TakePhoto(private val builtIn: Boolean) : ActivityResultContract<PhotoId, Int>() {
+    override fun createIntent(context: Context, input: PhotoId): Intent =
+        if (builtIn) Intent(context, CameraPreviewActivity::class.java).putExtra(BUILT_IN_CAPTURE_ID, input.name)
+        else TakeFullPhoto().createIntent(context, cameraUri(context, input))
+
+    override fun parseResult(resultCode: Int, intent: Intent?): Int = resultCode
+}
+
 /** Result keys belong to an attempt, so a late result can never be attached to a different photo. */
 internal class SystemPhotoCamera(
     private val activity: ComponentActivity,
     private val state: PhotoEditorState,
 ) {
     private var active: PhotoId? = null
-    private var launcher: ActivityResultLauncher<Uri>? = null
+    private var launcher: ActivityResultLauncher<PhotoId>? = null
     private var mode = CameraResultMode.CRAFTPLAN_PREVIEW
+    private var builtIn = false
 
     fun restore(saved: Bundle?) {
         val name = saved?.getString(SavedAttempt) ?: run {
@@ -51,23 +66,26 @@ internal class SystemPhotoCamera(
         }
         val restoredMode = if (saved.getBoolean(SavedDirectMode)) CameraResultMode.DIRECT_AFTER_SUCCESS
             else CameraResultMode.CRAFTPLAN_PREVIEW
-        if (id == null) state.updateCaptureInFlight(null) else register(id, restoredMode)
+        if (id == null) state.updateCaptureInFlight(null) else register(id, restoredMode, saved.getBoolean(SavedBuiltIn))
     }
 
     fun save(out: Bundle) {
         out.putString(SavedAttempt, active?.name)
         out.putBoolean(SavedDirectMode, mode == CameraResultMode.DIRECT_AFTER_SUCCESS)
+        out.putBoolean(SavedBuiltIn, builtIn)
     }
 
-    fun launch(id: PhotoId, resultMode: CameraResultMode = CameraResultMode.CRAFTPLAN_PREVIEW) {
+    fun launch(
+        id: PhotoId, resultMode: CameraResultMode = CameraResultMode.CRAFTPLAN_PREVIEW, builtIn: Boolean = false,
+    ) {
         if (!activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
             state.cameraLaunchFailed(id, "CAMERA_CAPTURE / LAUNCH_INTERRUPTED")
             return
         }
         try {
             abandon()
-            register(id, resultMode)
-            checkNotNull(launcher).launch(cameraUri(activity, id))
+            register(id, resultMode, builtIn)
+            checkNotNull(launcher).launch(id)
         } catch (error: Exception) {
             if (active == id) {
                 unregister()
@@ -91,16 +109,22 @@ internal class SystemPhotoCamera(
         state.updateCaptureInFlight(null)
     }
 
-    private fun register(id: PhotoId, resultMode: CameraResultMode) {
+    private fun register(id: PhotoId, resultMode: CameraResultMode, builtIn: Boolean) {
         active = id
-        mode = resultMode
+        val confirmationMode = if (builtIn) CameraResultMode.CRAFTPLAN_PREVIEW else resultMode
+        mode = confirmationMode
+        this.builtIn = builtIn
         state.updateCaptureInFlight(id)
         // Use the attempt key also when the Activity is recreated over the system camera.
-        val registered = activity.activityResultRegistry.register("take-photo-${id.name}", TakeFullPhoto()) { ok ->
+        val registered = activity.activityResultRegistry.register("take-photo-${id.name}", TakePhoto(builtIn)) { code ->
             if (active == id) {
                 unregister()
                 state.updateCaptureInFlight(null)
-                state.cameraResult(id, ok, resultMode)
+                if (!builtIn || code == android.app.Activity.RESULT_OK || code == BUILT_IN_UNUSED) {
+                    state.cameraResult(id, code == android.app.Activity.RESULT_OK, confirmationMode, builtIn)
+                } else {
+                    state.interruptedBuiltInCapture(code == BUILT_IN_WRITE_FAILED)
+                }
             }
         }
         // A pending result can be delivered synchronously by register().
@@ -115,6 +139,7 @@ internal class SystemPhotoCamera(
 
     private companion object {
         const val SavedAttempt = "craftplan.system_camera_attempt"
+        const val SavedBuiltIn = "craftplan.built_in_camera"
         const val SavedDirectMode = "craftplan.system_camera_direct"
     }
 }

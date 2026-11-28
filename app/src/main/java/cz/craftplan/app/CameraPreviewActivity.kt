@@ -8,11 +8,15 @@ import android.os.Handler
 import android.os.Looper
 import android.view.Surface
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageCapture
+import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.TorchState
 import androidx.camera.view.CameraController
 import androidx.camera.view.LifecycleCameraController
@@ -86,16 +90,21 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.Observer
+import androidx.lifecycle.ViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * M1 preview-only step. No shutter, output path, import attempt or document state.
- * Keep the camera tied to this non-exported Activity, not the editor ViewModel.
+ * CameraX writes only the private output reserved by the caller.
+ * The editor owns verification, review and confirmation.
  */
 class CameraPreviewActivity : ComponentActivity() {
+    private val captureSession by viewModels<BuiltInCaptureSession>()
+    private val shutter get() = captureSession.shutter
+    private var writing by mutableStateOf(false)
+    private lateinit var attempt: PhotoId
     private var permitted by mutableStateOf(false)
     private val permission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
         permitted = hasCameraPermission()
@@ -107,14 +116,19 @@ class CameraPreviewActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (!BuildConfig.ENABLE_STRESS_TOOLS) {
+        val id = intent.getStringExtra(BUILT_IN_CAPTURE_ID)?.let { runCatching { PhotoId(it) }.getOrNull() }
+        if (!BuildConfig.ENABLE_STRESS_TOOLS || id == null || id == PhotoId.SYNTHETIC_WORKBENCH ||
+            shutter.started || savedInstanceState?.getBoolean("capture_started") == true
+        ) {
             finish()
             return
         }
+        attempt = id
         permitted = hasCameraPermission()
         enableEdgeToEdge()
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
+                BackHandler { if (!writing) closeCamera() }
                 Box(Modifier.fillMaxSize().background(Color.Black)) {
                     if (permitted) {
                         LivePreview(
@@ -136,7 +150,7 @@ class CameraPreviewActivity : ComponentActivity() {
                                     Text(stringResource(R.string.camera_x_permission))
                                 }
                             }
-                            Button(onClick = { finish() }, modifier = Modifier.fillMaxWidth()) {
+                            Button(onClick = ::closeCamera, modifier = Modifier.fillMaxWidth()) {
                                 Text(stringResource(R.string.camera_x_close))
                             }
                         }
@@ -145,6 +159,48 @@ class CameraPreviewActivity : ComponentActivity() {
             }
         }
         if (!permitted && savedInstanceState == null) permission.launch(Manifest.permission.CAMERA)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean("capture_started", shutter.started)
+        super.onSaveInstanceState(outState)
+    }
+
+    override fun onDestroy() {
+        if (shutter.started) shutter.interrupt()
+        super.onDestroy()
+    }
+
+    private fun closeCamera() {
+        if (writing) return
+        if (!shutter.started) setResult(BUILT_IN_UNUSED)
+        finish()
+    }
+
+    private fun takePhoto(controller: LifecycleCameraController) {
+        if (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) || isFinishing ||
+            isDestroyed || !hasCameraPermission() || !shutter.begin()
+        ) return
+        writing = true
+        val lease = BuiltInCaptureWrites.claim(attempt)
+        fun deliver(code: Int) {
+            lease?.close()
+            if (!shutter.complete() || isDestroyed || isFinishing) return
+            setResult(code)
+            finish()
+        }
+        try {
+            checkNotNull(lease)
+            val target = CameraCaptureStore.unusedOutputFile(filesDir, attempt)
+            // CameraController applies physical target rotation and front-preview mirroring via EXIF.
+            controller.takePicture(ImageCapture.OutputFileOptions.Builder(target).build(),
+                ContextCompat.getMainExecutor(this), object : ImageCapture.OnImageSavedCallback {
+                    override fun onImageSaved(results: ImageCapture.OutputFileResults) = deliver(RESULT_OK)
+                    override fun onError(exception: ImageCaptureException) = deliver(BUILT_IN_WRITE_FAILED)
+                })
+        } catch (_: Exception) {
+            deliver(BUILT_IN_WRITE_FAILED)
+        }
     }
 
     override fun onResume() {
@@ -336,8 +392,8 @@ class CameraPreviewActivity : ComponentActivity() {
                                     canSwitch = back && front
                                     controller.cameraSelector = if (back) CameraSelector.DEFAULT_BACK_CAMERA
                                         else CameraSelector.DEFAULT_FRONT_CAMERA
-                                    // Configure the future photo use case, but do not call takePicture.
                                     controller.setEnabledUseCases(CameraController.IMAGE_CAPTURE)
+                                    controller.setImageCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
                                     controller.setPinchToZoomEnabled(true)
                                     controller.setTapToFocusEnabled(true)
                                     controller.bindToLifecycle(this@CameraPreviewActivity)
@@ -371,9 +427,9 @@ class CameraPreviewActivity : ComponentActivity() {
                 description = stringResource(R.string.camera_x_switch),
                 glyph = CameraGlyph.SWITCH,
                 rotationDegrees = iconRotation,
-                enabled = controller != null && streaming && !failed && canSwitch && !torchPending,
+                enabled = controller != null && streaming && !failed && canSwitch && !torchPending && !writing,
                 onClick = {
-                    if (controller != null && active && streaming && !failed && canSwitch && !torchPending) {
+                    if (controller != null && active && streaming && !failed && canSwitch && !torchPending && !writing) {
                         try {
                             val next = if (facingBack) CameraSelector.DEFAULT_FRONT_CAMERA
                                 else CameraSelector.DEFAULT_BACK_CAMERA
@@ -395,9 +451,9 @@ class CameraPreviewActivity : ComponentActivity() {
                 glyph = CameraGlyph.TORCH,
                 rotationDegrees = iconRotation,
                 selected = torchOn,
-                enabled = controller != null && streaming && !failed && hasFlash && !torchPending,
+                enabled = controller != null && streaming && !failed && hasFlash && !torchPending && !writing,
                 onClick = {
-                    if (controller != null && active && streaming && !failed && hasFlash && !torchPending) {
+                    if (controller != null && active && streaming && !failed && hasFlash && !torchPending && !writing) {
                         torchPending = true
                         try {
                             val result = controller.enableTorch(!torchOn)
@@ -426,7 +482,8 @@ class CameraPreviewActivity : ComponentActivity() {
                 description = stringResource(R.string.camera_x_settings),
                 glyph = CameraGlyph.SETTINGS,
                 rotationDegrees = iconRotation,
-                onClick = { settingsError = false; settingsOpen = true },
+                enabled = !writing,
+                onClick = { if (!writing) { settingsError = false; settingsOpen = true } },
             )
         }
         val closeButton: @Composable () -> Unit = {
@@ -434,7 +491,17 @@ class CameraPreviewActivity : ComponentActivity() {
                 description = stringResource(R.string.camera_x_close),
                 glyph = CameraGlyph.CLOSE,
                 rotationDegrees = iconRotation,
-                onClick = { finish() },
+                enabled = !writing,
+                onClick = ::closeCamera,
+            )
+        }
+        val shutterButton: @Composable () -> Unit = {
+            CameraIconButton(
+                description = stringResource(if (writing) R.string.camera_x_writing else R.string.camera_x_shutter),
+                glyph = CameraGlyph.SHUTTER,
+                rotationDegrees = iconRotation,
+                enabled = controller != null && active && streaming && !failed && !torchPending && !writing,
+                onClick = { if (controller != null && active && streaming && !failed && !torchPending && !writing) takePhoto(controller) },
             )
         }
 
@@ -456,7 +523,8 @@ class CameraPreviewActivity : ComponentActivity() {
                 bottom = if (wide) 0.dp else rail,
             )) {
                 Box(
-                    Modifier.align(Alignment.Center).size(imageWidth, imageHeight)
+                    Modifier.align(if (wide) Alignment.CenterStart else Alignment.TopCenter)
+                        .size(imageWidth, imageHeight)
                         .onSizeChanged { focus = null },
                     contentAlignment = Alignment.Center,
                 ) {
@@ -491,6 +559,7 @@ class CameraPreviewActivity : ComponentActivity() {
                         torchButton()
                         settingsButton()
                     }
+                    shutterButton()
                     closeButton()
                 }
             } else {
@@ -515,6 +584,7 @@ class CameraPreviewActivity : ComponentActivity() {
                             settingsButton()
                         }
                     }
+                    shutterButton()
                     closeButton()
                 }
             }
@@ -614,6 +684,10 @@ private fun CameraSettingsDialog(
     }
 }
 
+internal class BuiltInCaptureSession : ViewModel() {
+    val shutter = BuiltInShutter()
+}
+
 private fun surfaceDegrees(rotation: Int): Int = when (rotation) {
     Surface.ROTATION_90 -> 90
     Surface.ROTATION_180 -> 180
@@ -692,9 +766,9 @@ private fun CameraGuideOverlay(showGrid: Boolean, showCenter: Boolean) {
     }
 }
 
-private enum class CameraGlyph { SWITCH, TORCH, SETTINGS, CLOSE }
+private enum class CameraGlyph { SWITCH, TORCH, SETTINGS, CLOSE, SHUTTER }
 
-/** Compact, accessible controls; no shutter is shown in this preview-only step. */
+/** Compact, accessible camera controls. */
 @Composable
 private fun CameraIconButton(
     description: String,
@@ -732,6 +806,11 @@ private fun CameraIconButton(
                 drawLine(color, Offset(w*x1, h*y1), Offset(w*x2, h*y2), strokeWidth = stroke)
             }
             when (glyph) {
+                CameraGlyph.SHUTTER -> {
+                    val radius = size.minDimension / 2f
+                    drawCircle(color, radius * 0.9f, center, style = Stroke(stroke))
+                    drawCircle(color, radius * 0.63f, center)
+                }
                 CameraGlyph.SWITCH -> {
                     drawArc(color, 205f, 145f, false, Offset(w*.12f,h*.12f),
                         Size(w*.76f,h*.76f), style = Stroke(stroke))

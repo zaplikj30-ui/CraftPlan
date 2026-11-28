@@ -6,7 +6,7 @@ internal const val CAMERA_CONTROL_SIDE_MARGIN_DP = 12f
 internal const val CAMERA_CONTROL_GAP_DP = 8f
 internal const val CAMERA_CONTROL_RAIL_DP = CAMERA_CONTROL_SIZE_DP + CAMERA_CONTROL_EDGE_DP + CAMERA_CONTROL_SIDE_MARGIN_DP
 internal const val CAMERA_CONTROLS_ROW_MIN_DP =
-    4f * CAMERA_CONTROL_SIZE_DP + 2f * CAMERA_CONTROL_SIDE_MARGIN_DP + 3f * CAMERA_CONTROL_GAP_DP
+    5f * CAMERA_CONTROL_SIZE_DP + 2f * CAMERA_CONTROL_SIDE_MARGIN_DP + 4f * CAMERA_CONTROL_GAP_DP
 
 /** Viewfinder layout in dp only, unrelated to photo pixels or measured dimensions. */
 internal data class CameraPreviewLayout(

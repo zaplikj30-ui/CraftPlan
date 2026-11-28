@@ -22,7 +22,9 @@
     <string name="camera_take_picture">Vyfotit fotografii</string>
     <string name="camera_permission_denied">Fotoaparát potřebuje povolení kamery. Fotografie lze dál přidávat importem.</string>
     <string name="camera_permission_retry">Pro spuštění fotoaparátu klepněte znovu.</string>
-    <string name="camera_x_test">Vestavěný fotoaparát – zkouška náhledu</string>
+    <string name="camera_x_shutter">Vyfotit snímek</string>
+    <string name="camera_x_writing">Zapisuji snímek</string>
+    <string name="camera_x_test">Vestavěný fotoaparát</string>
     <string name="camera_x_permission">Povolit kameru</string>
     <string name="camera_x_close">Zavřít</string>
     <string name="camera_x_preview_only">Zkouška živého náhledu. Fotografování zatím není aktivní.</string>
