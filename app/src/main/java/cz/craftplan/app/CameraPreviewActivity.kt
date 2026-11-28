@@ -2,7 +2,11 @@ package cz.craftplan.app
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.hardware.display.DisplayManager
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.view.Surface
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -13,7 +17,10 @@ import androidx.camera.core.TorchState
 import androidx.camera.view.CameraController
 import androidx.camera.view.LifecycleCameraController
 import androidx.camera.view.PreviewView
+import androidx.camera.view.RotationProvider
 import androidx.camera.view.TapToFocusInfo
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -51,6 +58,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -146,6 +154,71 @@ class CameraPreviewActivity : ComponentActivity() {
         } else {
             insets.show(bars)
         }
+    }
+
+    /**
+     * Physical rotation affects the UI glyphs only. PreviewView stays in its
+     * display coordinate space; CameraController manages its own use-case rotation.
+     */
+    @Composable
+    private fun cameraIconRotation(): Int {
+        var target by remember { mutableStateOf(0) }
+        DisposableEffect(Unit) {
+            val manager = getSystemService(DisplayManager::class.java)
+            val executor = ContextCompat.getMainExecutor(this@CameraPreviewActivity)
+            var physicalRotation: Int? = null
+            var provider: RotationProvider? = null
+            var listening = false
+            fun update() {
+                val screenRotation = display?.rotation ?: Surface.ROTATION_0
+                val screenDegrees = surfaceDegrees(screenRotation)
+                val physicalDegrees = physicalRotation?.let(::surfaceDegrees) ?: screenDegrees
+                target = nearestCameraIconRotation(target, physicalDegrees, screenDegrees)
+            }
+            val rotationListener = RotationProvider.Listener { rotation ->
+                if (listening) {
+                    physicalRotation = rotation
+                    update()
+                }
+            }
+            val displayListener = object : DisplayManager.DisplayListener {
+                override fun onDisplayAdded(displayId: Int) = Unit
+                override fun onDisplayRemoved(displayId: Int) = Unit
+                override fun onDisplayChanged(displayId: Int) {
+                    if (listening) update()
+                }
+            }
+            fun start() {
+                if (listening) return
+                listening = true
+                // A fresh provider delivers the first available sample on each resume.
+                physicalRotation = null
+                update()
+                manager?.registerDisplayListener(displayListener, Handler(Looper.getMainLooper()))
+                val next = RotationProvider(this@CameraPreviewActivity)
+                if (next.addListener(executor, rotationListener)) provider = next
+            }
+            fun stop() {
+                if (!listening) return
+                listening = false
+                provider?.removeListener(rotationListener)
+                provider = null
+                manager?.unregisterDisplayListener(displayListener)
+            }
+            val observer = LifecycleEventObserver { _, event ->
+                when (event) {
+                    Lifecycle.Event.ON_RESUME -> start()
+                    Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_DESTROY -> stop()
+                    else -> Unit
+                }
+            }
+            lifecycle.addObserver(observer)
+            onDispose {
+                lifecycle.removeObserver(observer)
+                stop()
+            }
+        }
+        return target
     }
 
     @Composable
@@ -252,10 +325,12 @@ class CameraPreviewActivity : ComponentActivity() {
             }
         }
 
+        val iconRotation = cameraIconRotation()
         val switchButton: @Composable () -> Unit = {
             CameraIconButton(
                 description = stringResource(R.string.camera_x_switch),
                 glyph = CameraGlyph.SWITCH,
+                rotationDegrees = iconRotation,
                 enabled = controller != null && streaming && !failed && canSwitch && !torchPending,
                 onClick = {
                     if (controller != null && active && streaming && !failed && canSwitch && !torchPending) {
@@ -278,6 +353,7 @@ class CameraPreviewActivity : ComponentActivity() {
             CameraIconButton(
                 description = stringResource(if (torchOn) R.string.camera_x_torch_off else R.string.camera_x_torch_on),
                 glyph = CameraGlyph.TORCH,
+                rotationDegrees = iconRotation,
                 selected = torchOn,
                 enabled = controller != null && streaming && !failed && hasFlash && !torchPending,
                 onClick = {
@@ -309,6 +385,7 @@ class CameraPreviewActivity : ComponentActivity() {
             CameraIconButton(
                 description = stringResource(if (showGrid) R.string.camera_x_grid_off else R.string.camera_x_grid_on),
                 glyph = CameraGlyph.GRID,
+                rotationDegrees = iconRotation,
                 selected = showGrid,
                 onClick = { showGrid = !showGrid },
             )
@@ -317,6 +394,7 @@ class CameraPreviewActivity : ComponentActivity() {
             CameraIconButton(
                 description = stringResource(R.string.camera_x_close),
                 glyph = CameraGlyph.CLOSE,
+                rotationDegrees = iconRotation,
                 onClick = { finish() },
             )
         }
@@ -390,6 +468,13 @@ class CameraPreviewActivity : ComponentActivity() {
             }
         }
     }
+}
+
+private fun surfaceDegrees(rotation: Int): Int = when (rotation) {
+    Surface.ROTATION_90 -> 90
+    Surface.ROTATION_180 -> 180
+    Surface.ROTATION_270 -> 270
+    else -> 0
 }
 
 private data class FocusMarker(val point: Offset, val state: Int)
@@ -468,16 +553,22 @@ private enum class CameraGlyph { SWITCH, TORCH, GRID, CLOSE }
 private fun CameraIconButton(
     description: String,
     glyph: CameraGlyph,
+    rotationDegrees: Int,
     onClick: () -> Unit,
     enabled: Boolean = true,
     selected: Boolean = false,
 ) {
+    val animatedRotation by animateFloatAsState(
+        targetValue = rotationDegrees.toFloat(),
+        animationSpec = tween(durationMillis = 180),
+        label = "camera icon orientation",
+    )
     IconButton(
         onClick = onClick,
         enabled = enabled,
         modifier = Modifier.size(48.dp).semantics { contentDescription = description },
     ) {
-        Canvas(Modifier.size(24.dp)) {
+        Canvas(Modifier.size(24.dp).rotate(animatedRotation)) {
             val color = when {
                 !enabled -> Color.White.copy(alpha = 0.35f)
                 selected -> Color(0xFFFFD54F)

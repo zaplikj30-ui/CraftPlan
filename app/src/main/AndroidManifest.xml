@@ -25,6 +25,7 @@
         </provider>
         <activity
             android:name=".CameraPreviewActivity"
+            android:screenOrientation="locked"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize"
             android:exported="false" />
         <activity
