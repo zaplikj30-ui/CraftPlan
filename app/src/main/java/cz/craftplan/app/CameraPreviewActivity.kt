@@ -425,6 +425,10 @@ class CameraPreviewActivity : ComponentActivity() {
             val wide = layout.sideControls
             val controlsFitHorizontally = maxWidth.value >= CAMERA_CONTROLS_ROW_MIN_DP
             val rail = layout.railDp.dp
+            val outerInset = minOf(CAMERA_CONTROL_EDGE_DP.dp,
+                (rail - CAMERA_CONTROL_SIZE_DP.dp).coerceAtLeast(0.dp))
+            val innerInset = minOf(CAMERA_CONTROL_SIDE_MARGIN_DP.dp,
+                (rail - CAMERA_CONTROL_SIZE_DP.dp - outerInset).coerceAtLeast(0.dp))
             val imageWidth = layout.imageWidthDp.dp
             val imageHeight = layout.imageHeightDp.dp
             Box(Modifier.fillMaxSize().padding(
@@ -455,7 +459,8 @@ class CameraPreviewActivity : ComponentActivity() {
             if (wide) {
                 Column(
                     Modifier.align(Alignment.CenterEnd).width(rail).fillMaxHeight()
-                        .padding(vertical = CAMERA_CONTROL_EDGE_DP.dp),
+                        .padding(start = innerInset, end = outerInset,
+                            top = CAMERA_CONTROL_SIDE_MARGIN_DP.dp, bottom = CAMERA_CONTROL_SIDE_MARGIN_DP.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(CAMERA_CONTROL_GAP_DP.dp),
                 ) {
@@ -471,7 +476,8 @@ class CameraPreviewActivity : ComponentActivity() {
             } else {
                 Row(
                     Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(rail)
-                        .padding(horizontal = CAMERA_CONTROL_EDGE_DP.dp),
+                        .padding(start = CAMERA_CONTROL_SIDE_MARGIN_DP.dp, end = CAMERA_CONTROL_SIDE_MARGIN_DP.dp,
+                            top = innerInset, bottom = outerInset),
                     horizontalArrangement = Arrangement.spacedBy(CAMERA_CONTROL_GAP_DP.dp, Alignment.CenterHorizontally),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
