@@ -500,6 +500,7 @@ class CameraPreviewActivity : ComponentActivity() {
                 description = stringResource(if (writing) R.string.camera_x_writing else R.string.camera_x_shutter),
                 glyph = CameraGlyph.SHUTTER,
                 rotationDegrees = iconRotation,
+                sizeDp = CAMERA_SHUTTER_SIZE_DP,
                 enabled = controller != null && active && streaming && !failed && !torchPending && !writing,
                 onClick = { if (controller != null && active && streaming && !failed && !torchPending && !writing) takePhoto(controller) },
             )
@@ -510,12 +511,12 @@ class CameraPreviewActivity : ComponentActivity() {
         BoxWithConstraints(modifier) {
             val layout = cameraPreviewLayout(maxWidth.value, maxHeight.value)
             val wide = layout.sideControls
-            val controlsFitHorizontally = maxWidth.value >= CAMERA_CONTROLS_ROW_MIN_DP
+            val controls = cameraControlLayout(maxWidth.value, maxHeight.value, layout)
             val rail = layout.railDp.dp
-            val outerInset = minOf(CAMERA_CONTROL_EDGE_DP.dp,
-                (rail - CAMERA_CONTROL_SIZE_DP.dp).coerceAtLeast(0.dp))
+            val space = controls.spaceDp.dp
+            val outerInset = controls.edgeDp.dp
             val innerInset = minOf(CAMERA_CONTROL_SIDE_MARGIN_DP.dp,
-                (rail - CAMERA_CONTROL_SIZE_DP.dp - outerInset).coerceAtLeast(0.dp))
+                (space - outerInset - CAMERA_SHUTTER_SIZE_DP.dp).coerceAtLeast(0.dp))
             val imageWidth = layout.imageWidthDp.dp
             val imageHeight = layout.imageHeightDp.dp
             Box(Modifier.fillMaxSize().padding(
@@ -544,48 +545,61 @@ class CameraPreviewActivity : ComponentActivity() {
                     }
                 }
             }
+            val accessoryButtons: @Composable () -> Unit = {
+                switchButton()
+                torchButton()
+                settingsButton()
+                closeButton()
+            }
             if (wide) {
-                Column(
-                    Modifier.align(Alignment.CenterEnd).width(rail).fillMaxHeight()
-                        .padding(start = innerInset, end = outerInset,
-                            top = CAMERA_CONTROL_SIDE_MARGIN_DP.dp, bottom = CAMERA_CONTROL_SIDE_MARGIN_DP.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(CAMERA_CONTROL_GAP_DP.dp),
-                ) {
-                    Column(Modifier.weight(1f).verticalScroll(rememberScrollState()),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(CAMERA_CONTROL_GAP_DP.dp, Alignment.CenterVertically)) {
-                        switchButton()
-                        torchButton()
-                        settingsButton()
-                    }
-                    shutterButton()
-                    closeButton()
-                }
-            } else {
-                Row(
-                    Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(rail)
-                        .padding(start = CAMERA_CONTROL_SIDE_MARGIN_DP.dp, end = CAMERA_CONTROL_SIDE_MARGIN_DP.dp,
-                            top = innerInset, bottom = outerInset),
-                    horizontalArrangement = Arrangement.spacedBy(CAMERA_CONTROL_GAP_DP.dp, Alignment.CenterHorizontally),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (controlsFitHorizontally) {
-                        switchButton()
-                        torchButton()
-                        settingsButton()
-                    } else {
-                        Row(
-                            Modifier.weight(1f).horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(CAMERA_CONTROL_GAP_DP.dp),
-                        ) {
-                            switchButton()
-                            torchButton()
-                            settingsButton()
+                val panel = Modifier.align(Alignment.CenterEnd).width(space).fillMaxHeight()
+                    .padding(start = innerInset, end = outerInset,
+                        top = CAMERA_CONTROL_SIDE_MARGIN_DP.dp, bottom = CAMERA_CONTROL_SIDE_MARGIN_DP.dp)
+                if (controls.separateShutter) {
+                    Row(panel, verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(CAMERA_CONTROL_GAP_DP.dp, Alignment.CenterHorizontally)) {
+                        shutterButton()
+                        Column(Modifier.fillMaxHeight().verticalScroll(rememberScrollState()),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(CAMERA_CONTROL_GAP_DP.dp, Alignment.CenterVertically)) {
+                            accessoryButtons()
                         }
                     }
-                    shutterButton()
-                    closeButton()
+                } else {
+                    Column(panel, horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(CAMERA_CONTROL_GAP_DP.dp)) {
+                        shutterButton()
+                        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(CAMERA_CONTROL_GAP_DP.dp, Alignment.CenterVertically)) {
+                            accessoryButtons()
+                        }
+                    }
+                }
+            } else {
+                val panel = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(space)
+                    .padding(start = CAMERA_CONTROL_SIDE_MARGIN_DP.dp, end = CAMERA_CONTROL_SIDE_MARGIN_DP.dp,
+                        top = innerInset, bottom = outerInset)
+                if (controls.separateShutter) {
+                    Column(panel, horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(CAMERA_CONTROL_GAP_DP.dp, Alignment.CenterVertically)) {
+                        shutterButton()
+                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(CAMERA_CONTROL_GAP_DP.dp, Alignment.CenterHorizontally)) {
+                            accessoryButtons()
+                        }
+                    }
+                } else {
+                    Row(panel, verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(CAMERA_CONTROL_GAP_DP.dp)) {
+                        shutterButton()
+                        Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(CAMERA_CONTROL_GAP_DP.dp, Alignment.CenterHorizontally)) {
+                            accessoryButtons()
+                        }
+                    }
                 }
             }
         }
@@ -777,6 +791,7 @@ private fun CameraIconButton(
     onClick: () -> Unit,
     enabled: Boolean = true,
     selected: Boolean = false,
+    sizeDp: Float = CAMERA_CONTROL_SIZE_DP,
 ) {
     val animatedRotation by animateFloatAsState(
         targetValue = rotationDegrees.toFloat(),
@@ -791,9 +806,9 @@ private fun CameraIconButton(
             containerColor = Color(0xFF383838),
             disabledContainerColor = Color(0xFF242424),
         ),
-        modifier = Modifier.size(CAMERA_CONTROL_SIZE_DP.dp).semantics { contentDescription = description },
+        modifier = Modifier.size(sizeDp.dp).semantics { contentDescription = description },
     ) {
-        Canvas(Modifier.size(32.dp).rotate(animatedRotation)) {
+        Canvas(Modifier.size(if (glyph == CameraGlyph.SHUTTER) 76.dp else 32.dp).rotate(animatedRotation)) {
             val color = when {
                 !enabled -> Color.White.copy(alpha = 0.35f)
                 selected -> Color(0xFFFFD54F)
@@ -809,7 +824,7 @@ private fun CameraIconButton(
                 CameraGlyph.SHUTTER -> {
                     val radius = size.minDimension / 2f
                     drawCircle(color, radius * 0.9f, center, style = Stroke(stroke))
-                    drawCircle(color, radius * 0.63f, center)
+                    drawCircle(color, radius * 0.79f, center)
                 }
                 CameraGlyph.SWITCH -> {
                     drawArc(color, 205f, 145f, false, Offset(w*.12f,h*.12f),

@@ -28,3 +28,25 @@ internal fun cameraPreviewLayout(widthDp: Float, heightDp: Float): CameraPreview
     val imageHeight = minOf(availableHeight, imageWidth / ratio)
     return CameraPreviewLayout(sideControls, rail, imageWidth, imageHeight)
 }
+
+internal const val CAMERA_SHUTTER_SIZE_DP = 88f
+
+/** Use only the space outside the already-sized viewfinder. Never feed this back into image sizing. */
+internal data class CameraControlLayout(
+    val spaceDp: Float,
+    val separateShutter: Boolean,
+    val edgeDp: Float,
+)
+
+internal fun cameraControlLayout(
+    widthDp: Float, heightDp: Float, preview: CameraPreviewLayout,
+): CameraControlLayout {
+    val space = (if (preview.sideControls) widthDp - preview.imageWidthDp
+        else heightDp - preview.imageHeightDp).coerceAtLeast(0f)
+    val separateSize = CAMERA_SHUTTER_SIZE_DP + CAMERA_CONTROL_SIZE_DP + CAMERA_CONTROL_GAP_DP
+    val separate = space >= separateSize + 2f * CAMERA_CONTROL_SIDE_MARGIN_DP
+    val occupied = if (separate) separateSize else CAMERA_SHUTTER_SIZE_DP
+    val edge = (space - occupied - CAMERA_CONTROL_SIDE_MARGIN_DP)
+        .coerceIn(0f, CAMERA_CONTROL_EDGE_DP)
+    return CameraControlLayout(space, separate, edge)
+}

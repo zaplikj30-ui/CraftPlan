@@ -74,4 +74,41 @@ class CameraPreviewLayoutTest {
             }
         }
     }
+    @Test fun freeSpaceAllowsSeparateLargeShutterOnLongPhones() {
+        for ((w, h) in listOf(400f to 900f, 900f to 400f)) {
+            val preview = cameraPreviewLayout(w, h)
+            val controls = cameraControlLayout(w, h, preview)
+            assertTrue(controls.separateShutter)
+            assertEquals(366.6667f, controls.spaceDp, .001f)
+            assertEquals(44f, controls.edgeDp, 0f)
+            assertTrue(CAMERA_SHUTTER_SIZE_DP > CAMERA_CONTROL_SIZE_DP)
+        }
+    }
+
+    @Test fun crampedWindowUsesCompactControlsWithoutChangingPreview() {
+        for ((w, h) in listOf(600f to 800f, 800f to 600f)) {
+            val preview = cameraPreviewLayout(w, h)
+            val controls = cameraControlLayout(w, h, preview)
+            assertFalse(controls.separateShutter)
+            assertEquals(120f, controls.spaceDp, .001f)
+            assertEquals(20f, controls.edgeDp, .001f)
+        }
+    }
+
+    @Test fun panelNeverOverlapsTheExistingImageBounds() {
+        for (w in listOf(0f, 20f, 100f, 280f, 400f, 600f, 900f, 1200f)) {
+            for (h in listOf(0f, 20f, 100f, 200f, 400f, 600f, 900f)) {
+                val preview = cameraPreviewLayout(w, h)
+                val controls = cameraControlLayout(w, h, preview)
+                assertTrue(controls.spaceDp >= 0f)
+                assertTrue(controls.edgeDp in 0f..CAMERA_CONTROL_EDGE_DP)
+                val image = if (preview.sideControls) preview.imageWidthDp else preview.imageHeightDp
+                val window = if (preview.sideControls) w else h
+                assertEquals(window, image + controls.spaceDp, .001f)
+                if (controls.separateShutter) assertTrue(controls.spaceDp >=
+                    CAMERA_SHUTTER_SIZE_DP + CAMERA_CONTROL_SIZE_DP + CAMERA_CONTROL_GAP_DP +
+                        2f * CAMERA_CONTROL_SIDE_MARGIN_DP)
+            }
+        }
+    }
 }
