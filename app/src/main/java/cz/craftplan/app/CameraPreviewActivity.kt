@@ -16,14 +16,19 @@ import androidx.camera.view.PreviewView
 import androidx.camera.view.TapToFocusInfo
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -31,6 +36,7 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -41,6 +47,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -72,23 +79,27 @@ class CameraPreviewActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
-                Column(
-                    Modifier.fillMaxSize().background(Color.Black).safeDrawingPadding().padding(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
+                Box(Modifier.fillMaxSize().background(Color.Black).safeDrawingPadding().padding(8.dp)) {
                     if (permitted) {
-                        LivePreview(Modifier.weight(1f).fillMaxWidth())
+                        LivePreview(Modifier.fillMaxSize())
                     } else {
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.Center) {
-                            Text(stringResource(R.string.camera_permission_denied), color = Color.White)
-                            Button(onClick = { permission.launch(Manifest.permission.CAMERA) }) {
-                                Text(stringResource(R.string.camera_x_permission))
+                        Column(
+                            Modifier.fillMaxSize(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Column(
+                                Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
+                                verticalArrangement = Arrangement.Center,
+                            ) {
+                                Text(stringResource(R.string.camera_permission_denied), color = Color.White)
+                                Button(onClick = { permission.launch(Manifest.permission.CAMERA) }) {
+                                    Text(stringResource(R.string.camera_x_permission))
+                                }
+                            }
+                            Button(onClick = { finish() }, modifier = Modifier.fillMaxWidth()) {
+                                Text(stringResource(R.string.camera_x_close))
                             }
                         }
-                    }
-                    Text(stringResource(R.string.camera_x_preview_only), color = Color.White)
-                    Button(onClick = { finish() }, modifier = Modifier.fillMaxWidth()) {
-                        Text(stringResource(R.string.camera_x_close))
                     }
                 }
             }
@@ -204,66 +215,122 @@ class CameraPreviewActivity : ComponentActivity() {
             }
         }
 
-        Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                AndroidView(factory = { preview }, modifier = Modifier.fillMaxSize())
-                if (streaming && !failed) focus?.let { FocusOverlay(it) }
-                if (failed || !streaming) {
-                    Text(
-                        stringResource(if (failed) R.string.camera_x_unavailable else R.string.camera_x_waiting),
-                        color = Color.White,
-                        modifier = Modifier.background(Color.Black).padding(12.dp),
-                    )
+        // Move the existing AndroidView across layouts instead of creating a second camera.
+        // On resize, old focus coordinates no longer describe the same view bounds.
+        val previewContent = remember(preview) {
+            movableContentOf<Modifier> { imageModifier ->
+                Box(
+                    imageModifier.onSizeChanged { focus = null },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    AndroidView(factory = { preview }, modifier = Modifier.fillMaxSize())
+                    if (streaming && !failed) focus?.let { FocusOverlay(it) }
+                    if (failed || !streaming) {
+                        Text(
+                            stringResource(if (failed) R.string.camera_x_unavailable else R.string.camera_x_waiting),
+                            color = Color.White,
+                            modifier = Modifier.background(Color.Black).padding(12.dp),
+                        )
+                    }
                 }
             }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(
-                    modifier = Modifier.weight(1f),
-                    enabled = controller != null && streaming && !failed && canSwitch && !torchPending,
-                    onClick = {
-                        if (controller != null && active && streaming && !failed && canSwitch && !torchPending) {
-                            try {
-                                val next = if (facingBack) CameraSelector.DEFAULT_FRONT_CAMERA
-                                    else CameraSelector.DEFAULT_BACK_CAMERA
-                                focus = null
-                                controller.cameraSelector = next
-                                facingBack = !facingBack
-                                hasFlash = controller.cameraInfo?.hasFlashUnit() == true
-                            } catch (_: Exception) {
-                                failed = true
-                                controller.unbind()
-                            }
+        }
+        val switchButton: @Composable (Modifier) -> Unit = { buttonModifier ->
+            Button(
+                modifier = buttonModifier,
+                enabled = controller != null && streaming && !failed && canSwitch && !torchPending,
+                onClick = {
+                    if (controller != null && active && streaming && !failed && canSwitch && !torchPending) {
+                        try {
+                            val next = if (facingBack) CameraSelector.DEFAULT_FRONT_CAMERA
+                                else CameraSelector.DEFAULT_BACK_CAMERA
+                            focus = null
+                            controller.cameraSelector = next
+                            facingBack = !facingBack
+                            hasFlash = controller.cameraInfo?.hasFlashUnit() == true
+                        } catch (_: Exception) {
+                            failed = true
+                            controller.unbind()
                         }
-                    },
-                ) { Text(stringResource(R.string.camera_x_switch)) }
-                Button(
-                    modifier = Modifier.weight(1f),
-                    enabled = controller != null && streaming && !failed && hasFlash && !torchPending,
-                    onClick = {
-                        if (controller != null && active && streaming && !failed && hasFlash && !torchPending) {
-                            torchPending = true
-                            try {
-                                val result = controller.enableTorch(!torchOn)
-                                result.addListener({
-                                    if (active && !isDestroyed && !isFinishing) {
-                                        torchPending = false
-                                        try {
-                                            result.get()
-                                        } catch (_: Exception) {
-                                            Toast.makeText(this@CameraPreviewActivity,
-                                                R.string.camera_x_torch_failed, Toast.LENGTH_SHORT).show()
-                                        }
+                    }
+                },
+            ) { Text(stringResource(R.string.camera_x_switch)) }
+        }
+        val torchButton: @Composable (Modifier) -> Unit = { buttonModifier ->
+            Button(
+                modifier = buttonModifier,
+                enabled = controller != null && streaming && !failed && hasFlash && !torchPending,
+                onClick = {
+                    if (controller != null && active && streaming && !failed && hasFlash && !torchPending) {
+                        torchPending = true
+                        try {
+                            val result = controller.enableTorch(!torchOn)
+                            result.addListener({
+                                if (active && !isDestroyed && !isFinishing) {
+                                    torchPending = false
+                                    try {
+                                        result.get()
+                                    } catch (_: Exception) {
+                                        Toast.makeText(this@CameraPreviewActivity,
+                                            R.string.camera_x_torch_failed, Toast.LENGTH_SHORT).show()
                                     }
-                                }, mainExecutor)
-                            } catch (_: Exception) {
-                                torchPending = false
-                                Toast.makeText(this@CameraPreviewActivity,
-                                    R.string.camera_x_torch_failed, Toast.LENGTH_SHORT).show()
-                            }
+                                }
+                            }, mainExecutor)
+                        } catch (_: Exception) {
+                            torchPending = false
+                            Toast.makeText(this@CameraPreviewActivity,
+                                R.string.camera_x_torch_failed, Toast.LENGTH_SHORT).show()
                         }
-                    },
-                ) {
-                    Text(stringResource(if (torchOn) R.string.camera_x_torch_off else R.string.camera_x_torch_on))
+                    }
+                },
+            ) {
+                Text(stringResource(if (torchOn) R.string.camera_x_torch_off else R.string.camera_x_torch_on))
+            }
+        }
+        val closeButton: @Composable () -> Unit = {
+            Button(onClick = { finish() }, modifier = Modifier.fillMaxWidth()) {
+                Text(stringResource(R.string.camera_x_close))
+            }
+        }
+        val previewNote: @Composable () -> Unit = {
+            Text(
+                stringResource(R.string.camera_x_preview_only),
+                color = Color.White,
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+
+        // Use the available safe window, not the physical device orientation. This
+        // also works when a tablet window is resized or shown in split-screen.
+        BoxWithConstraints(modifier) {
+            if (maxWidth > maxHeight && maxWidth >= 300.dp) {
+                val sideWidth = (maxWidth * 0.28f).coerceIn(120.dp, 180.dp)
+                Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    previewContent(Modifier.weight(1f).fillMaxHeight())
+                    Column(
+                        Modifier.width(sideWidth).fillMaxHeight(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Column(
+                            Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            switchButton(Modifier.fillMaxWidth())
+                            torchButton(Modifier.fillMaxWidth())
+                            previewNote()
+                        }
+                        closeButton()
+                    }
+                }
+            } else {
+                Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    previewContent(Modifier.weight(1f).fillMaxWidth())
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        switchButton(Modifier.weight(1f))
+                        torchButton(Modifier.weight(1f))
+                    }
+                    previewNote()
+                    closeButton()
                 }
             }
         }
