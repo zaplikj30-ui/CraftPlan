@@ -263,10 +263,30 @@ class CameraPreviewActivity : ComponentActivity() {
         // Private camera preferences, independent of editor settings and photo data.
         val preferences = remember { applicationContext.getSharedPreferences("camera_x_preferences", MODE_PRIVATE) }
         var showGrid by remember { mutableStateOf(preferences.getBoolean("show_grid", false)) }
+        var showCenter by remember { mutableStateOf(preferences.getBoolean("show_center", true)) }
         var settingsOpen by rememberSaveable { mutableStateOf(false) }
         var settingsSaving by remember { mutableStateOf(false) }
         var settingsError by remember { mutableStateOf(false) }
         val settingsScope = rememberCoroutineScope()
+
+        fun saveGuidePreference(key: String, next: Boolean, onSaved: () -> Unit) {
+            if (settingsSaving) return
+            settingsSaving = true
+            settingsError = false
+            settingsScope.launch {
+                val saved = try {
+                    withContext(Dispatchers.IO) {
+                        preferences.edit().putBoolean(key, next).commit()
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    false
+                }
+                if (saved) onSaved() else settingsError = true
+                settingsSaving = false
+            }
+        }
 
         DisposableEffect(controller, preview) {
             active = true
@@ -442,7 +462,7 @@ class CameraPreviewActivity : ComponentActivity() {
                 ) {
                     AndroidView(factory = { preview }, modifier = Modifier.fillMaxSize())
                     if (streaming && !failed) {
-                        CameraGuideOverlay(showGrid)
+                        CameraGuideOverlay(showGrid, showCenter)
                         focus?.let { FocusOverlay(it) }
                     }
                     if (failed || !streaming) {
@@ -503,27 +523,15 @@ class CameraPreviewActivity : ComponentActivity() {
         if (settingsOpen) {
             CameraSettingsDialog(
                 showGrid = showGrid,
+                showCenter = showCenter,
                 saving = settingsSaving,
                 error = settingsError,
                 rotationDegrees = iconRotation,
                 onGridChange = { next ->
-                    if (!settingsSaving && next != showGrid) {
-                        settingsSaving = true
-                        settingsError = false
-                        settingsScope.launch {
-                            val saved = try {
-                                withContext(Dispatchers.IO) {
-                                    preferences.edit().putBoolean("show_grid", next).commit()
-                                }
-                            } catch (cancelled: CancellationException) {
-                                throw cancelled
-                            } catch (_: Exception) {
-                                false
-                            }
-                            if (saved) showGrid = next else settingsError = true
-                            settingsSaving = false
-                        }
-                    }
+                    if (next != showGrid) saveGuidePreference("show_grid", next) { showGrid = next }
+                },
+                onCenterChange = { next ->
+                    if (next != showCenter) saveGuidePreference("show_center", next) { showCenter = next }
                 },
                 onDismiss = { if (!settingsSaving) settingsOpen = false },
             )
@@ -535,13 +543,16 @@ class CameraPreviewActivity : ComponentActivity() {
 @Composable
 private fun CameraSettingsDialog(
     showGrid: Boolean,
+    showCenter: Boolean,
     saving: Boolean,
     error: Boolean,
     rotationDegrees: Int,
     onGridChange: (Boolean) -> Unit,
+    onCenterChange: (Boolean) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val gridLabel = stringResource(R.string.camera_x_grid_label)
+    val centerLabel = stringResource(R.string.camera_x_center_label)
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(
@@ -574,6 +585,19 @@ private fun CameraSettingsDialog(
                             onCheckedChange = onGridChange,
                             enabled = !saving,
                             modifier = Modifier.semantics { contentDescription = gridLabel },
+                        )
+                    }
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Text(centerLabel, modifier = Modifier.weight(1f))
+                        Switch(
+                            checked = showCenter,
+                            onCheckedChange = onCenterChange,
+                            enabled = !saving,
+                            modifier = Modifier.semantics { contentDescription = centerLabel },
                         )
                     }
                     if (saving) Text(stringResource(R.string.camera_x_settings_saving))
@@ -635,7 +659,7 @@ private fun FocusOverlay(marker: FocusMarker) {
 
 /** Composition guides only; never consume touch or change autofocus or image data. */
 @Composable
-private fun CameraGuideOverlay(showGrid: Boolean) {
+private fun CameraGuideOverlay(showGrid: Boolean, showCenter: Boolean) {
     Canvas(Modifier.fillMaxSize().clipToBounds()) {
         val w = size.width
         val h = size.height
@@ -652,16 +676,18 @@ private fun CameraGuideOverlay(showGrid: Boolean) {
                 drawLine(guide, Offset(0f, y), Offset(w, y), strokeWidth = 1.dp.toPx())
             }
         }
-        val center = Offset(w / 2f, h / 2f)
-        val radius = minOf(9.dp.toPx(), w / 4f, h / 4f)
-        val arm = radius * 0.45f
-        val black = Color.Black.copy(alpha = 0.75f)
-        val white = Color.White.copy(alpha = 0.85f)
-        drawCircle(black, radius, center, style = Stroke(3.dp.toPx()))
-        drawCircle(white, radius, center, style = Stroke(1.2.dp.toPx()))
-        for ((color, stroke) in listOf(black to 3.dp.toPx(), white to 1.2.dp.toPx())) {
-            drawLine(color, center - Offset(arm, 0f), center + Offset(arm, 0f), strokeWidth = stroke)
-            drawLine(color, center - Offset(0f, arm), center + Offset(0f, arm), strokeWidth = stroke)
+        if (showCenter) {
+            val center = Offset(w / 2f, h / 2f)
+            val radius = minOf(9.dp.toPx(), w / 4f, h / 4f)
+            val arm = radius * 0.45f
+            val black = Color.Black.copy(alpha = 0.75f)
+            val white = Color.White.copy(alpha = 0.85f)
+            drawCircle(black, radius, center, style = Stroke(3.dp.toPx()))
+            drawCircle(white, radius, center, style = Stroke(1.2.dp.toPx()))
+            for ((color, stroke) in listOf(black to 3.dp.toPx(), white to 1.2.dp.toPx())) {
+                drawLine(color, center - Offset(arm, 0f), center + Offset(arm, 0f), strokeWidth = stroke)
+                drawLine(color, center - Offset(0f, arm), center + Offset(0f, arm), strokeWidth = stroke)
+            }
         }
     }
 }
