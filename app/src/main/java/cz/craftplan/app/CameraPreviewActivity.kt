@@ -473,10 +473,16 @@ class CameraPreviewActivity : ComponentActivity() {
                         },
                     )
                 }
-                if (zoomPresets.none { isCameraZoomPresetSelected(it, current) }) {
+                // The live ratio always occupies the same slot. Never insert/remove a
+                // child when crossing a preset: that shifts the whole centered group.
+                Box(
+                    Modifier.size(CAMERA_ZOOM_CONTROL_DP.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
                     Text(cameraZoomLabel(current), color = Color.White,
-                        modifier = Modifier.rotate(iconRotation.toFloat()).padding(4.dp),
-                        style = MaterialTheme.typography.labelMedium)
+                        modifier = Modifier.rotate(iconRotation.toFloat()),
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1, softWrap = false)
                 }
             }
         }
