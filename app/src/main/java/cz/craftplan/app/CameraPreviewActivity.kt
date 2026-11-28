@@ -21,6 +21,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.captionBar
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -29,14 +32,17 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.Button
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -49,9 +55,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.Observer
@@ -64,6 +75,7 @@ class CameraPreviewActivity : ComponentActivity() {
     private var permitted by mutableStateOf(false)
     private val permission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
         permitted = hasCameraPermission()
+        updateSystemBars()
     }
 
     private fun hasCameraPermission() =
@@ -79,12 +91,16 @@ class CameraPreviewActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
-                Box(Modifier.fillMaxSize().background(Color.Black).safeDrawingPadding().padding(8.dp)) {
+                Box(Modifier.fillMaxSize().background(Color.Black)) {
                     if (permitted) {
-                        LivePreview(Modifier.fillMaxSize())
+                        LivePreview(
+                            Modifier.fillMaxSize()
+                                .windowInsetsPadding(WindowInsets.displayCutout)
+                                .windowInsetsPadding(WindowInsets.captionBar),
+                        )
                     } else {
                         Column(
-                            Modifier.fillMaxSize(),
+                            Modifier.fillMaxSize().safeDrawingPadding().padding(8.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Column(
@@ -110,6 +126,24 @@ class CameraPreviewActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         permitted = hasCameraPermission()
+        updateSystemBars()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) updateSystemBars()
+    }
+
+    private fun updateSystemBars() {
+        if (!BuildConfig.ENABLE_STRESS_TOOLS || isFinishing || isDestroyed || !hasWindowFocus()) return
+        val insets = WindowCompat.getInsetsController(window, window.decorView)
+        val bars = WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.navigationBars()
+        if (permitted) {
+            insets.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            insets.hide(bars)
+        } else {
+            insets.show(bars)
+        }
     }
 
     @Composable
@@ -215,29 +249,10 @@ class CameraPreviewActivity : ComponentActivity() {
             }
         }
 
-        // Move the existing AndroidView across layouts instead of creating a second camera.
-        // On resize, old focus coordinates no longer describe the same view bounds.
-        val previewContent = remember(preview) {
-            movableContentOf<Modifier> { imageModifier ->
-                Box(
-                    imageModifier.onSizeChanged { focus = null },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    AndroidView(factory = { preview }, modifier = Modifier.fillMaxSize())
-                    if (streaming && !failed) focus?.let { FocusOverlay(it) }
-                    if (failed || !streaming) {
-                        Text(
-                            stringResource(if (failed) R.string.camera_x_unavailable else R.string.camera_x_waiting),
-                            color = Color.White,
-                            modifier = Modifier.background(Color.Black).padding(12.dp),
-                        )
-                    }
-                }
-            }
-        }
-        val switchButton: @Composable (Modifier) -> Unit = { buttonModifier ->
-            Button(
-                modifier = buttonModifier,
+        val switchButton: @Composable () -> Unit = {
+            CameraIconButton(
+                description = stringResource(R.string.camera_x_switch),
+                glyph = CameraGlyph.SWITCH,
                 enabled = controller != null && streaming && !failed && canSwitch && !torchPending,
                 onClick = {
                     if (controller != null && active && streaming && !failed && canSwitch && !torchPending) {
@@ -254,11 +269,13 @@ class CameraPreviewActivity : ComponentActivity() {
                         }
                     }
                 },
-            ) { Text(stringResource(R.string.camera_x_switch)) }
+            )
         }
-        val torchButton: @Composable (Modifier) -> Unit = { buttonModifier ->
-            Button(
-                modifier = buttonModifier,
+        val torchButton: @Composable () -> Unit = {
+            CameraIconButton(
+                description = stringResource(if (torchOn) R.string.camera_x_torch_off else R.string.camera_x_torch_on),
+                glyph = CameraGlyph.TORCH,
+                selected = torchOn,
                 enabled = controller != null && streaming && !failed && hasFlash && !torchPending,
                 onClick = {
                     if (controller != null && active && streaming && !failed && hasFlash && !torchPending) {
@@ -283,53 +300,68 @@ class CameraPreviewActivity : ComponentActivity() {
                         }
                     }
                 },
-            ) {
-                Text(stringResource(if (torchOn) R.string.camera_x_torch_off else R.string.camera_x_torch_on))
-            }
+            )
         }
         val closeButton: @Composable () -> Unit = {
-            Button(onClick = { finish() }, modifier = Modifier.fillMaxWidth()) {
-                Text(stringResource(R.string.camera_x_close))
-            }
-        }
-        val previewNote: @Composable () -> Unit = {
-            Text(
-                stringResource(R.string.camera_x_preview_only),
-                color = Color.White,
-                style = MaterialTheme.typography.bodySmall,
+            CameraIconButton(
+                description = stringResource(R.string.camera_x_close),
+                glyph = CameraGlyph.CLOSE,
+                onClick = { finish() },
             )
         }
 
-        // Use the available safe window, not the physical device orientation. This
-        // also works when a tablet window is resized or shown in split-screen.
+        // Stable composition slot for the PreviewView, with only its bounds changing.
+        // Keep 4:3 (3:4 portrait), FIT_CENTER, and reserve room for the controls.
         BoxWithConstraints(modifier) {
-            if (maxWidth > maxHeight && maxWidth >= 300.dp) {
-                val sideWidth = (maxWidth * 0.28f).coerceIn(120.dp, 180.dp)
-                Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    previewContent(Modifier.weight(1f).fillMaxHeight())
-                    Column(
-                        Modifier.width(sideWidth).fillMaxHeight(),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Column(
-                            Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            switchButton(Modifier.fillMaxWidth())
-                            torchButton(Modifier.fillMaxWidth())
-                            previewNote()
-                        }
-                        closeButton()
+            val wide = maxWidth > maxHeight && maxWidth >= 300.dp
+            val rail = 56.dp
+            val availableWidth = (maxWidth - if (wide) rail else 0.dp).coerceAtLeast(0.dp)
+            val availableHeight = (maxHeight - if (wide) 0.dp else rail).coerceAtLeast(0.dp)
+            val ratio = if (wide) 4f / 3f else 3f / 4f
+            val imageWidth = minOf(availableWidth, availableHeight * ratio)
+            val imageHeight = imageWidth / ratio
+            Box(Modifier.fillMaxSize().padding(
+                end = if (wide) rail else 0.dp,
+                bottom = if (wide) 0.dp else rail,
+            )) {
+                Box(
+                    Modifier.align(Alignment.Center).size(imageWidth, imageHeight)
+                        .onSizeChanged { focus = null },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    AndroidView(factory = { preview }, modifier = Modifier.fillMaxSize())
+                    if (streaming && !failed) focus?.let { FocusOverlay(it) }
+                    if (failed || !streaming) {
+                        Text(
+                            stringResource(if (failed) R.string.camera_x_unavailable else R.string.camera_x_waiting),
+                            color = Color.White,
+                            modifier = Modifier.background(Color.Black).padding(12.dp),
+                        )
                     }
                 }
-            } else {
-                Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    previewContent(Modifier.weight(1f).fillMaxWidth())
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        switchButton(Modifier.weight(1f))
-                        torchButton(Modifier.weight(1f))
+            }
+            if (wide) {
+                Column(
+                    Modifier.align(Alignment.CenterEnd).width(rail).fillMaxHeight(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    Column(Modifier.weight(1f).verticalScroll(rememberScrollState()),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center) {
+                        switchButton()
+                        torchButton()
                     }
-                    previewNote()
+                    closeButton()
+                }
+            } else {
+                Row(
+                    Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(rail),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    switchButton()
+                    torchButton()
                     closeButton()
                 }
             }
@@ -368,6 +400,62 @@ private fun FocusOverlay(marker: FocusMarker) {
             CameraController.TAP_TO_FOCUS_NOT_FOCUSED, CameraController.TAP_TO_FOCUS_FAILED -> {
                 drawLine(color, point - Offset(a, a), point + Offset(a, a), strokeWidth = 2.dp.toPx())
                 drawLine(color, point + Offset(-a, a), point + Offset(a, -a), strokeWidth = 2.dp.toPx())
+            }
+        }
+    }
+}
+
+private enum class CameraGlyph { SWITCH, TORCH, CLOSE }
+
+/** Compact, accessible controls; no shutter is shown in this preview-only step. */
+@Composable
+private fun CameraIconButton(
+    description: String,
+    glyph: CameraGlyph,
+    onClick: () -> Unit,
+    enabled: Boolean = true,
+    selected: Boolean = false,
+) {
+    IconButton(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = Modifier.size(48.dp).semantics { contentDescription = description },
+    ) {
+        Canvas(Modifier.size(24.dp)) {
+            val color = when {
+                !enabled -> Color.White.copy(alpha = 0.35f)
+                selected -> Color(0xFFFFD54F)
+                else -> Color.White
+            }
+            val w = size.width
+            val h = size.height
+            val stroke = 2.dp.toPx()
+            fun line(x1: Float, y1: Float, x2: Float, y2: Float) {
+                drawLine(color, Offset(w*x1, h*y1), Offset(w*x2, h*y2), strokeWidth = stroke)
+            }
+            when (glyph) {
+                CameraGlyph.SWITCH -> {
+                    drawArc(color, 205f, 145f, false, Offset(w*.12f,h*.12f),
+                        Size(w*.76f,h*.76f), style = Stroke(stroke))
+                    drawArc(color, 25f, 145f, false, Offset(w*.12f,h*.12f),
+                        Size(w*.76f,h*.76f), style = Stroke(stroke))
+                    line(.87f,.21f,.87f,.44f)
+                    line(.87f,.44f,.64f,.44f)
+                    line(.13f,.79f,.13f,.56f)
+                    line(.13f,.56f,.36f,.56f)
+                }
+                CameraGlyph.TORCH -> {
+                    line(.57f,.06f,.22f,.53f)
+                    line(.22f,.53f,.49f,.53f)
+                    line(.49f,.53f,.43f,.94f)
+                    line(.43f,.94f,.78f,.43f)
+                    line(.78f,.43f,.51f,.43f)
+                    line(.51f,.43f,.57f,.06f)
+                }
+                CameraGlyph.CLOSE -> {
+                    line(.18f,.18f,.82f,.82f)
+                    line(.82f,.18f,.18f,.82f)
+                }
             }
         }
     }
