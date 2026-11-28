@@ -122,4 +122,30 @@ class CameraPreviewLayoutTest {
             assertFalse(cameraControlLayout(w, h, preview, withZoom = true).separateShutter)
         }
     }
+    @Test fun recordedPreviewSizesSnapToExactAspectRatio() {
+        assertEquals(1748 to 1311, exactCameraPreviewSize(1749, 1312, true))
+        assertEquals(1311 to 1748, exactCameraPreviewSize(1312, 1749, false))
+        assertEquals(1920 to 1440, exactCameraPreviewSize(1920, 1440, true))
+        assertEquals(1440 to 1920, exactCameraPreviewSize(1440, 1920, false))
+    }
+
+    @Test fun exactPixelRectangleFitsAndIsMaximalInBothOrientations() {
+        for (w in 0..2000 step 7) for (h in 0..2000 step 11) for (landscape in listOf(false, true)) {
+            val (x, y) = exactCameraPreviewSize(w, h, landscape)
+            val a = if (landscape) 4 else 3
+            val b = if (landscape) 3 else 4
+            assertTrue(x in 0..w && y in 0..h)
+            assertEquals(x * b, y * a)
+            assertTrue(x + a > w || y + b > h)
+        }
+    }
+
+    @Test fun exactPixelRectangleHandlesTinyAndLargeBounds() {
+        assertEquals(0 to 0, exactCameraPreviewSize(2, 3, true))
+        assertEquals(0 to 0, exactCameraPreviewSize(3, 2, false))
+        for (landscape in listOf(false, true)) {
+            val (x, y) = exactCameraPreviewSize(Int.MAX_VALUE, Int.MAX_VALUE, landscape)
+            assertEquals(x.toLong() * (if (landscape) 3 else 4), y.toLong() * (if (landscape) 4 else 3))
+        }
+    }
 }

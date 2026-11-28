@@ -647,8 +647,20 @@ class CameraPreviewActivity : ComponentActivity() {
         // Stable composition slot for the PreviewView, with only its bounds changing.
         // Keep 4:3 (3:4 portrait), FIT_CENTER, and reserve room for the controls.
         BoxWithConstraints(modifier) {
-            val layout = cameraPreviewLayout(maxWidth.value, maxHeight.value)
-            val wide = layout.sideControls
+            val baseLayout = cameraPreviewLayout(maxWidth.value, maxHeight.value)
+            val wide = baseLayout.sideControls
+            val density = LocalDensity.current
+            // Match the pixel rounding of the padding below, not independently rounded dp dimensions.
+            val railPx = with(density) { baseLayout.railDp.dp.roundToPx() }
+            val (imageWidthPx, imageHeightPx) = exactCameraPreviewSize(
+                availableWidthPx = (constraints.maxWidth - (if (wide) railPx else 0)).coerceAtLeast(0),
+                availableHeightPx = (constraints.maxHeight - (if (wide) 0 else railPx)).coerceAtLeast(0),
+                landscape = maxWidth > maxHeight,
+            )
+            val layout = baseLayout.copy(
+                imageWidthDp = with(density) { imageWidthPx.toDp().value },
+                imageHeightDp = with(density) { imageHeightPx.toDp().value },
+            )
             val controls = cameraControlLayout(maxWidth.value, maxHeight.value, layout, withZoom = true)
             val rail = layout.railDp.dp
             val space = controls.spaceDp.dp

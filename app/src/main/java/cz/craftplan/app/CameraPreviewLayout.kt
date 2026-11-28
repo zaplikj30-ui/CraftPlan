@@ -52,3 +52,12 @@ internal fun cameraControlLayout(
         .coerceIn(0f, CAMERA_CONTROL_EDGE_DP)
     return CameraControlLayout(space, separate, edge)
 }
+
+/** Largest exact 4:3 (or 3:4) integer-pixel rectangle within the available viewfinder space. */
+internal fun exactCameraPreviewSize(availableWidthPx: Int, availableHeightPx: Int, landscape: Boolean): Pair<Int, Int> {
+    require(availableWidthPx >= 0 && availableHeightPx >= 0)
+    val widthUnits = if (landscape) 4 else 3
+    val heightUnits = if (landscape) 3 else 4
+    val units = minOf(availableWidthPx / widthUnits, availableHeightPx / heightUnits)
+    return units * widthUnits to units * heightUnits
+}
