@@ -16,6 +16,7 @@ import androidx.camera.view.PreviewView
 import androidx.camera.view.TapToFocusInfo
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -45,6 +46,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -171,6 +173,7 @@ class CameraPreviewActivity : ComponentActivity() {
         var torchOn by remember { mutableStateOf(false) }
         var torchPending by remember { mutableStateOf(false) }
         var focus by remember { mutableStateOf<FocusMarker?>(null) }
+        var showGrid by rememberSaveable { mutableStateOf(false) }
 
         DisposableEffect(controller, preview) {
             active = true
@@ -302,6 +305,14 @@ class CameraPreviewActivity : ComponentActivity() {
                 },
             )
         }
+        val gridButton: @Composable () -> Unit = {
+            CameraIconButton(
+                description = stringResource(if (showGrid) R.string.camera_x_grid_off else R.string.camera_x_grid_on),
+                glyph = CameraGlyph.GRID,
+                selected = showGrid,
+                onClick = { showGrid = !showGrid },
+            )
+        }
         val closeButton: @Composable () -> Unit = {
             CameraIconButton(
                 description = stringResource(R.string.camera_x_close),
@@ -313,13 +324,11 @@ class CameraPreviewActivity : ComponentActivity() {
         // Stable composition slot for the PreviewView, with only its bounds changing.
         // Keep 4:3 (3:4 portrait), FIT_CENTER, and reserve room for the controls.
         BoxWithConstraints(modifier) {
-            val wide = maxWidth > maxHeight && maxWidth >= 300.dp
-            val rail = 56.dp
-            val availableWidth = (maxWidth - if (wide) rail else 0.dp).coerceAtLeast(0.dp)
-            val availableHeight = (maxHeight - if (wide) 0.dp else rail).coerceAtLeast(0.dp)
-            val ratio = if (wide) 4f / 3f else 3f / 4f
-            val imageWidth = minOf(availableWidth, availableHeight * ratio)
-            val imageHeight = imageWidth / ratio
+            val layout = cameraPreviewLayout(maxWidth.value, maxHeight.value)
+            val wide = layout.sideControls
+            val rail = layout.railDp.dp
+            val imageWidth = layout.imageWidthDp.dp
+            val imageHeight = layout.imageHeightDp.dp
             Box(Modifier.fillMaxSize().padding(
                 end = if (wide) rail else 0.dp,
                 bottom = if (wide) 0.dp else rail,
@@ -330,7 +339,10 @@ class CameraPreviewActivity : ComponentActivity() {
                     contentAlignment = Alignment.Center,
                 ) {
                     AndroidView(factory = { preview }, modifier = Modifier.fillMaxSize())
-                    if (streaming && !failed) focus?.let { FocusOverlay(it) }
+                    if (streaming && !failed) {
+                        CameraGuideOverlay(showGrid)
+                        focus?.let { FocusOverlay(it) }
+                    }
                     if (failed || !streaming) {
                         Text(
                             stringResource(if (failed) R.string.camera_x_unavailable else R.string.camera_x_waiting),
@@ -351,6 +363,7 @@ class CameraPreviewActivity : ComponentActivity() {
                         verticalArrangement = Arrangement.Center) {
                         switchButton()
                         torchButton()
+                        gridButton()
                     }
                     closeButton()
                 }
@@ -360,8 +373,17 @@ class CameraPreviewActivity : ComponentActivity() {
                     horizontalArrangement = Arrangement.SpaceEvenly,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    switchButton()
-                    torchButton()
+                    if (maxWidth >= 192.dp) {
+                        switchButton()
+                        torchButton()
+                        gridButton()
+                    } else {
+                        Row(Modifier.weight(1f).horizontalScroll(rememberScrollState())) {
+                            switchButton()
+                            torchButton()
+                            gridButton()
+                        }
+                    }
                     closeButton()
                 }
             }
@@ -405,7 +427,40 @@ private fun FocusOverlay(marker: FocusMarker) {
     }
 }
 
-private enum class CameraGlyph { SWITCH, TORCH, CLOSE }
+/** Composition guides only; never consume touch or change autofocus or image data. */
+@Composable
+private fun CameraGuideOverlay(showGrid: Boolean) {
+    Canvas(Modifier.fillMaxSize().clipToBounds()) {
+        val w = size.width
+        val h = size.height
+        if (w <= 0f || h <= 0f) return@Canvas
+        if (showGrid) {
+            for (i in 1..2) {
+                val x = w * i / 3f
+                val y = h * i / 3f
+                val shadow = Color.Black.copy(alpha = 0.35f)
+                val guide = Color.White.copy(alpha = 0.60f)
+                drawLine(shadow, Offset(x, 0f), Offset(x, h), strokeWidth = 2.dp.toPx())
+                drawLine(shadow, Offset(0f, y), Offset(w, y), strokeWidth = 2.dp.toPx())
+                drawLine(guide, Offset(x, 0f), Offset(x, h), strokeWidth = 1.dp.toPx())
+                drawLine(guide, Offset(0f, y), Offset(w, y), strokeWidth = 1.dp.toPx())
+            }
+        }
+        val center = Offset(w / 2f, h / 2f)
+        val radius = minOf(9.dp.toPx(), w / 4f, h / 4f)
+        val arm = radius * 0.45f
+        val black = Color.Black.copy(alpha = 0.75f)
+        val white = Color.White.copy(alpha = 0.85f)
+        drawCircle(black, radius, center, style = Stroke(3.dp.toPx()))
+        drawCircle(white, radius, center, style = Stroke(1.2.dp.toPx()))
+        for ((color, stroke) in listOf(black to 3.dp.toPx(), white to 1.2.dp.toPx())) {
+            drawLine(color, center - Offset(arm, 0f), center + Offset(arm, 0f), strokeWidth = stroke)
+            drawLine(color, center - Offset(0f, arm), center + Offset(0f, arm), strokeWidth = stroke)
+        }
+    }
+}
+
+private enum class CameraGlyph { SWITCH, TORCH, GRID, CLOSE }
 
 /** Compact, accessible controls; no shutter is shown in this preview-only step. */
 @Composable
@@ -451,6 +506,15 @@ private fun CameraIconButton(
                     line(.43f,.94f,.78f,.43f)
                     line(.78f,.43f,.51f,.43f)
                     line(.51f,.43f,.57f,.06f)
+                }
+                CameraGlyph.GRID -> {
+                    drawRect(color, Offset(w*.12f,h*.12f), Size(w*.76f,h*.76f),
+                        style = Stroke(stroke))
+                    for (i in 1..2) {
+                        val fraction = .12f + .76f * i / 3f
+                        line(fraction,.12f,fraction,.88f)
+                        line(.12f,fraction,.88f,fraction)
+                    }
                 }
                 CameraGlyph.CLOSE -> {
                     line(.18f,.18f,.82f,.82f)

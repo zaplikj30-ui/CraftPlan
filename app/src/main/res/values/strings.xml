@@ -32,6 +32,8 @@
     <string name="camera_x_torch_on">Zapnout světlo</string>
     <string name="camera_x_torch_off">Vypnout světlo</string>
     <string name="camera_x_torch_failed">Světlo se nepodařilo přepnout.</string>
+    <string name="camera_x_grid_on">Zobrazit mřížku</string>
+    <string name="camera_x_grid_off">Skrýt mřížku</string>
     <string name="camera_settings_section">Fotografování</string>
     <string name="camera_preview_setting">Druhý náhled v CraftPlanu</string>
     <string name="camera_preview_both">Systémový fotoaparát + náhled CraftPlanu</string>
