@@ -422,10 +422,10 @@ class CameraPreviewActivity : ComponentActivity() {
 
         val zoom = zoomState
         val zoomPresets = if (zoom == null) emptyList() else cameraZoomPresets(zoom.minZoomRatio, zoom.maxZoomRatio)
-        val zoomButtons: @Composable () -> Unit = {
+        val zoomButtons: @Composable (Boolean) -> Unit = { reversed ->
             if (zoom != null) {
                 val current = zoom.zoomRatio
-                for (ratio in zoomPresets) {
+                for (ratio in if (reversed) zoomPresets.asReversed() else zoomPresets) {
                     CameraZoomButton(
                         ratio = ratio, selected = isCameraZoomPresetSelected(ratio, current),
                         enabled = controller != null && active && streaming && !failed && !writing,
@@ -645,11 +645,18 @@ class CameraPreviewActivity : ComponentActivity() {
                     }
                 }
             }
-            val accessoryButtons: @Composable () -> Unit = {
-                switchButton()
-                flashButton()
-                settingsButton()
-                closeButton()
+            val accessoryButtons: @Composable (Boolean) -> Unit = { reversed ->
+                if (reversed) {
+                    closeButton()
+                    settingsButton()
+                    flashButton()
+                    switchButton()
+                } else {
+                    switchButton()
+                    flashButton()
+                    settingsButton()
+                    closeButton()
+                }
             }
             if (wide) {
                 val panel = Modifier.align(Alignment.CenterEnd).width(space).fillMaxHeight()
@@ -662,7 +669,7 @@ class CameraPreviewActivity : ComponentActivity() {
                         Column(Modifier.width(CAMERA_ZOOM_CONTROL_DP.dp).fillMaxHeight().verticalScroll(rememberScrollState()),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically)) {
-                            zoomButtons()
+                            zoomButtons(true)
                         }
                         // Equal free space on either side of the main shutter.
                         Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
@@ -671,7 +678,7 @@ class CameraPreviewActivity : ComponentActivity() {
                         Column(Modifier.width(CAMERA_CONTROL_SIZE_DP.dp).fillMaxHeight().verticalScroll(rememberScrollState()),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(CAMERA_CONTROL_GAP_DP.dp, Alignment.CenterVertically)) {
-                            accessoryButtons()
+                            accessoryButtons(true)
                         }
                     }
                 } else {
@@ -680,13 +687,13 @@ class CameraPreviewActivity : ComponentActivity() {
                         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically)) {
-                            zoomButtons()
+                            zoomButtons(true)
                         }
                         shutterButton()
                         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(CAMERA_CONTROL_GAP_DP.dp, Alignment.CenterVertically)) {
-                            accessoryButtons()
+                            accessoryButtons(true)
                         }
                     }
                 }
@@ -700,13 +707,13 @@ class CameraPreviewActivity : ComponentActivity() {
                         Row(Modifier.fillMaxWidth().height(CAMERA_ZOOM_CONTROL_DP.dp).horizontalScroll(rememberScrollState()),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterHorizontally)) {
-                            zoomButtons()
+                            zoomButtons(false)
                         }
                         shutterButton()
                         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(CAMERA_CONTROL_GAP_DP.dp, Alignment.CenterHorizontally)) {
-                            accessoryButtons()
+                            accessoryButtons(false)
                         }
                     }
                 } else {
@@ -715,13 +722,13 @@ class CameraPreviewActivity : ComponentActivity() {
                         Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterHorizontally)) {
-                            zoomButtons()
+                            zoomButtons(false)
                         }
                         shutterButton()
                         Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(CAMERA_CONTROL_GAP_DP.dp, Alignment.CenterHorizontally)) {
-                            accessoryButtons()
+                            accessoryButtons(false)
                         }
                     }
                 }
