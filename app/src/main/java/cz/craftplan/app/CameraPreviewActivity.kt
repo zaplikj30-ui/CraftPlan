@@ -2,13 +2,9 @@ package cz.craftplan.app
 
 import android.Manifest
 import android.content.pm.PackageManager
-import android.hardware.display.DisplayManager
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
-import android.view.OrientationEventListener
+import android.os.SystemClock
 import android.view.Surface
-import android.view.View
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.ComponentActivity
@@ -26,8 +22,6 @@ import androidx.camera.view.CameraController
 import androidx.camera.view.LifecycleCameraController
 import androidx.camera.view.PreviewView
 import androidx.camera.view.TapToFocusInfo
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -78,7 +72,6 @@ import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -243,120 +236,6 @@ class CameraPreviewActivity : ComponentActivity() {
         }
     }
 
-    /**
-     * Physical rotation affects the UI glyphs only. PreviewView stays in its
-     * display coordinate space; CameraController manages its own use-case rotation.
-     */
-    @Composable
-    private fun cameraIconRotation(preview: PreviewView): CameraRotationReading {
-        var reading by remember { mutableStateOf(CameraRotationReading(0, emptyList())) }
-        DisposableEffect(preview) {
-            val manager = getSystemService(DisplayManager::class.java)
-            val handler = Handler(Looper.getMainLooper())
-            val filter = CameraIconOrientationFilter()
-            var rawOrientation: Int? = null
-            var sensor: OrientationEventListener? = null
-            var listening = false
-            var generation = 0L
-            fun currentDisplayDegrees(): Int? =
-                (preview.display?.rotation ?: display?.rotation)?.let(::surfaceDegrees)
-
-            fun update(source: String) {
-                val viewRotation = preview.display?.rotation
-                val activityRotation = display?.rotation
-                val screenDegrees = (viewRotation ?: activityRotation)?.let(::surfaceDegrees) ?: return
-                val physicalDegrees = filter.confirmedDegrees ?: screenDegrees
-                val target = nearestCameraIconRotation(reading.degrees, physicalDegrees, screenDegrees)
-                // Report raw, pending and accepted UI orientation, only on transitions.
-                // No image, capture ID, touch location, or other user data.
-                val line = "$source V=${viewRotation?.let(::surfaceDegrees) ?: "-"} " +
-                    "A=${activityRotation?.let(::surfaceDegrees) ?: "-"} R=${rawOrientation ?: "-"} " +
-                    "S=${filter.confirmedDegrees ?: "-"} P=${filter.pendingDegrees ?: "-"} " +
-                    "UI=${Math.floorMod(target, 360)}"
-                if (line != reading.events.lastOrNull() || target != reading.degrees) {
-                    reading = CameraRotationReading(target, (reading.events + line).takeLast(6))
-                }
-            }
-            val confirmPending = Runnable {
-                if (listening && filter.confirm()) update("stable")
-            }
-            fun onOrientation(raw: Int) {
-                val screenDegrees = currentDisplayDegrees() ?: return
-                val wasKnown = rawOrientation?.let { it in 0..359 }
-                val acceptedBefore = filter.confirmedDegrees
-                rawOrientation = raw
-                val pendingChanged = filter.observe(raw, screenDegrees)
-                if (pendingChanged) {
-                    handler.removeCallbacks(confirmPending)
-                    if (filter.pendingDegrees != null) {
-                        handler.postDelayed(confirmPending, CAMERA_ICON_ROTATION_CONFIRM_MS)
-                    }
-                }
-                if (pendingChanged || acceptedBefore != filter.confirmedDegrees ||
-                    wasKnown != (raw in 0..359)
-                ) update("sensor")
-            }
-            val displayListener = object : DisplayManager.DisplayListener {
-                override fun onDisplayAdded(displayId: Int) = Unit
-                override fun onDisplayRemoved(displayId: Int) = Unit
-                override fun onDisplayChanged(displayId: Int) {
-                    if (listening && displayId == (preview.display ?: display)?.displayId) update("display")
-                }
-            }
-            val attachListener = object : View.OnAttachStateChangeListener {
-                override fun onViewAttachedToWindow(v: View) {
-                    if (listening) update("attach")
-                }
-                override fun onViewDetachedFromWindow(v: View) = Unit
-            }
-            fun start() {
-                if (listening) return
-                listening = true
-                val session = ++generation
-                filter.reset()
-                rawOrientation = null
-                update("resume")
-                manager?.registerDisplayListener(displayListener, handler)
-                // Standard Android orientation events provide raw degrees and UNKNOWN.
-                // Only the UI uses this filter; CameraController retains its own rotation.
-                val next = object : OrientationEventListener(this@CameraPreviewActivity) {
-                    override fun onOrientationChanged(orientation: Int) {
-                        if (listening && generation == session) onOrientation(orientation)
-                    }
-                }
-                if (next.canDetectOrientation()) {
-                    sensor = next
-                    next.enable()
-                }
-            }
-            fun stop() {
-                if (!listening) return
-                listening = false
-                generation++
-                sensor?.disable()
-                sensor = null
-                handler.removeCallbacks(confirmPending)
-                filter.reset()
-                manager?.unregisterDisplayListener(displayListener)
-            }
-            val observer = LifecycleEventObserver { _, event ->
-                when (event) {
-                    Lifecycle.Event.ON_RESUME -> start()
-                    Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_DESTROY -> stop()
-                    else -> Unit
-                }
-            }
-            preview.addOnAttachStateChangeListener(attachListener)
-            lifecycle.addObserver(observer)
-            onDispose {
-                lifecycle.removeObserver(observer)
-                preview.removeOnAttachStateChangeListener(attachListener)
-                stop()
-            }
-        }
-        return reading
-    }
-
     @Composable
     private fun LivePreview(modifier: Modifier) {
         val preview = remember {
@@ -400,6 +279,19 @@ class CameraPreviewActivity : ComponentActivity() {
         var settingsSaving by remember { mutableStateOf(false) }
         var settingsError by remember { mutableStateOf(false) }
         val settingsScope = rememberCoroutineScope()
+
+        // Temporary, bounded diagnostics of real viewfinder size and stream state.
+        // No sensor-based UI orientation, image content, or capture identity.
+        val diagnosticStart = remember { SystemClock.elapsedRealtime() }
+        var previewEvents by remember { mutableStateOf(emptyList<String>()) }
+        fun recordPreviewEvent(source: String, width: Int = preview.width, height: Int = preview.height) {
+            if (!BuildConfig.ENABLE_STRESS_TOOLS) return
+            val elapsed = SystemClock.elapsedRealtime() - diagnosticStart
+            val line = "$elapsed ms $source V=${preview.display?.rotation?.let(::surfaceDegrees) ?: "-"} " +
+                "A=${display?.rotation?.let(::surfaceDegrees) ?: "-"} ${width}x$height " +
+                "stream=${if (streaming) "ON" else "OFF"}"
+            previewEvents = (previewEvents + line).takeLast(6)
+        }
 
         fun saveGuidePreference(key: String, next: Boolean, onSaved: () -> Unit) {
             if (settingsSaving) return
@@ -449,6 +341,7 @@ class CameraPreviewActivity : ComponentActivity() {
                 if (!streaming) focus = null
                 zoomState = if (streaming) controller?.cameraInfo?.zoomState?.value else null
                 hasFlash = streaming && controller?.cameraInfo?.hasFlashUnit() == true
+                recordPreviewEvent("stream")
             }
             val torchObserver = Observer<Int> { value -> torchOn = value == TorchState.ON }
             val zoomObserver = Observer<ZoomState> { value ->
@@ -502,6 +395,7 @@ class CameraPreviewActivity : ComponentActivity() {
                                     controller.setTapToFocusEnabled(true)
                                     controller.bindToLifecycle(this@CameraPreviewActivity)
                                     preview.controller = controller
+                                    recordPreviewEvent("bind")
                                 }
                             } catch (_: Exception) {
                                 failed = true
@@ -526,8 +420,6 @@ class CameraPreviewActivity : ComponentActivity() {
             }
         }
 
-        val orientationReading = cameraIconRotation(preview)
-        val iconRotation = orientationReading.degrees
         val zoom = zoomState
         val zoomPresets = if (zoom == null) emptyList() else cameraZoomPresets(zoom.minZoomRatio, zoom.maxZoomRatio)
         val zoomButtons: @Composable () -> Unit = {
@@ -536,7 +428,6 @@ class CameraPreviewActivity : ComponentActivity() {
                 for (ratio in zoomPresets) {
                     CameraZoomButton(
                         ratio = ratio, selected = isCameraZoomPresetSelected(ratio, current),
-                        rotationDegrees = iconRotation,
                         enabled = controller != null && active && streaming && !failed && !writing,
                         onClick = {
                             val latest = controller?.cameraInfo?.zoomState?.value
@@ -574,7 +465,6 @@ class CameraPreviewActivity : ComponentActivity() {
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(cameraZoomLabel(current), color = Color.White,
-                        modifier = Modifier.rotate(iconRotation.toFloat()),
                         style = MaterialTheme.typography.labelSmall,
                         maxLines = 1, softWrap = false)
                 }
@@ -584,7 +474,6 @@ class CameraPreviewActivity : ComponentActivity() {
             CameraIconButton(
                 description = stringResource(R.string.camera_x_switch),
                 glyph = CameraGlyph.SWITCH,
-                rotationDegrees = iconRotation,
                 enabled = controller != null && streaming && !failed && canSwitch && !torchPending && !writing,
                 onClick = {
                     if (controller != null && active && streaming && !failed && canSwitch && !torchPending && !writing) {
@@ -619,7 +508,6 @@ class CameraPreviewActivity : ComponentActivity() {
                     ImageCapture.FLASH_MODE_AUTO -> CameraGlyph.FLASH_AUTO
                     else -> CameraGlyph.FLASH_OFF
                 },
-                rotationDegrees = iconRotation,
                 enabled = controller != null && active && streaming && !failed && hasFlash &&
                     !torchOn && !torchPending && !writing,
                 onClick = {
@@ -676,7 +564,6 @@ class CameraPreviewActivity : ComponentActivity() {
             CameraIconButton(
                 description = stringResource(R.string.camera_x_settings),
                 glyph = CameraGlyph.SETTINGS,
-                rotationDegrees = iconRotation,
                 enabled = !writing,
                 onClick = { if (!writing) { settingsError = false; settingsOpen = true } },
             )
@@ -685,7 +572,6 @@ class CameraPreviewActivity : ComponentActivity() {
             CameraIconButton(
                 description = stringResource(R.string.camera_x_close),
                 glyph = CameraGlyph.CLOSE,
-                rotationDegrees = iconRotation,
                 enabled = !writing,
                 onClick = ::closeCamera,
             )
@@ -698,7 +584,6 @@ class CameraPreviewActivity : ComponentActivity() {
             CameraIconButton(
                 description = stringResource(if (writing) R.string.camera_x_writing else R.string.camera_x_shutter),
                 glyph = CameraGlyph.SHUTTER,
-                rotationDegrees = iconRotation,
                 sizeDp = CAMERA_SHUTTER_SIZE_DP,
                 enabled = captureEnabled,
                 onClick = captureFromEitherShutter,
@@ -725,7 +610,10 @@ class CameraPreviewActivity : ComponentActivity() {
                 Box(
                     Modifier.align(if (wide) Alignment.CenterStart else Alignment.TopCenter)
                         .size(imageWidth, imageHeight)
-                        .onSizeChanged { focus = null },
+                        .onSizeChanged { size ->
+                            focus = null
+                            recordPreviewEvent("size", size.width, size.height)
+                        },
                     contentAlignment = Alignment.Center,
                 ) {
                     AndroidView(factory = { preview }, modifier = Modifier.fillMaxSize())
@@ -752,7 +640,6 @@ class CameraPreviewActivity : ComponentActivity() {
                             stringResource(if (failed) R.string.camera_x_unavailable else R.string.camera_x_waiting),
                             color = Color.White,
                             modifier = Modifier.widthIn(max = minOf(imageWidth, imageHeight))
-                                .rotate(iconRotation.toFloat())
                                 .background(Color.Black).padding(12.dp),
                         )
                     }
@@ -854,8 +741,7 @@ class CameraPreviewActivity : ComponentActivity() {
                 onTorchChange = onTorchChange,
                 saving = settingsSaving,
                 error = settingsError,
-                rotationDegrees = iconRotation,
-                orientationEvents = orientationReading.events,
+                previewEvents = previewEvents,
                 onGridChange = { next ->
                     if (next != showGrid) saveGuidePreference("show_grid", next) { showGrid = next }
                 },
@@ -868,7 +754,7 @@ class CameraPreviewActivity : ComponentActivity() {
     }
 }
 
-/** Modal settings remain upright relative to physical orientation on a locked display. */
+/** Modal settings use the same Android window orientation as the viewfinder. */
 @Composable
 private fun CameraSettingsDialog(
     showGrid: Boolean,
@@ -880,8 +766,7 @@ private fun CameraSettingsDialog(
     onTorchChange: (Boolean) -> Unit,
     saving: Boolean,
     error: Boolean,
-    rotationDegrees: Int,
-    orientationEvents: List<String>,
+    previewEvents: List<String>,
     onGridChange: (Boolean) -> Unit,
     onCenterChange: (Boolean) -> Unit,
     onDismiss: () -> Unit,
@@ -901,8 +786,7 @@ private fun CameraSettingsDialog(
         BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding(), contentAlignment = Alignment.Center) {
             val available = (minOf(maxWidth, maxHeight, 380.dp) - 24.dp).coerceAtLeast(0.dp)
             Surface(
-                modifier = Modifier.width(available).heightIn(max = available)
-                    .rotate(rotationDegrees.toFloat()),
+                modifier = Modifier.width(available).heightIn(max = available),
                 shape = MaterialTheme.shapes.large,
                 color = MaterialTheme.colorScheme.surface,
             ) {
@@ -911,10 +795,10 @@ private fun CameraSettingsDialog(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Text(stringResource(R.string.camera_x_settings), style = MaterialTheme.typography.titleLarge)
-                    if (BuildConfig.ENABLE_STRESS_TOOLS && orientationEvents.isNotEmpty()) {
+                    if (BuildConfig.ENABLE_STRESS_TOOLS && previewEvents.isNotEmpty()) {
                         Text(
                             stringResource(R.string.camera_x_orientation_diagnostics) + "\n" +
-                                orientationEvents.last(),
+                                previewEvents.last(),
                             style = MaterialTheme.typography.labelSmall,
                         )
                     }
@@ -970,8 +854,8 @@ private fun CameraSettingsDialog(
                             modifier = Modifier.semantics { contentDescription = floatingLabel },
                         )
                     }
-                    if (BuildConfig.ENABLE_STRESS_TOOLS && orientationEvents.size > 1) {
-                        Text(orientationEvents.dropLast(1).asReversed().joinToString("\n"),
+                    if (BuildConfig.ENABLE_STRESS_TOOLS && previewEvents.size > 1) {
+                        Text(previewEvents.dropLast(1).asReversed().joinToString("\n"),
                             style = MaterialTheme.typography.labelSmall)
                     }
                     if (saving) Text(stringResource(R.string.camera_x_settings_saving))
@@ -998,8 +882,6 @@ private fun surfaceDegrees(rotation: Int): Int = when (rotation) {
     Surface.ROTATION_270 -> 270
     else -> 0
 }
-
-private data class CameraRotationReading(val degrees: Int, val events: List<String>)
 
 private data class FocusMarker(val point: Offset, val state: Int)
 
@@ -1074,10 +956,8 @@ private fun CameraGuideOverlay(showGrid: Boolean, showCenter: Boolean) {
 
 @Composable
 private fun CameraZoomButton(
-    ratio: Float, selected: Boolean, rotationDegrees: Int, enabled: Boolean, onClick: () -> Unit,
+    ratio: Float, selected: Boolean, enabled: Boolean, onClick: () -> Unit,
 ) {
-    val rotation by animateFloatAsState(rotationDegrees.toFloat(),
-        animationSpec = tween(durationMillis = 180), label = "zoom orientation")
     FilledIconButton(
         onClick = onClick, enabled = enabled, shape = CircleShape,
         colors = IconButtonDefaults.filledIconButtonColors(
@@ -1087,7 +967,7 @@ private fun CameraZoomButton(
         ),
         modifier = Modifier.size(CAMERA_ZOOM_CONTROL_DP.dp),
     ) {
-        Text(cameraZoomLabel(ratio), modifier = Modifier.rotate(rotation),
+        Text(cameraZoomLabel(ratio),
             style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
     }
 }
@@ -1183,17 +1063,11 @@ private enum class CameraGlyph { SWITCH, FLASH_OFF, FLASH_ON, FLASH_AUTO, SETTIN
 private fun CameraIconButton(
     description: String,
     glyph: CameraGlyph,
-    rotationDegrees: Int,
     onClick: () -> Unit,
     enabled: Boolean = true,
     selected: Boolean = false,
     sizeDp: Float = CAMERA_CONTROL_SIZE_DP,
 ) {
-    val animatedRotation by animateFloatAsState(
-        targetValue = rotationDegrees.toFloat(),
-        animationSpec = tween(durationMillis = 180),
-        label = "camera icon orientation",
-    )
     FilledIconButton(
         onClick = onClick,
         enabled = enabled,
@@ -1204,7 +1078,7 @@ private fun CameraIconButton(
         ),
         modifier = Modifier.size(sizeDp.dp).semantics { contentDescription = description },
     ) {
-        Canvas(Modifier.size(if (glyph == CameraGlyph.SHUTTER) 76.dp else 32.dp).rotate(animatedRotation)) {
+        Canvas(Modifier.size(if (glyph == CameraGlyph.SHUTTER) 76.dp else 32.dp)) {
             val color = when {
                 !enabled -> Color.White.copy(alpha = 0.35f)
                 selected -> Color(0xFFFFD54F)
