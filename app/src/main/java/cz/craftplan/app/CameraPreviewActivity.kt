@@ -13,6 +13,8 @@ import androidx.camera.core.TorchState
 import androidx.camera.view.CameraController
 import androidx.camera.view.LifecycleCameraController
 import androidx.camera.view.PreviewView
+import androidx.camera.view.TapToFocusInfo
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -34,11 +36,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.Observer
 
 /**
@@ -117,18 +125,41 @@ class CameraPreviewActivity : ComponentActivity() {
         var hasFlash by remember { mutableStateOf(false) }
         var torchOn by remember { mutableStateOf(false) }
         var torchPending by remember { mutableStateOf(false) }
+        var focus by remember { mutableStateOf<FocusMarker?>(null) }
 
         DisposableEffect(controller, preview) {
             active = true
             val streamObserver = Observer<PreviewView.StreamState> { value ->
                 streaming = value == PreviewView.StreamState.STREAMING
+                if (!streaming) focus = null
                 hasFlash = streaming && controller?.cameraInfo?.hasFlashUnit() == true
             }
             val torchObserver = Observer<Int> { value -> torchOn = value == TorchState.ON }
+            // CameraX reports coordinates in PreviewView pixels and the actual AF result.
+            // Observe only; do not intercept touches or initiate a second focus request.
+            val focusObserver = Observer<TapToFocusInfo> { info ->
+                val point = info.tapPoint?.let { Offset(it.x, it.y) }
+                val state = info.focusState
+                focus = when {
+                    !active || !streaming || failed || point == null ||
+                        !point.x.isFinite() || !point.y.isFinite() -> null
+                    state == CameraController.TAP_TO_FOCUS_STARTED -> FocusMarker(point, state)
+                    state == CameraController.TAP_TO_FOCUS_FOCUSED ||
+                        state == CameraController.TAP_TO_FOCUS_NOT_FOCUSED ||
+                        state == CameraController.TAP_TO_FOCUS_FAILED ->
+                        focus?.takeIf { it.point == point }?.copy(state = state)
+                    else -> null
+                }
+            }
+            val focusLifecycle = LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_STOP) focus = null
+            }
+            lifecycle.addObserver(focusLifecycle)
             if (controller != null) {
                 try {
                     preview.previewStreamState.observe(this@CameraPreviewActivity, streamObserver)
                     controller.torchState.observe(this@CameraPreviewActivity, torchObserver)
+                    controller.tapToFocusInfoState.observe(this@CameraPreviewActivity, focusObserver)
                     val initialized = controller.initializationFuture
                     initialized.addListener({
                         if (active && !isFinishing && !isDestroyed && hasCameraPermission()) {
@@ -163,6 +194,9 @@ class CameraPreviewActivity : ComponentActivity() {
             }
             onDispose {
                 active = false
+                focus = null
+                lifecycle.removeObserver(focusLifecycle)
+                controller?.tapToFocusInfoState?.removeObserver(focusObserver)
                 preview.previewStreamState.removeObserver(streamObserver)
                 controller?.torchState?.removeObserver(torchObserver)
                 preview.controller = null
@@ -173,6 +207,7 @@ class CameraPreviewActivity : ComponentActivity() {
         Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 AndroidView(factory = { preview }, modifier = Modifier.fillMaxSize())
+                if (streaming && !failed) focus?.let { FocusOverlay(it) }
                 if (failed || !streaming) {
                     Text(
                         stringResource(if (failed) R.string.camera_x_unavailable else R.string.camera_x_waiting),
@@ -190,6 +225,7 @@ class CameraPreviewActivity : ComponentActivity() {
                             try {
                                 val next = if (facingBack) CameraSelector.DEFAULT_FRONT_CAMERA
                                     else CameraSelector.DEFAULT_BACK_CAMERA
+                                focus = null
                                 controller.cameraSelector = next
                                 facingBack = !facingBack
                                 hasFlash = controller.cameraInfo?.hasFlashUnit() == true
@@ -229,6 +265,42 @@ class CameraPreviewActivity : ComponentActivity() {
                 ) {
                     Text(stringResource(if (torchOn) R.string.camera_x_torch_off else R.string.camera_x_torch_on))
                 }
+            }
+        }
+    }
+}
+
+private data class FocusMarker(val point: Offset, val state: Int)
+
+/** Draw-only overlay: same measured bounds and pixel coordinates as the PreviewView. */
+@Composable
+private fun FocusOverlay(marker: FocusMarker) {
+    Canvas(Modifier.fillMaxSize().clipToBounds()) {
+        val point = marker.point
+        if (point.x !in 0f..size.width || point.y !in 0f..size.height) return@Canvas
+        val half = 24.dp.toPx()
+        val topLeft = point - Offset(half, half)
+        val frameSize = Size(2 * half, 2 * half)
+        val color = when (marker.state) {
+            CameraController.TAP_TO_FOCUS_STARTED -> Color(0xFFFFD54F)
+            CameraController.TAP_TO_FOCUS_FOCUSED -> Color(0xFF69F0AE)
+            else -> Color(0xFFFF7070)
+        }
+        drawRect(Color.Black, topLeft, frameSize, style = Stroke(4.dp.toPx()))
+        drawRect(color, topLeft, frameSize, style = Stroke(2.dp.toPx()))
+        // Shape distinguishes the two results even when the colors are hard to see.
+        val a = half * 0.30f
+        when (marker.state) {
+            CameraController.TAP_TO_FOCUS_FOCUSED -> {
+                val left = point + Offset(-a, 0f)
+                val middle = point + Offset(-a * 0.2f, a)
+                val right = point + Offset(a, -a)
+                drawLine(color, left, middle, strokeWidth = 2.dp.toPx())
+                drawLine(color, middle, right, strokeWidth = 2.dp.toPx())
+            }
+            CameraController.TAP_TO_FOCUS_NOT_FOCUSED, CameraController.TAP_TO_FOCUS_FAILED -> {
+                drawLine(color, point - Offset(a, a), point + Offset(a, a), strokeWidth = 2.dp.toPx())
+                drawLine(color, point + Offset(-a, a), point + Offset(a, -a), strokeWidth = 2.dp.toPx())
             }
         }
     }
