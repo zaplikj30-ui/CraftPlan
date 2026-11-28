@@ -5,6 +5,7 @@ import android.content.pm.PackageManager
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.Surface
+import android.view.View
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.ComponentActivity
@@ -13,6 +14,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.CameraState
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.TorchState
@@ -100,6 +102,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.Observer
+import androidx.lifecycle.LiveData
 import androidx.lifecycle.ViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -287,10 +290,19 @@ class CameraPreviewActivity : ComponentActivity() {
         fun recordPreviewEvent(source: String, width: Int = preview.width, height: Int = preview.height) {
             if (!BuildConfig.ENABLE_STRESS_TOOLS) return
             val elapsed = SystemClock.elapsedRealtime() - diagnosticStart
+            val cameraState = try {
+                controller?.cameraInfo?.cameraState?.value
+            } catch (_: Exception) {
+                null
+            }
+            val cameraStatus = cameraState?.let { state ->
+                state.type.name + (state.error?.let { "/E${it.code}" } ?: "")
+            } ?: "-"
             val line = "$elapsed ms $source V=${preview.display?.rotation?.let(::surfaceDegrees) ?: "-"} " +
                 "A=${display?.rotation?.let(::surfaceDegrees) ?: "-"} ${width}x$height " +
-                "stream=${if (streaming) "ON" else "OFF"}"
-            previewEvents = (previewEvents + line).takeLast(6)
+                "stream=${if (streaming) "ON" else "OFF"} cam=$cameraStatus " +
+                "view=${if (preview.isAttachedToWindow) "ATT" else "DET"} life=${lifecycle.currentState.name}"
+            previewEvents = (previewEvents + line).takeLast(24)
         }
 
         fun saveGuidePreference(key: String, next: Boolean, onSaved: () -> Unit) {
@@ -336,12 +348,47 @@ class CameraPreviewActivity : ComponentActivity() {
 
         DisposableEffect(controller, preview) {
             active = true
+            // Observe camera device state independently of the viewfinder stream.
+            // OPEN does not imply the underlying capture session is unchanged.
+            var observedCameraState: LiveData<CameraState>? = null
+            val cameraStateObserver = Observer<CameraState> { state ->
+                if (active) recordPreviewEvent("camera:${state.type.name}")
+            }
+            fun refreshCameraStateObserver() {
+                if (!BuildConfig.ENABLE_STRESS_TOOLS) return
+                try {
+                    val next = controller?.cameraInfo?.cameraState
+                    if (next !== observedCameraState) {
+                        observedCameraState?.removeObserver(cameraStateObserver)
+                        observedCameraState = next
+                        next?.observe(this@CameraPreviewActivity, cameraStateObserver)
+                    }
+                } catch (_: Exception) {
+                    recordPreviewEvent("camera-observe-unavailable")
+                }
+            }
+            val attachObserver = object : View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(v: View) = recordPreviewEvent("attach")
+                override fun onViewDetachedFromWindow(v: View) = recordPreviewEvent("detach")
+            }
+            val layoutObserver = View.OnLayoutChangeListener { _, left, top, right, bottom,
+                oldLeft, oldTop, oldRight, oldBottom ->
+                if (right - left != oldRight - oldLeft || bottom - top != oldBottom - oldTop) {
+                    recordPreviewEvent("view-size", right - left, bottom - top)
+                }
+            }
+            if (BuildConfig.ENABLE_STRESS_TOOLS) {
+                preview.addOnAttachStateChangeListener(attachObserver)
+                preview.addOnLayoutChangeListener(layoutObserver)
+                recordPreviewEvent("observe-start")
+            }
             val streamObserver = Observer<PreviewView.StreamState> { value ->
                 streaming = value == PreviewView.StreamState.STREAMING
                 if (!streaming) focus = null
                 zoomState = if (streaming) controller?.cameraInfo?.zoomState?.value else null
                 hasFlash = streaming && controller?.cameraInfo?.hasFlashUnit() == true
                 recordPreviewEvent("stream")
+                refreshCameraStateObserver()
             }
             val torchObserver = Observer<Int> { value -> torchOn = value == TorchState.ON }
             val zoomObserver = Observer<ZoomState> { value ->
@@ -365,6 +412,7 @@ class CameraPreviewActivity : ComponentActivity() {
             }
             val focusLifecycle = LifecycleEventObserver { _, event ->
                 if (event == Lifecycle.Event.ON_STOP) focus = null
+                recordPreviewEvent("life:${event.name}")
             }
             lifecycle.addObserver(focusLifecycle)
             if (controller != null) {
@@ -396,6 +444,7 @@ class CameraPreviewActivity : ComponentActivity() {
                                     controller.bindToLifecycle(this@CameraPreviewActivity)
                                     preview.controller = controller
                                     recordPreviewEvent("bind")
+                                    refreshCameraStateObserver()
                                 }
                             } catch (_: Exception) {
                                 failed = true
@@ -410,6 +459,11 @@ class CameraPreviewActivity : ComponentActivity() {
             onDispose {
                 active = false
                 focus = null
+                if (BuildConfig.ENABLE_STRESS_TOOLS) {
+                    observedCameraState?.removeObserver(cameraStateObserver)
+                    preview.removeOnAttachStateChangeListener(attachObserver)
+                    preview.removeOnLayoutChangeListener(layoutObserver)
+                }
                 lifecycle.removeObserver(focusLifecycle)
                 controller?.tapToFocusInfoState?.removeObserver(focusObserver)
                 preview.previewStreamState.removeObserver(streamObserver)
