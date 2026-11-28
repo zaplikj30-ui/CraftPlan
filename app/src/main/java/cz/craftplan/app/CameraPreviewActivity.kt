@@ -18,6 +18,8 @@ import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.TorchState
+import androidx.camera.core.ZoomState
+import androidx.camera.core.CameraControl
 import androidx.camera.view.CameraController
 import androidx.camera.view.LifecycleCameraController
 import androidx.camera.view.PreviewView
@@ -315,6 +317,8 @@ class CameraPreviewActivity : ComponentActivity() {
         var hasFlash by remember { mutableStateOf(false) }
         var torchOn by remember { mutableStateOf(false) }
         var torchPending by remember { mutableStateOf(false) }
+        var zoomState by remember { mutableStateOf<ZoomState?>(null) }
+        var zoomRequest by remember { mutableStateOf(0L) }
         var focus by remember { mutableStateOf<FocusMarker?>(null) }
         // Private camera preferences, independent of editor settings and photo data.
         val preferences = remember { applicationContext.getSharedPreferences("camera_x_preferences", MODE_PRIVATE) }
@@ -349,9 +353,13 @@ class CameraPreviewActivity : ComponentActivity() {
             val streamObserver = Observer<PreviewView.StreamState> { value ->
                 streaming = value == PreviewView.StreamState.STREAMING
                 if (!streaming) focus = null
+                zoomState = if (streaming) controller?.cameraInfo?.zoomState?.value else null
                 hasFlash = streaming && controller?.cameraInfo?.hasFlashUnit() == true
             }
             val torchObserver = Observer<Int> { value -> torchOn = value == TorchState.ON }
+            val zoomObserver = Observer<ZoomState> { value ->
+                if (active && streaming) zoomState = value
+            }
             // CameraX reports coordinates in PreviewView pixels and the actual AF result.
             // Observe only; do not intercept touches or initiate a second focus request.
             val focusObserver = Observer<TapToFocusInfo> { info ->
@@ -376,6 +384,7 @@ class CameraPreviewActivity : ComponentActivity() {
                 try {
                     preview.previewStreamState.observe(this@CameraPreviewActivity, streamObserver)
                     controller.torchState.observe(this@CameraPreviewActivity, torchObserver)
+                    controller.zoomState.observe(this@CameraPreviewActivity, zoomObserver)
                     controller.tapToFocusInfoState.observe(this@CameraPreviewActivity, focusObserver)
                     val initialized = controller.initializationFuture
                     initialized.addListener({
@@ -416,12 +425,59 @@ class CameraPreviewActivity : ComponentActivity() {
                 controller?.tapToFocusInfoState?.removeObserver(focusObserver)
                 preview.previewStreamState.removeObserver(streamObserver)
                 controller?.torchState?.removeObserver(torchObserver)
+                controller?.zoomState?.removeObserver(zoomObserver)
                 preview.controller = null
                 controller?.unbind()
             }
         }
 
         val iconRotation = cameraIconRotation()
+        val zoom = zoomState
+        val zoomPresets = if (zoom == null) emptyList() else cameraZoomPresets(zoom.minZoomRatio, zoom.maxZoomRatio)
+        val zoomButtons: @Composable () -> Unit = {
+            if (zoom != null) {
+                val current = zoom.zoomRatio
+                for (ratio in zoomPresets) {
+                    CameraZoomButton(
+                        ratio = ratio, selected = isCameraZoomPresetSelected(ratio, current),
+                        rotationDegrees = iconRotation,
+                        enabled = controller != null && active && streaming && !failed && !writing,
+                        onClick = {
+                            val latest = controller?.cameraInfo?.zoomState?.value
+                            if (controller != null && active && streaming && !failed && !writing &&
+                                latest != null && ratio in latest.minZoomRatio..latest.maxZoomRatio
+                            ) {
+                                val request = ++zoomRequest
+                                try {
+                                    val result = controller.setZoomRatio(ratio)
+                                    result.addListener({
+                                        if (active && !isDestroyed && !isFinishing && request == zoomRequest) {
+                                            try {
+                                                result.get()
+                                            } catch (error: Exception) {
+                                                // A pinch or a newer request can supersede an earlier zoom.
+                                                if (error !is CancellationException &&
+                                                    error.cause !is CameraControl.OperationCanceledException
+                                                ) Toast.makeText(this@CameraPreviewActivity,
+                                                    R.string.camera_x_zoom_failed, Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                    }, mainExecutor)
+                                } catch (_: Exception) {
+                                    Toast.makeText(this@CameraPreviewActivity,
+                                        R.string.camera_x_zoom_failed, Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        },
+                    )
+                }
+                if (zoomPresets.none { isCameraZoomPresetSelected(it, current) }) {
+                    Text(cameraZoomLabel(current), color = Color.White,
+                        modifier = Modifier.rotate(iconRotation.toFloat()).padding(4.dp),
+                        style = MaterialTheme.typography.labelMedium)
+                }
+            }
+        }
         val switchButton: @Composable () -> Unit = {
             CameraIconButton(
                 description = stringResource(R.string.camera_x_switch),
@@ -434,6 +490,8 @@ class CameraPreviewActivity : ComponentActivity() {
                             val next = if (facingBack) CameraSelector.DEFAULT_FRONT_CAMERA
                                 else CameraSelector.DEFAULT_BACK_CAMERA
                             focus = null
+                            zoomState = null
+                            zoomRequest++
                             controller.cameraSelector = next
                             facingBack = !facingBack
                             hasFlash = controller.cameraInfo?.hasFlashUnit() == true
@@ -511,7 +569,7 @@ class CameraPreviewActivity : ComponentActivity() {
         BoxWithConstraints(modifier) {
             val layout = cameraPreviewLayout(maxWidth.value, maxHeight.value)
             val wide = layout.sideControls
-            val controls = cameraControlLayout(maxWidth.value, maxHeight.value, layout)
+            val controls = cameraControlLayout(maxWidth.value, maxHeight.value, layout, withZoom = true)
             val rail = layout.railDp.dp
             val space = controls.spaceDp.dp
             val outerInset = controls.edgeDp.dp
@@ -558,6 +616,11 @@ class CameraPreviewActivity : ComponentActivity() {
                 if (controls.separateShutter) {
                     Row(panel, verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(CAMERA_CONTROL_GAP_DP.dp, Alignment.CenterHorizontally)) {
+                        Column(Modifier.width(CAMERA_ZOOM_CONTROL_DP.dp).fillMaxHeight().verticalScroll(rememberScrollState()),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically)) {
+                            zoomButtons()
+                        }
                         shutterButton()
                         Column(Modifier.fillMaxHeight().verticalScroll(rememberScrollState()),
                             horizontalAlignment = Alignment.CenterHorizontally,
@@ -568,6 +631,11 @@ class CameraPreviewActivity : ComponentActivity() {
                 } else {
                     Column(panel, horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(CAMERA_CONTROL_GAP_DP.dp)) {
+                        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically)) {
+                            zoomButtons()
+                        }
                         shutterButton()
                         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()),
                             horizontalAlignment = Alignment.CenterHorizontally,
@@ -583,6 +651,11 @@ class CameraPreviewActivity : ComponentActivity() {
                 if (controls.separateShutter) {
                     Column(panel, horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(CAMERA_CONTROL_GAP_DP.dp, Alignment.CenterVertically)) {
+                        Row(Modifier.fillMaxWidth().height(CAMERA_ZOOM_CONTROL_DP.dp).horizontalScroll(rememberScrollState()),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterHorizontally)) {
+                            zoomButtons()
+                        }
                         shutterButton()
                         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                             verticalAlignment = Alignment.CenterVertically,
@@ -593,6 +666,11 @@ class CameraPreviewActivity : ComponentActivity() {
                 } else {
                     Row(panel, verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(CAMERA_CONTROL_GAP_DP.dp)) {
+                        Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterHorizontally)) {
+                            zoomButtons()
+                        }
                         shutterButton()
                         Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()),
                             verticalAlignment = Alignment.CenterVertically,
@@ -777,6 +855,26 @@ private fun CameraGuideOverlay(showGrid: Boolean, showCenter: Boolean) {
                 drawLine(color, center - Offset(0f, arm), center + Offset(0f, arm), strokeWidth = stroke)
             }
         }
+    }
+}
+
+@Composable
+private fun CameraZoomButton(
+    ratio: Float, selected: Boolean, rotationDegrees: Int, enabled: Boolean, onClick: () -> Unit,
+) {
+    val rotation by animateFloatAsState(rotationDegrees.toFloat(),
+        animationSpec = tween(durationMillis = 180), label = "zoom orientation")
+    FilledIconButton(
+        onClick = onClick, enabled = enabled, shape = CircleShape,
+        colors = IconButtonDefaults.filledIconButtonColors(
+            containerColor = if (selected) Color(0xFF606060) else Color(0xFF303030),
+            contentColor = Color.White,
+            disabledContainerColor = Color(0xFF242424),
+        ),
+        modifier = Modifier.size(CAMERA_ZOOM_CONTROL_DP.dp),
+    ) {
+        Text(cameraZoomLabel(ratio), modifier = Modifier.rotate(rotation),
+            style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
     }
 }
 

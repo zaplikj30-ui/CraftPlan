@@ -34,6 +34,7 @@
     <string name="camera_x_torch_on">Zapnout světlo</string>
     <string name="camera_x_torch_off">Vypnout světlo</string>
     <string name="camera_x_torch_failed">Světlo se nepodařilo přepnout.</string>
+    <string name="camera_x_zoom_failed">Přiblížení se nepodařilo změnit.</string>
     <string name="camera_x_grid_on">Zobrazit mřížku</string>
     <string name="camera_x_grid_off">Skrýt mřížku</string>
     <string name="camera_x_settings">Nastavení fotoaparátu</string>

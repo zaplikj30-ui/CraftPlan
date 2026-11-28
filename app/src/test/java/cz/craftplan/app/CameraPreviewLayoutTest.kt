@@ -111,4 +111,15 @@ class CameraPreviewLayoutTest {
             }
         }
     }
+
+    @Test fun zoomGroupUsesOnlyFreeSpaceAndFallsBackOnCompactWindows() {
+        for ((w, h) in listOf(400f to 900f, 900f to 400f)) {
+            val preview = cameraPreviewLayout(w, h)
+            assertTrue(cameraControlLayout(w, h, preview, withZoom = true).separateShutter)
+        }
+        for ((w, h) in listOf(600f to 800f, 800f to 600f)) {
+            val preview = cameraPreviewLayout(w, h)
+            assertFalse(cameraControlLayout(w, h, preview, withZoom = true).separateShutter)
+        }
+    }
 }
