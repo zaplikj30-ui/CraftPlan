@@ -654,18 +654,22 @@ class CameraPreviewActivity : ComponentActivity() {
             }
             if (wide) {
                 val panel = Modifier.align(Alignment.CenterEnd).width(space).fillMaxHeight()
-                    .padding(start = innerInset, end = outerInset,
+                    .padding(start = innerInset,
+                        end = if (controls.separateShutter) CAMERA_CONTROL_SIDE_MARGIN_DP.dp else outerInset,
                         top = CAMERA_CONTROL_SIDE_MARGIN_DP.dp, bottom = CAMERA_CONTROL_SIDE_MARGIN_DP.dp)
                 if (controls.separateShutter) {
                     Row(panel, verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(CAMERA_CONTROL_GAP_DP.dp, Alignment.CenterHorizontally)) {
+                        horizontalArrangement = Arrangement.spacedBy(CAMERA_CONTROL_GAP_DP.dp)) {
                         Column(Modifier.width(CAMERA_ZOOM_CONTROL_DP.dp).fillMaxHeight().verticalScroll(rememberScrollState()),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically)) {
                             zoomButtons()
                         }
-                        shutterButton()
-                        Column(Modifier.fillMaxHeight().verticalScroll(rememberScrollState()),
+                        // Equal free space on either side of the main shutter.
+                        Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                            shutterButton()
+                        }
+                        Column(Modifier.width(CAMERA_CONTROL_SIZE_DP.dp).fillMaxHeight().verticalScroll(rememberScrollState()),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(CAMERA_CONTROL_GAP_DP.dp, Alignment.CenterVertically)) {
                             accessoryButtons()
