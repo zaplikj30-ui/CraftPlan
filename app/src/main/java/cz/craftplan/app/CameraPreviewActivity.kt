@@ -29,6 +29,8 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -51,6 +53,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.absoluteOffset
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledIconButton
@@ -67,6 +70,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -78,10 +82,19 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.IntOffset
+import kotlin.math.roundToInt
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -325,6 +338,13 @@ class CameraPreviewActivity : ComponentActivity() {
         val preferences = remember { applicationContext.getSharedPreferences("camera_x_preferences", MODE_PRIVATE) }
         var showGrid by remember { mutableStateOf(preferences.getBoolean("show_grid", false)) }
         var showCenter by remember { mutableStateOf(preferences.getBoolean("show_center", true)) }
+        var floatingEnabled by remember { mutableStateOf(preferences.getBoolean("floating_shutter", false)) }
+        var floatingPosition by remember {
+            mutableStateOf(FloatingShutterPosition.normalized(
+                preferences.getFloat("floating_shutter_x", .18f),
+                preferences.getFloat("floating_shutter_y", .72f),
+            ))
+        }
         var settingsOpen by rememberSaveable { mutableStateOf(false) }
         var settingsSaving by remember { mutableStateOf(false) }
         var settingsError by remember { mutableStateOf(false) }
@@ -346,6 +366,28 @@ class CameraPreviewActivity : ComponentActivity() {
                 }
                 if (saved) onSaved() else settingsError = true
                 settingsSaving = false
+            }
+        }
+
+        // Position is a cosmetic preference, not part of a captured photo/revision.
+        // Persist once per completed drag, off Main, using the existing preference write guard.
+        fun saveFloatingPosition(next: FloatingShutterPosition) {
+            if (settingsSaving) return
+            settingsSaving = true
+            settingsScope.launch {
+                val saved = try {
+                    withContext(Dispatchers.IO) {
+                        preferences.edit().putFloat("floating_shutter_x", next.x)
+                            .putFloat("floating_shutter_y", next.y).commit()
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    false
+                }
+                settingsSaving = false
+                if (!saved) Toast.makeText(this@CameraPreviewActivity,
+                    R.string.camera_x_settings_failed, Toast.LENGTH_SHORT).show()
             }
         }
 
@@ -596,14 +638,18 @@ class CameraPreviewActivity : ComponentActivity() {
                 onClick = ::closeCamera,
             )
         }
+        val captureEnabled = controller != null && active && streaming && !failed && !torchPending && !writing
+        val captureFromEitherShutter: () -> Unit = {
+            if (controller != null && active && streaming && !failed && !torchPending && !writing) takePhoto(controller)
+        }
         val shutterButton: @Composable () -> Unit = {
             CameraIconButton(
                 description = stringResource(if (writing) R.string.camera_x_writing else R.string.camera_x_shutter),
                 glyph = CameraGlyph.SHUTTER,
                 rotationDegrees = iconRotation,
                 sizeDp = CAMERA_SHUTTER_SIZE_DP,
-                enabled = controller != null && active && streaming && !failed && !torchPending && !writing,
-                onClick = { if (controller != null && active && streaming && !failed && !torchPending && !writing) takePhoto(controller) },
+                enabled = captureEnabled,
+                onClick = captureFromEitherShutter,
             )
         }
 
@@ -634,6 +680,20 @@ class CameraPreviewActivity : ComponentActivity() {
                     if (streaming && !failed) {
                         CameraGuideOverlay(showGrid, showCenter)
                         focus?.let { FocusOverlay(it) }
+                    }
+                    if (floatingEnabled && imageWidth >= CAMERA_FLOATING_SHUTTER_DP.dp &&
+                        imageHeight >= CAMERA_FLOATING_SHUTTER_DP.dp
+                    ) {
+                        FloatingCameraShutter(
+                            modifier = Modifier.align(Alignment.TopStart),
+                            position = floatingPosition,
+                            travelWidthDp = layout.imageWidthDp - CAMERA_FLOATING_SHUTTER_DP,
+                            travelHeightDp = layout.imageHeightDp - CAMERA_FLOATING_SHUTTER_DP,
+                            enabled = captureEnabled && !settingsSaving,
+                            onPositionChange = { floatingPosition = it },
+                            onPositionSaved = ::saveFloatingPosition,
+                            onCapture = captureFromEitherShutter,
+                        )
                     }
                     if (failed || !streaming) {
                         Text(
@@ -733,6 +793,10 @@ class CameraPreviewActivity : ComponentActivity() {
             CameraSettingsDialog(
                 showGrid = showGrid,
                 showCenter = showCenter,
+                floatingEnabled = floatingEnabled,
+                onFloatingChange = { next ->
+                    if (next != floatingEnabled) saveGuidePreference("floating_shutter", next) { floatingEnabled = next }
+                },
                 torchOn = torchOn,
                 torchEnabled = controller != null && active && streaming && !failed && hasFlash && !torchPending && !writing,
                 onTorchChange = onTorchChange,
@@ -756,6 +820,8 @@ class CameraPreviewActivity : ComponentActivity() {
 private fun CameraSettingsDialog(
     showGrid: Boolean,
     showCenter: Boolean,
+    floatingEnabled: Boolean,
+    onFloatingChange: (Boolean) -> Unit,
     torchOn: Boolean,
     torchEnabled: Boolean,
     onTorchChange: (Boolean) -> Unit,
@@ -769,6 +835,7 @@ private fun CameraSettingsDialog(
     val gridLabel = stringResource(R.string.camera_x_grid_label)
     val centerLabel = stringResource(R.string.camera_x_center_label)
     val torchLabel = stringResource(R.string.camera_x_torch_label)
+    val floatingLabel = stringResource(R.string.camera_x_floating_shutter)
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(
@@ -827,6 +894,19 @@ private fun CameraSettingsDialog(
                             onCheckedChange = onTorchChange,
                             enabled = torchEnabled && !saving,
                             modifier = Modifier.semantics { contentDescription = torchLabel },
+                        )
+                    }
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Text(floatingLabel, modifier = Modifier.weight(1f))
+                        Switch(
+                            checked = floatingEnabled,
+                            onCheckedChange = onFloatingChange,
+                            enabled = !saving,
+                            modifier = Modifier.semantics { contentDescription = floatingLabel },
                         )
                     }
                     if (saving) Text(stringResource(R.string.camera_x_settings_saving))
@@ -942,6 +1022,90 @@ private fun CameraZoomButton(
     ) {
         Text(cameraZoomLabel(ratio), modifier = Modifier.rotate(rotation),
             style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
+    }
+}
+
+
+/** The overlay owns only touches beginning on its button. The camera's normal gestures
+ * remain available everywhere else. A single recognizer arbitrates tap vs drag.
+ */
+@Composable
+private fun FloatingCameraShutter(
+    modifier: Modifier,
+    position: FloatingShutterPosition,
+    travelWidthDp: Float,
+    travelHeightDp: Float,
+    enabled: Boolean,
+    onPositionChange: (FloatingShutterPosition) -> Unit,
+    onPositionSaved: (FloatingShutterPosition) -> Unit,
+    onCapture: () -> Unit,
+) {
+    val density = LocalDensity.current
+    val travelX = with(density) { travelWidthDp.dp.toPx() }
+    val travelY = with(density) { travelHeightDp.dp.toPx() }
+    val latestPosition by rememberUpdatedState(position)
+    val latestMove by rememberUpdatedState(onPositionChange)
+    val latestSave by rememberUpdatedState(onPositionSaved)
+    val latestCapture by rememberUpdatedState(onCapture)
+    val description = stringResource(R.string.camera_x_floating_shutter)
+    Box(
+        modifier = modifier
+            .absoluteOffset { IntOffset((position.x * travelX).roundToInt(), (position.y * travelY).roundToInt()) }
+            .size(CAMERA_FLOATING_SHUTTER_DP.dp)
+            .background(Color.Black.copy(alpha = .38f), CircleShape)
+            .semantics {
+                contentDescription = description
+                role = Role.Button
+                if (enabled) onClick { latestCapture(); true } else disabled()
+            }
+            .pointerInput(enabled, travelX, travelY) {
+                awaitEachGesture {
+                    val down = awaitFirstDown()
+                    down.consume()
+                    if (!enabled) return@awaitEachGesture
+                    val start = latestPosition
+                    val gesture = FloatingShutterGesture(start, viewConfiguration.touchSlop, travelX, travelY)
+                    var completed = false
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id }
+                            if (change == null || change.isConsumed ||
+                                event.changes.any { it.id != down.id && (it.pressed || it.previousPressed) }
+                            ) {
+                                gesture.cancel()
+                                break
+                            }
+                            val delta = change.positionChange()
+                            gesture.move(delta.x, delta.y)
+                            change.consume()
+                            if (gesture.dragged) latestMove(gesture.position)
+                            if (!change.pressed) {
+                                val action = gesture.finish(
+                                    change.uptimeMillis - down.uptimeMillis < viewConfiguration.longPressTimeoutMillis,
+                                )
+                                completed = action != FloatingShutterAction.NONE
+                                when (action) {
+                                    FloatingShutterAction.CAPTURE -> latestCapture()
+                                    FloatingShutterAction.MOVE -> latestSave(gesture.position)
+                                    FloatingShutterAction.NONE -> Unit
+                                }
+                                break
+                            }
+                        }
+                    } finally {
+                        if (!completed && gesture.dragged) latestMove(start)
+                    }
+                }
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(Modifier.fillMaxSize()) {
+            val color = Color.White.copy(alpha = if (enabled) .85f else .30f)
+            val radius = size.minDimension / 2f
+            drawCircle(color, radius * .85f, center, style = Stroke(2.dp.toPx()))
+            drawCircle(color, radius * .69f, center)
+        }
     }
 }
 
