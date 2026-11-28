@@ -43,12 +43,16 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
@@ -56,6 +60,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -72,6 +77,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -79,6 +86,10 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.Observer
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * M1 preview-only step. No shutter, output path, import attempt or document state.
@@ -249,7 +260,13 @@ class CameraPreviewActivity : ComponentActivity() {
         var torchOn by remember { mutableStateOf(false) }
         var torchPending by remember { mutableStateOf(false) }
         var focus by remember { mutableStateOf<FocusMarker?>(null) }
-        var showGrid by rememberSaveable { mutableStateOf(false) }
+        // Private camera preferences, independent of editor settings and photo data.
+        val preferences = remember { applicationContext.getSharedPreferences("camera_x_preferences", MODE_PRIVATE) }
+        var showGrid by remember { mutableStateOf(preferences.getBoolean("show_grid", false)) }
+        var settingsOpen by rememberSaveable { mutableStateOf(false) }
+        var settingsSaving by remember { mutableStateOf(false) }
+        var settingsError by remember { mutableStateOf(false) }
+        val settingsScope = rememberCoroutineScope()
 
         DisposableEffect(controller, preview) {
             active = true
@@ -384,13 +401,12 @@ class CameraPreviewActivity : ComponentActivity() {
                 },
             )
         }
-        val gridButton: @Composable () -> Unit = {
+        val settingsButton: @Composable () -> Unit = {
             CameraIconButton(
-                description = stringResource(if (showGrid) R.string.camera_x_grid_off else R.string.camera_x_grid_on),
-                glyph = CameraGlyph.GRID,
+                description = stringResource(R.string.camera_x_settings),
+                glyph = CameraGlyph.SETTINGS,
                 rotationDegrees = iconRotation,
-                selected = showGrid,
-                onClick = { showGrid = !showGrid },
+                onClick = { settingsError = false; settingsOpen = true },
             )
         }
         val closeButton: @Composable () -> Unit = {
@@ -448,7 +464,7 @@ class CameraPreviewActivity : ComponentActivity() {
                         verticalArrangement = Arrangement.spacedBy(CAMERA_CONTROL_GAP_DP.dp, Alignment.CenterVertically)) {
                         switchButton()
                         torchButton()
-                        gridButton()
+                        settingsButton()
                     }
                     closeButton()
                 }
@@ -462,7 +478,7 @@ class CameraPreviewActivity : ComponentActivity() {
                     if (controlsFitHorizontally) {
                         switchButton()
                         torchButton()
-                        gridButton()
+                        settingsButton()
                     } else {
                         Row(
                             Modifier.weight(1f).horizontalScroll(rememberScrollState()),
@@ -470,10 +486,98 @@ class CameraPreviewActivity : ComponentActivity() {
                         ) {
                             switchButton()
                             torchButton()
-                            gridButton()
+                            settingsButton()
                         }
                     }
                     closeButton()
+                }
+            }
+        }
+        // Separate modal window; do not remove or resize the running PreviewView.
+        if (settingsOpen) {
+            CameraSettingsDialog(
+                showGrid = showGrid,
+                saving = settingsSaving,
+                error = settingsError,
+                rotationDegrees = iconRotation,
+                onGridChange = { next ->
+                    if (!settingsSaving && next != showGrid) {
+                        settingsSaving = true
+                        settingsError = false
+                        settingsScope.launch {
+                            val saved = try {
+                                withContext(Dispatchers.IO) {
+                                    preferences.edit().putBoolean("show_grid", next).commit()
+                                }
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (_: Exception) {
+                                false
+                            }
+                            if (saved) showGrid = next else settingsError = true
+                            settingsSaving = false
+                        }
+                    }
+                },
+                onDismiss = { if (!settingsSaving) settingsOpen = false },
+            )
+        }
+    }
+}
+
+/** Modal settings remain upright relative to physical orientation on a locked display. */
+@Composable
+private fun CameraSettingsDialog(
+    showGrid: Boolean,
+    saving: Boolean,
+    error: Boolean,
+    rotationDegrees: Int,
+    onGridChange: (Boolean) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val gridLabel = stringResource(R.string.camera_x_grid_label)
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            dismissOnBackPress = !saving,
+            dismissOnClickOutside = false,
+        ),
+    ) {
+        BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding(), contentAlignment = Alignment.Center) {
+            val available = (minOf(maxWidth, maxHeight, 380.dp) - 24.dp).coerceAtLeast(0.dp)
+            Surface(
+                modifier = Modifier.width(available).heightIn(max = available)
+                    .rotate(rotationDegrees.toFloat()),
+                shape = MaterialTheme.shapes.large,
+                color = MaterialTheme.colorScheme.surface,
+            ) {
+                Column(
+                    Modifier.verticalScroll(rememberScrollState()).padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(stringResource(R.string.camera_x_settings), style = MaterialTheme.typography.titleLarge)
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Text(gridLabel, modifier = Modifier.weight(1f))
+                        Switch(
+                            checked = showGrid,
+                            onCheckedChange = onGridChange,
+                            enabled = !saving,
+                            modifier = Modifier.semantics { contentDescription = gridLabel },
+                        )
+                    }
+                    if (saving) Text(stringResource(R.string.camera_x_settings_saving))
+                    if (error) Text(
+                        stringResource(R.string.camera_x_settings_failed),
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                    TextButton(onClick = onDismiss, enabled = !saving, modifier = Modifier.align(Alignment.End)) {
+                        Text(stringResource(R.string.camera_x_close))
+                    }
                 }
             }
         }
@@ -556,7 +660,7 @@ private fun CameraGuideOverlay(showGrid: Boolean) {
     }
 }
 
-private enum class CameraGlyph { SWITCH, TORCH, GRID, CLOSE }
+private enum class CameraGlyph { SWITCH, TORCH, SETTINGS, CLOSE }
 
 /** Compact, accessible controls; no shutter is shown in this preview-only step. */
 @Composable
@@ -614,14 +718,20 @@ private fun CameraIconButton(
                     line(.78f,.43f,.51f,.43f)
                     line(.51f,.43f,.57f,.06f)
                 }
-                CameraGlyph.GRID -> {
-                    drawRect(color, Offset(w*.12f,h*.12f), Size(w*.76f,h*.76f),
-                        style = Stroke(stroke))
-                    for (i in 1..2) {
-                        val fraction = .12f + .76f * i / 3f
-                        line(fraction,.12f,fraction,.88f)
-                        line(.12f,fraction,.88f,fraction)
+                CameraGlyph.SETTINGS -> {
+                    val center = Offset(w / 2f, h / 2f)
+                    val radius = minOf(w, h)
+                    drawCircle(color, radius * .15f, center, style = Stroke(stroke))
+                    val gear = androidx.compose.ui.graphics.Path()
+                    for (i in 0 until 32) {
+                        val angle = (i * 2.0 * Math.PI / 32.0) - Math.PI / 2.0
+                        val r = radius * if (i % 4 == 1 || i % 4 == 2) .45f else .33f
+                        val x = center.x + (kotlin.math.cos(angle) * r).toFloat()
+                        val y = center.y + (kotlin.math.sin(angle) * r).toFloat()
+                        if (i == 0) gear.moveTo(x, y) else gear.lineTo(x, y)
                     }
+                    gear.close()
+                    drawPath(gear, color, style = Stroke(stroke))
                 }
                 CameraGlyph.CLOSE -> {
                     line(.18f,.18f,.82f,.82f)
