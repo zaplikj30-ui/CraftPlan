@@ -326,6 +326,7 @@ class CameraPreviewActivity : ComponentActivity() {
         BoxWithConstraints(modifier) {
             val layout = cameraPreviewLayout(maxWidth.value, maxHeight.value)
             val wide = layout.sideControls
+            val controlsFitHorizontally = maxWidth >= 192.dp
             val rail = layout.railDp.dp
             val imageWidth = layout.imageWidthDp.dp
             val imageHeight = layout.imageHeightDp.dp
@@ -373,7 +374,7 @@ class CameraPreviewActivity : ComponentActivity() {
                     horizontalArrangement = Arrangement.SpaceEvenly,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    if (maxWidth >= 192.dp) {
+                    if (controlsFitHorizontally) {
                         switchButton()
                         torchButton()
                         gridButton()
