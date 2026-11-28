@@ -6,6 +6,7 @@ import android.hardware.display.DisplayManager
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.view.OrientationEventListener
 import android.view.Surface
 import android.view.View
 import android.widget.Toast
@@ -24,7 +25,6 @@ import androidx.camera.core.CameraControl
 import androidx.camera.view.CameraController
 import androidx.camera.view.LifecycleCameraController
 import androidx.camera.view.PreviewView
-import androidx.camera.view.RotationProvider
 import androidx.camera.view.TapToFocusInfo
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -252,29 +252,49 @@ class CameraPreviewActivity : ComponentActivity() {
         var reading by remember { mutableStateOf(CameraRotationReading(0, emptyList())) }
         DisposableEffect(preview) {
             val manager = getSystemService(DisplayManager::class.java)
-            val executor = ContextCompat.getMainExecutor(this@CameraPreviewActivity)
-            var physicalRotation: Int? = null
-            var provider: RotationProvider? = null
-            var rotationListener: RotationProvider.Listener? = null
+            val handler = Handler(Looper.getMainLooper())
+            val filter = CameraIconOrientationFilter()
+            var rawOrientation: Int? = null
+            var sensor: OrientationEventListener? = null
             var listening = false
             var generation = 0L
+            fun currentDisplayDegrees(): Int? =
+                (preview.display?.rotation ?: display?.rotation)?.let(::surfaceDegrees)
+
             fun update(source: String) {
-                // Use the display of the actual viewfinder when attached, not a
-                // default portrait assumption during an activity/window transition.
                 val viewRotation = preview.display?.rotation
                 val activityRotation = display?.rotation
-                val screenRotation = viewRotation ?: activityRotation ?: return
-                val screenDegrees = surfaceDegrees(screenRotation)
-                val physicalDegrees = physicalRotation?.let(::surfaceDegrees) ?: screenDegrees
+                val screenDegrees = (viewRotation ?: activityRotation)?.let(::surfaceDegrees) ?: return
+                val physicalDegrees = filter.confirmedDegrees ?: screenDegrees
                 val target = nearestCameraIconRotation(reading.degrees, physicalDegrees, screenDegrees)
-                // Bounded, temporary orientation-only evidence for the test camera.
+                // Report raw, pending and accepted UI orientation, only on transitions.
                 // No image, capture ID, touch location, or other user data.
                 val line = "$source V=${viewRotation?.let(::surfaceDegrees) ?: "-"} " +
-                    "A=${activityRotation?.let(::surfaceDegrees) ?: "-"} " +
-                    "S=${physicalRotation?.let(::surfaceDegrees) ?: "-"} UI=${Math.floorMod(target, 360)}"
+                    "A=${activityRotation?.let(::surfaceDegrees) ?: "-"} R=${rawOrientation ?: "-"} " +
+                    "S=${filter.confirmedDegrees ?: "-"} P=${filter.pendingDegrees ?: "-"} " +
+                    "UI=${Math.floorMod(target, 360)}"
                 if (line != reading.events.lastOrNull() || target != reading.degrees) {
                     reading = CameraRotationReading(target, (reading.events + line).takeLast(6))
                 }
+            }
+            val confirmPending = Runnable {
+                if (listening && filter.confirm()) update("stable")
+            }
+            fun onOrientation(raw: Int) {
+                val screenDegrees = currentDisplayDegrees() ?: return
+                val wasKnown = rawOrientation?.let { it in 0..359 }
+                val acceptedBefore = filter.confirmedDegrees
+                rawOrientation = raw
+                val pendingChanged = filter.observe(raw, screenDegrees)
+                if (pendingChanged) {
+                    handler.removeCallbacks(confirmPending)
+                    if (filter.pendingDegrees != null) {
+                        handler.postDelayed(confirmPending, CAMERA_ICON_ROTATION_CONFIRM_MS)
+                    }
+                }
+                if (pendingChanged || acceptedBefore != filter.confirmedDegrees ||
+                    wasKnown != (raw in 0..359)
+                ) update("sensor")
             }
             val displayListener = object : DisplayManager.DisplayListener {
                 override fun onDisplayAdded(displayId: Int) = Unit
@@ -293,29 +313,30 @@ class CameraPreviewActivity : ComponentActivity() {
                 if (listening) return
                 listening = true
                 val session = ++generation
-                physicalRotation = null
+                filter.reset()
+                rawOrientation = null
                 update("resume")
-                manager?.registerDisplayListener(displayListener, Handler(Looper.getMainLooper()))
-                val next = RotationProvider(this@CameraPreviewActivity)
-                val listener = RotationProvider.Listener { rotation ->
-                    // A callback queued by a previous resume must not affect this one.
-                    if (listening && generation == session) {
-                        physicalRotation = rotation
-                        update("sensor")
+                manager?.registerDisplayListener(displayListener, handler)
+                // Standard Android orientation events provide raw degrees and UNKNOWN.
+                // Only the UI uses this filter; CameraController retains its own rotation.
+                val next = object : OrientationEventListener(this@CameraPreviewActivity) {
+                    override fun onOrientationChanged(orientation: Int) {
+                        if (listening && generation == session) onOrientation(orientation)
                     }
                 }
-                if (next.addListener(executor, listener)) {
-                    provider = next
-                    rotationListener = listener
+                if (next.canDetectOrientation()) {
+                    sensor = next
+                    next.enable()
                 }
             }
             fun stop() {
                 if (!listening) return
                 listening = false
                 generation++
-                rotationListener?.let { provider?.removeListener(it) }
-                provider = null
-                rotationListener = null
+                sensor?.disable()
+                sensor = null
+                handler.removeCallbacks(confirmPending)
+                filter.reset()
                 manager?.unregisterDisplayListener(displayListener)
             }
             val observer = LifecycleEventObserver { _, event ->
@@ -890,6 +911,13 @@ private fun CameraSettingsDialog(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Text(stringResource(R.string.camera_x_settings), style = MaterialTheme.typography.titleLarge)
+                    if (BuildConfig.ENABLE_STRESS_TOOLS && orientationEvents.isNotEmpty()) {
+                        Text(
+                            stringResource(R.string.camera_x_orientation_diagnostics) + "\n" +
+                                orientationEvents.last(),
+                            style = MaterialTheme.typography.labelSmall,
+                        )
+                    }
                     Row(
                         Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -942,12 +970,9 @@ private fun CameraSettingsDialog(
                             modifier = Modifier.semantics { contentDescription = floatingLabel },
                         )
                     }
-                    if (BuildConfig.ENABLE_STRESS_TOOLS && orientationEvents.isNotEmpty()) {
-                        Text(
-                            stringResource(R.string.camera_x_orientation_diagnostics) + "\n" +
-                                orientationEvents.joinToString("\n"),
-                            style = MaterialTheme.typography.labelSmall,
-                        )
+                    if (BuildConfig.ENABLE_STRESS_TOOLS && orientationEvents.size > 1) {
+                        Text(orientationEvents.dropLast(1).asReversed().joinToString("\n"),
+                            style = MaterialTheme.typography.labelSmall)
                     }
                     if (saving) Text(stringResource(R.string.camera_x_settings_saving))
                     if (error) Text(
