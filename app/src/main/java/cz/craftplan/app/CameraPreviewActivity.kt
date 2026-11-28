@@ -317,6 +317,7 @@ class CameraPreviewActivity : ComponentActivity() {
         var hasFlash by remember { mutableStateOf(false) }
         var torchOn by remember { mutableStateOf(false) }
         var torchPending by remember { mutableStateOf(false) }
+        var flashMode by remember { mutableStateOf(ImageCapture.FLASH_MODE_OFF) }
         var zoomState by remember { mutableStateOf<ZoomState?>(null) }
         var zoomRequest by remember { mutableStateOf(0L) }
         var focus by remember { mutableStateOf<FocusMarker?>(null) }
@@ -403,6 +404,7 @@ class CameraPreviewActivity : ComponentActivity() {
                                         else CameraSelector.DEFAULT_FRONT_CAMERA
                                     controller.setEnabledUseCases(CameraController.IMAGE_CAPTURE)
                                     controller.setImageCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
+                                    controller.setImageCaptureFlashMode(ImageCapture.FLASH_MODE_OFF)
                                     controller.setPinchToZoomEnabled(true)
                                     controller.setTapToFocusEnabled(true)
                                     controller.bindToLifecycle(this@CameraPreviewActivity)
@@ -492,6 +494,8 @@ class CameraPreviewActivity : ComponentActivity() {
                             focus = null
                             zoomState = null
                             zoomRequest++
+                            controller.setImageCaptureFlashMode(ImageCapture.FLASH_MODE_OFF)
+                            flashMode = ImageCapture.FLASH_MODE_OFF
                             controller.cameraSelector = next
                             facingBack = !facingBack
                             hasFlash = controller.cameraInfo?.hasFlashUnit() == true
@@ -503,37 +507,70 @@ class CameraPreviewActivity : ComponentActivity() {
                 },
             )
         }
-        val torchButton: @Composable () -> Unit = {
+        val flashButton: @Composable () -> Unit = {
             CameraIconButton(
-                description = stringResource(if (torchOn) R.string.camera_x_torch_off else R.string.camera_x_torch_on),
-                glyph = CameraGlyph.TORCH,
+                description = stringResource(when (flashMode) {
+                    ImageCapture.FLASH_MODE_ON -> R.string.camera_x_flash_on
+                    ImageCapture.FLASH_MODE_AUTO -> R.string.camera_x_flash_auto
+                    else -> R.string.camera_x_flash_off
+                }),
+                glyph = when (flashMode) {
+                    ImageCapture.FLASH_MODE_ON -> CameraGlyph.FLASH_ON
+                    ImageCapture.FLASH_MODE_AUTO -> CameraGlyph.FLASH_AUTO
+                    else -> CameraGlyph.FLASH_OFF
+                },
                 rotationDegrees = iconRotation,
-                selected = torchOn,
-                enabled = controller != null && streaming && !failed && hasFlash && !torchPending && !writing,
+                enabled = controller != null && active && streaming && !failed && hasFlash &&
+                    !torchOn && !torchPending && !writing,
                 onClick = {
-                    if (controller != null && active && streaming && !failed && hasFlash && !torchPending && !writing) {
-                        torchPending = true
+                    if (controller != null && active && streaming && !failed && hasFlash &&
+                        controller.cameraInfo?.hasFlashUnit() == true && !torchOn && !torchPending && !writing
+                    ) {
+                        val next = when (flashMode) {
+                            ImageCapture.FLASH_MODE_OFF -> ImageCapture.FLASH_MODE_ON
+                            ImageCapture.FLASH_MODE_ON -> ImageCapture.FLASH_MODE_AUTO
+                            else -> ImageCapture.FLASH_MODE_OFF
+                        }
                         try {
-                            val result = controller.enableTorch(!torchOn)
-                            result.addListener({
-                                if (active && !isDestroyed && !isFinishing) {
-                                    torchPending = false
-                                    try {
-                                        result.get()
-                                    } catch (_: Exception) {
-                                        Toast.makeText(this@CameraPreviewActivity,
-                                            R.string.camera_x_torch_failed, Toast.LENGTH_SHORT).show()
-                                    }
-                                }
-                            }, mainExecutor)
+                            controller.setImageCaptureFlashMode(next)
+                            flashMode = next
                         } catch (_: Exception) {
-                            torchPending = false
                             Toast.makeText(this@CameraPreviewActivity,
-                                R.string.camera_x_torch_failed, Toast.LENGTH_SHORT).show()
+                                R.string.camera_x_flash_failed, Toast.LENGTH_SHORT).show()
                         }
                     }
                 },
             )
+        }
+        // Continuous lighting is a separate, explicitly enabled tool; never the flash toggle.
+        val onTorchChange: (Boolean) -> Unit = { next ->
+            if (controller != null && active && streaming && !failed && hasFlash &&
+                controller.cameraInfo?.hasFlashUnit() == true && !torchPending && !writing && next != torchOn
+            ) {
+                torchPending = true
+                try {
+                    if (next) {
+                        controller.setImageCaptureFlashMode(ImageCapture.FLASH_MODE_OFF)
+                        flashMode = ImageCapture.FLASH_MODE_OFF
+                    }
+                    val result = controller.enableTorch(next)
+                    result.addListener({
+                        if (active && !isDestroyed && !isFinishing) {
+                            torchPending = false
+                            try {
+                                result.get()
+                            } catch (_: Exception) {
+                                Toast.makeText(this@CameraPreviewActivity,
+                                    R.string.camera_x_torch_failed, Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }, mainExecutor)
+                } catch (_: Exception) {
+                    torchPending = false
+                    Toast.makeText(this@CameraPreviewActivity,
+                        R.string.camera_x_torch_failed, Toast.LENGTH_SHORT).show()
+                }
+            }
         }
         val settingsButton: @Composable () -> Unit = {
             CameraIconButton(
@@ -605,7 +642,7 @@ class CameraPreviewActivity : ComponentActivity() {
             }
             val accessoryButtons: @Composable () -> Unit = {
                 switchButton()
-                torchButton()
+                flashButton()
                 settingsButton()
                 closeButton()
             }
@@ -686,6 +723,9 @@ class CameraPreviewActivity : ComponentActivity() {
             CameraSettingsDialog(
                 showGrid = showGrid,
                 showCenter = showCenter,
+                torchOn = torchOn,
+                torchEnabled = controller != null && active && streaming && !failed && hasFlash && !torchPending && !writing,
+                onTorchChange = onTorchChange,
                 saving = settingsSaving,
                 error = settingsError,
                 rotationDegrees = iconRotation,
@@ -706,6 +746,9 @@ class CameraPreviewActivity : ComponentActivity() {
 private fun CameraSettingsDialog(
     showGrid: Boolean,
     showCenter: Boolean,
+    torchOn: Boolean,
+    torchEnabled: Boolean,
+    onTorchChange: (Boolean) -> Unit,
     saving: Boolean,
     error: Boolean,
     rotationDegrees: Int,
@@ -715,6 +758,7 @@ private fun CameraSettingsDialog(
 ) {
     val gridLabel = stringResource(R.string.camera_x_grid_label)
     val centerLabel = stringResource(R.string.camera_x_center_label)
+    val torchLabel = stringResource(R.string.camera_x_torch_label)
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(
@@ -760,6 +804,19 @@ private fun CameraSettingsDialog(
                             onCheckedChange = onCenterChange,
                             enabled = !saving,
                             modifier = Modifier.semantics { contentDescription = centerLabel },
+                        )
+                    }
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Text(torchLabel, modifier = Modifier.weight(1f))
+                        Switch(
+                            checked = torchOn,
+                            onCheckedChange = onTorchChange,
+                            enabled = torchEnabled && !saving,
+                            modifier = Modifier.semantics { contentDescription = torchLabel },
                         )
                     }
                     if (saving) Text(stringResource(R.string.camera_x_settings_saving))
@@ -878,7 +935,7 @@ private fun CameraZoomButton(
     }
 }
 
-private enum class CameraGlyph { SWITCH, TORCH, SETTINGS, CLOSE, SHUTTER }
+private enum class CameraGlyph { SWITCH, FLASH_OFF, FLASH_ON, FLASH_AUTO, SETTINGS, CLOSE, SHUTTER }
 
 /** Compact, accessible camera controls. */
 @Composable
@@ -934,13 +991,23 @@ private fun CameraIconButton(
                     line(.13f,.79f,.13f,.56f)
                     line(.13f,.56f,.36f,.56f)
                 }
-                CameraGlyph.TORCH -> {
-                    line(.57f,.06f,.22f,.53f)
-                    line(.22f,.53f,.49f,.53f)
-                    line(.49f,.53f,.43f,.94f)
-                    line(.43f,.94f,.78f,.43f)
-                    line(.78f,.43f,.51f,.43f)
-                    line(.51f,.43f,.57f,.06f)
+                CameraGlyph.FLASH_OFF, CameraGlyph.FLASH_ON, CameraGlyph.FLASH_AUTO -> {
+                    val scale = if (glyph == CameraGlyph.FLASH_AUTO) .72f else 1f
+                    val shift = if (glyph == CameraGlyph.FLASH_AUTO) -.04f else 0f
+                    fun bolt(x1: Float, y1: Float, x2: Float, y2: Float) =
+                        line(x1*scale+shift, y1, x2*scale+shift, y2)
+                    bolt(.57f,.06f,.22f,.53f)
+                    bolt(.22f,.53f,.49f,.53f)
+                    bolt(.49f,.53f,.43f,.94f)
+                    bolt(.43f,.94f,.78f,.43f)
+                    bolt(.78f,.43f,.51f,.43f)
+                    bolt(.51f,.43f,.57f,.06f)
+                    if (glyph == CameraGlyph.FLASH_OFF) line(.08f,.1f,.92f,.9f)
+                    if (glyph == CameraGlyph.FLASH_AUTO) {
+                        line(.62f,.72f,.77f,.32f)
+                        line(.77f,.32f,.92f,.72f)
+                        line(.68f,.57f,.86f,.57f)
+                    }
                 }
                 CameraGlyph.SETTINGS -> {
                     val center = Offset(w / 2f, h / 2f)
