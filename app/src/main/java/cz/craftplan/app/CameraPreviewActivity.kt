@@ -33,6 +33,8 @@ import androidx.camera.core.resolutionselector.AspectRatioStrategy
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -72,6 +74,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -87,6 +92,7 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.input.pointer.pointerInput
@@ -101,6 +107,7 @@ import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import java.util.concurrent.Executor
 import kotlin.math.roundToInt
 import androidx.compose.ui.viewinterop.AndroidView
@@ -114,8 +121,10 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.Observer
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -260,6 +269,17 @@ class CameraPreviewActivity : ComponentActivity() {
                 scaleType = PreviewView.ScaleType.FIT_CENTER
             }
         }
+        val orientation = rememberCameraControlOrientation(this)
+        val controlAngle = remember { Animatable(0f) }
+        val displayDegrees = orientation.displayDegrees
+        val confirmedDegrees = orientation.confirmedDegrees ?: displayDegrees
+        LaunchedEffect(displayDegrees, confirmedDegrees) {
+            val target = nearestCameraIconRotation(controlAngle.value.roundToInt(), confirmedDegrees, displayDegrees)
+            controlAngle.animateTo(target.toFloat(), tween(180))
+        }
+        val iconAngle = controlAngle.asState()
+        // Only the visual content rotates. The control, hit area and viewfinder keep their layout.
+        val iconRotation = Modifier.graphicsLayer { rotationZ = iconAngle.value }
         val mainExecutor = remember { ContextCompat.getMainExecutor(this) }
         var provider by remember { mutableStateOf<ProcessCameraProvider?>(null) }
         var boundCamera by remember { mutableStateOf<Camera?>(null) }
@@ -292,11 +312,13 @@ class CameraPreviewActivity : ComponentActivity() {
         val settingsScope = rememberCoroutineScope()
 
         // Temporary, bounded diagnostics of real viewfinder size and stream state.
-        // No sensor-based UI orientation, image content, or capture identity.
+        // The event history excludes sensor samples, image content and capture identity.
         val diagnosticStart = remember { SystemClock.elapsedRealtime() }
         var previewEvents by remember { mutableStateOf(emptyList<String>()) }
+        var bindCount by remember { mutableIntStateOf(0) }
         fun recordPreviewEvent(source: String, width: Int = preview.width, height: Int = preview.height) {
             if (!BuildConfig.ENABLE_STRESS_TOOLS) return
+            if (source == "bind") bindCount++
             val elapsed = SystemClock.elapsedRealtime() - diagnosticStart
             val cameraState = boundCamera?.cameraInfo?.cameraState?.value
             val cameraStatus = cameraState?.let { state ->
@@ -494,6 +516,7 @@ class CameraPreviewActivity : ComponentActivity() {
                 val current = zoom.zoomRatio
                 for (ratio in if (reversed) zoomPresets.asReversed() else zoomPresets) {
                     CameraZoomButton(
+                        iconAngle = iconAngle,
                         ratio = ratio, selected = isCameraZoomPresetSelected(ratio, current),
                         enabled = camera != null && active && streaming && !failed && !writing,
                         onClick = {
@@ -531,7 +554,7 @@ class CameraPreviewActivity : ComponentActivity() {
                     Modifier.size(CAMERA_ZOOM_CONTROL_DP.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(cameraZoomLabel(current), color = Color.White,
+                    Text(cameraZoomLabel(current), color = Color.White, modifier = iconRotation,
                         style = MaterialTheme.typography.labelSmall,
                         maxLines = 1, softWrap = false)
                 }
@@ -539,6 +562,7 @@ class CameraPreviewActivity : ComponentActivity() {
         }
         val switchButton: @Composable () -> Unit = {
             CameraIconButton(
+                iconAngle = iconAngle,
                 description = stringResource(R.string.camera_x_switch),
                 glyph = CameraGlyph.SWITCH,
                 enabled = camera != null && streaming && !failed && canSwitch && !torchPending && !writing,
@@ -556,6 +580,7 @@ class CameraPreviewActivity : ComponentActivity() {
         }
         val flashButton: @Composable () -> Unit = {
             CameraIconButton(
+                iconAngle = iconAngle,
                 description = stringResource(when (flashMode) {
                     ImageCapture.FLASH_MODE_ON -> R.string.camera_x_flash_on
                     ImageCapture.FLASH_MODE_AUTO -> R.string.camera_x_flash_auto
@@ -620,6 +645,7 @@ class CameraPreviewActivity : ComponentActivity() {
         }
         val settingsButton: @Composable () -> Unit = {
             CameraIconButton(
+                iconAngle = iconAngle,
                 description = stringResource(R.string.camera_x_settings),
                 glyph = CameraGlyph.SETTINGS,
                 enabled = !writing,
@@ -628,6 +654,7 @@ class CameraPreviewActivity : ComponentActivity() {
         }
         val closeButton: @Composable () -> Unit = {
             CameraIconButton(
+                iconAngle = iconAngle,
                 description = stringResource(R.string.camera_x_close),
                 glyph = CameraGlyph.CLOSE,
                 enabled = !writing,
@@ -642,6 +669,7 @@ class CameraPreviewActivity : ComponentActivity() {
         }
         val shutterButton: @Composable () -> Unit = {
             CameraIconButton(
+                iconAngle = iconAngle,
                 description = stringResource(if (writing) R.string.camera_x_writing else R.string.camera_x_shutter),
                 glyph = CameraGlyph.SHUTTER,
                 sizeDp = CAMERA_SHUTTER_SIZE_DP,
@@ -699,6 +727,7 @@ class CameraPreviewActivity : ComponentActivity() {
                         imageHeight >= CAMERA_FLOATING_SHUTTER_DP.dp
                     ) {
                         FloatingCameraShutter(
+                            iconAngle = iconAngle,
                             modifier = Modifier.align(AbsoluteAlignment.TopLeft),
                             position = floatingPosition,
                             travelWidthDp = layout.imageWidthDp - CAMERA_FLOATING_SHUTTER_DP,
@@ -713,9 +742,17 @@ class CameraPreviewActivity : ComponentActivity() {
                         Text(
                             stringResource(if (failed) R.string.camera_x_unavailable else R.string.camera_x_waiting),
                             color = Color.White,
-                            modifier = Modifier.widthIn(max = minOf(imageWidth, imageHeight))
+                            modifier = iconRotation.widthIn(max = minOf(imageWidth, imageHeight))
                                 .background(Color.Black).padding(12.dp),
                         )
+                    }
+                    if (BuildConfig.ENABLE_STRESS_TOOLS) {
+                        Box(Modifier.matchParentSize().clipToBounds()) {
+                            CameraLiveOrientationDiagnostics(
+                                orientation, lifecycle, preview, capture, streaming, bindCount, previewEvents.lastOrNull(),
+                                angle = { controlAngle.value },
+                            )
+                        }
                     }
                 }
             }
@@ -957,7 +994,51 @@ internal class BuiltInCaptureSession : ViewModel() {
     val shutter = BuiltInShutter()
 }
 
-private fun surfaceDegrees(rotation: Int): Int = when (rotation) {
+@Composable
+private fun CameraLiveOrientationDiagnostics(
+    orientation: CameraControlOrientation,
+    lifecycle: Lifecycle,
+    preview: PreviewView,
+    capture: ImageCapture?,
+    streaming: Boolean,
+    bindCount: Int,
+    lastEvent: String?,
+    angle: () -> Float,
+) {
+    var captureDegrees by remember(capture) { mutableStateOf<Int?>(null) }
+    var previewSize by remember(preview) { mutableStateOf(IntSize.Zero) }
+    var iconDegrees by remember { mutableIntStateOf(0) }
+    LaunchedEffect(lifecycle, preview, capture) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                captureDegrees = capture?.targetRotation?.let(::surfaceDegrees)
+                previewSize = IntSize(preview.width, preview.height)
+                iconDegrees = Math.floorMod(angle().roundToInt(), 360)
+                delay(100)
+            }
+        }
+    }
+    val sample = orientation.sample
+    val raw = sample?.let {
+        val xyz = "%.2f %.2f %.2f".format(it.x, it.y, it.z)
+        it.w?.let { w -> "$xyz %.2f".format(w) } ?: xyz
+    } ?: "—"
+    val source = orientation.source?.substringAfterLast('.') ?: "—"
+    val roll = sample?.roll?.roundToInt() ?: "—"
+    val physical = orientation.confirmedDegrees ?: "—"
+    Text(
+        "$source  raw=$raw  roll=$roll°\n" +
+            "směr=$physical°  okno=${orientation.displayDegrees}°  foto=${captureDegrees ?: "—"}°  " +
+            "ikony=$iconDegrees°\n" +
+            "${previewSize.width}×${previewSize.height} px  stream=${if (streaming) "ON" else "OFF"}  bind=$bindCount\n" +
+            (lastEvent ?: ""),
+        color = Color.White,
+        style = MaterialTheme.typography.labelSmall,
+        modifier = Modifier.background(Color.Black.copy(alpha = 0.75f)).padding(4.dp),
+    )
+}
+
+internal fun surfaceDegrees(rotation: Int): Int = when (rotation) {
     Surface.ROTATION_90 -> 90
     Surface.ROTATION_180 -> 180
     Surface.ROTATION_270 -> 270
@@ -1122,7 +1203,7 @@ private fun CameraGuideOverlay(showGrid: Boolean, showCenter: Boolean) {
 
 @Composable
 private fun CameraZoomButton(
-    ratio: Float, selected: Boolean, enabled: Boolean, onClick: () -> Unit,
+    iconAngle: State<Float>, ratio: Float, selected: Boolean, enabled: Boolean, onClick: () -> Unit,
 ) {
     FilledIconButton(
         onClick = onClick, enabled = enabled, shape = CircleShape,
@@ -1133,7 +1214,7 @@ private fun CameraZoomButton(
         ),
         modifier = Modifier.size(CAMERA_ZOOM_CONTROL_DP.dp),
     ) {
-        Text(cameraZoomLabel(ratio),
+        Text(cameraZoomLabel(ratio), modifier = Modifier.graphicsLayer { rotationZ = iconAngle.value },
             style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
     }
 }
@@ -1144,6 +1225,7 @@ private fun CameraZoomButton(
  */
 @Composable
 private fun FloatingCameraShutter(
+    iconAngle: State<Float>,
     modifier: Modifier,
     position: FloatingShutterPosition,
     travelWidthDp: Float,
@@ -1213,7 +1295,7 @@ private fun FloatingCameraShutter(
             },
         contentAlignment = Alignment.Center,
     ) {
-        Canvas(Modifier.fillMaxSize()) {
+        Canvas(Modifier.fillMaxSize().graphicsLayer { rotationZ = iconAngle.value }) {
             val color = Color.White.copy(alpha = if (enabled) .85f else .30f)
             val radius = size.minDimension / 2f
             drawCircle(color, radius * .85f, center, style = Stroke(2.dp.toPx()))
@@ -1227,6 +1309,7 @@ private enum class CameraGlyph { SWITCH, FLASH_OFF, FLASH_ON, FLASH_AUTO, SETTIN
 /** Compact, accessible camera controls. */
 @Composable
 private fun CameraIconButton(
+    iconAngle: State<Float>,
     description: String,
     glyph: CameraGlyph,
     onClick: () -> Unit,
@@ -1244,7 +1327,8 @@ private fun CameraIconButton(
         ),
         modifier = Modifier.size(sizeDp.dp).semantics { contentDescription = description },
     ) {
-        Canvas(Modifier.size(if (glyph == CameraGlyph.SHUTTER) 76.dp else 32.dp)) {
+        Canvas(Modifier.size(if (glyph == CameraGlyph.SHUTTER) 76.dp else 32.dp)
+            .graphicsLayer { rotationZ = iconAngle.value }) {
             val color = when {
                 !enabled -> Color.White.copy(alpha = 0.35f)
                 selected -> Color(0xFFFFD54F)

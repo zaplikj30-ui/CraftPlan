@@ -42,71 +42,39 @@ class CameraControlRotationTest {
         }
     }
 
-    @Test fun rawAndroidDegreesMapToSurfaceDegrees() {
-        assertEquals(0, cameraIconOrientationCandidate(180, 0))
-        assertEquals(270, cameraIconOrientationCandidate(0, 90))
-        assertEquals(180, cameraIconOrientationCandidate(0, 180))
-        assertEquals(90, cameraIconOrientationCandidate(0, 270))
+    @Test fun gravityAxesMatchPhysicalTurnsInNaturalDisplayCoordinates() {
+        assertEquals(0f, cameraGravityRoll(0f, 1f, 0f)!!, 0.001f)
+        assertEquals(90f, cameraGravityRoll(1f, 0f, 0f)!!, 0.001f)
+        assertEquals(180f, cameraGravityRoll(0f, -1f, 0f)!!, 0.001f)
+        assertEquals(-90f, cameraGravityRoll(-1f, 0f, 0f)!!, 0.001f)
     }
 
-    @Test fun landscapeHoldsAcrossNoisyBoundary() {
-        val filter = CameraIconOrientationFilter()
-        filter.observe(270, 90)
-        for (raw in listOf(313, 315, 317, 314, 316, 320, 329, 315)) {
-            assertTrue(!filter.observe(raw, 90))
-            assertEquals(90, filter.confirmedDegrees)
-            assertEquals(null, filter.pendingDegrees)
-        }
+    @Test fun tiltKeepsProjectedDirectionAndLowProjectionHoldsIt() {
+        assertEquals(0f, cameraGravityRoll(0f, 6f, 7f)!!, 0.001f)
+        assertEquals(90f, cameraGravityRoll(6f, 0f, -7f)!!, 0.001f)
+        assertEquals(45f, cameraGravityRoll(5f, 5f, 6f)!!, 0.001f)
+        assertEquals(null, cameraGravityRoll(0f, 0.2f, 1f))
+        assertEquals(null, cameraGravityRoll(0f, 0f, -1f))
+        assertEquals(null, cameraGravityRoll(0f, 0f, 0f))
+        assertEquals(null, cameraGravityRoll(Float.NaN, 0f, 1f))
+        assertEquals(90, confirmedCameraDirection(90, null))
     }
 
-    @Test fun realRotationNeedsConfirmationAndUnknownCancelsIt() {
-        val filter = CameraIconOrientationFilter()
-        filter.observe(270, 90)
-        assertTrue(filter.observe(350, 90))
-        assertEquals(0, filter.pendingDegrees)
-        assertEquals(90, filter.confirmedDegrees)
-        assertTrue(!filter.observe(355, 90))
-        assertTrue(filter.observe(-1, 90))
-        assertTrue(!filter.confirm())
-        assertEquals(90, filter.confirmedDegrees)
-        assertTrue(filter.observe(0, 90))
-        assertTrue(filter.confirm())
-        assertEquals(0, filter.confirmedDegrees)
-        assertTrue(!filter.confirm())
+    @Test fun firstReliableSampleSupportsReopeningInLandscape() {
+        assertEquals(90, confirmedCameraDirection(0, cameraGravityRoll(1f, 0f, 0f)))
+        assertEquals(90, confirmedCameraDirection(90, cameraGravityRoll(1f, 0f, 0f)))
+        assertEquals(270, confirmedCameraDirection(0, cameraGravityRoll(-1f, 0f, 0f)))
     }
 
-    @Test fun briefCrossingAndReturnCannotRotateUi() {
-        val filter = CameraIconOrientationFilter()
-        filter.observe(270, 90)
-        assertTrue(filter.observe(350, 90))
-        assertTrue(filter.observe(270, 90))
-        assertTrue(!filter.confirm())
-        assertEquals(90, filter.confirmedDegrees)
-    }
-
-    @Test fun resumeClearsPendingAndAnchorsToDisplay() {
-        val filter = CameraIconOrientationFilter()
-        filter.observe(0, 0)
-        filter.observe(270, 0)
-        filter.reset()
-        assertTrue(!filter.confirm())
-        assertEquals(null, filter.confirmedDegrees)
-        filter.observe(-1, 90)
-        assertEquals(null, filter.confirmedDegrees)
-        filter.observe(270, 90)
-        assertEquals(90, filter.confirmedDegrees)
-        assertEquals(null, filter.pendingDegrees)
-    }
-
-    @Test fun allRawAnglesAndConfirmedQuadrantsStayValid() {
-        for (previous in listOf(0, 90, 180, 270)) {
-            for (raw in 0..359) {
-                val next = cameraIconOrientationCandidate(previous, raw)
-                assertTrue(next in listOf(0, 90, 180, 270))
-                val surface = Math.floorMod(-raw, 360)
-                val distance = kotlin.math.abs(Math.floorMod(surface - previous + 180, 360) - 180)
-                if (distance < 60) assertEquals(previous, next)
-            }
-        }
+    @Test fun crossesTheBoundaryImmediatelyWithASmallDeadBand() {
+        assertEquals(0, confirmedCameraDirection(0, 47.9f))
+        assertEquals(90, confirmedCameraDirection(0, 48f))
+        assertEquals(90, confirmedCameraDirection(90, 43f))
+        assertEquals(0, confirmedCameraDirection(90, 42f))
+        assertEquals(270, confirmedCameraDirection(0, -48f))
+        assertEquals(270, confirmedCameraDirection(270, -43f))
+        assertEquals(0, confirmedCameraDirection(270, -42f))
+        assertEquals(180, confirmedCameraDirection(0, 180f))
+        assertEquals(0, confirmedCameraDirection(180, 0f))
     }
 }
