@@ -21,4 +21,21 @@ class CameraZoomPresetsTest {
         assertTrue(isCameraZoomPresetSelected(2f, 2f))
         assertFalse(isCameraZoomPresetSelected(2f, 2.4f))
     }
+
+    @Test
+    fun pinchKeepsControllerSensitivityAndRespectsEachLensRange() {
+        assertEquals(3f, cameraPinchZoomRatio(2f, 1.25f, .6f, 10f))
+        assertEquals(1f, cameraPinchZoomRatio(2f, .75f, .6f, 10f))
+        assertEquals(.6f, cameraPinchZoomRatio(1f, .1f, .6f, 10f))
+        assertEquals(10f, cameraPinchZoomRatio(9f, 2f, .6f, 10f))
+        assertEquals(1f, cameraPinchZoomRatio(1f, 2f, 1f, 1f))
+    }
+
+    @Test
+    fun pinchRejectsInvalidScaleOrCameraState() {
+        assertEquals(null, cameraPinchZoomRatio(1f, Float.NaN, .6f, 10f))
+        assertEquals(null, cameraPinchZoomRatio(1f, 0f, .6f, 10f))
+        assertEquals(null, cameraPinchZoomRatio(1f, 1.2f, 2f, 10f))
+        assertEquals(null, cameraPinchZoomRatio(1f, 1.2f, 1f, Float.POSITIVE_INFINITY))
+    }
 }

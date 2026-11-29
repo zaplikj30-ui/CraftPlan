@@ -18,3 +18,11 @@ internal fun isCameraZoomPresetSelected(ratio: Float, current: Float): Boolean =
 
 internal fun cameraZoomLabel(ratio: Float): String =
     java.text.DecimalFormat("0.##").format(ratio) + "×"
+
+// Match the previous CameraController pinch sensitivity, within the active lens range.
+internal fun cameraPinchZoomRatio(current: Float, scale: Float, min: Float, max: Float): Float? {
+    if (!scale.isFinite() || scale <= 0f || !min.isFinite() || !max.isFinite() ||
+        min <= 0f || min > max || current !in min..max
+    ) return null
+    return (current * (1f + 2f * (scale - 1f))).coerceIn(min, max)
+}

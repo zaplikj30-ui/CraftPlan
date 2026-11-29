@@ -4,6 +4,10 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Bundle
 import android.os.SystemClock
+import android.util.Rational
+import android.view.GestureDetector
+import android.view.MotionEvent
+import android.view.ScaleGestureDetector
 import android.view.Surface
 import android.view.View
 import android.widget.Toast
@@ -13,17 +17,22 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.CameraState
+import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.TorchState
 import androidx.camera.core.ZoomState
 import androidx.camera.core.CameraControl
-import androidx.camera.view.CameraController
-import androidx.camera.view.LifecycleCameraController
+import androidx.camera.core.Preview
+import androidx.camera.core.SessionConfig
+import androidx.camera.core.ViewPort
+import androidx.camera.core.resolutionselector.AspectRatioStrategy
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
-import androidx.camera.view.TapToFocusInfo
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -64,6 +73,7 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -91,6 +101,7 @@ import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.IntOffset
+import java.util.concurrent.Executor
 import kotlin.math.roundToInt
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
@@ -102,7 +113,6 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.Observer
-import androidx.lifecycle.LiveData
 import androidx.lifecycle.ViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -190,7 +200,7 @@ class CameraPreviewActivity : ComponentActivity() {
         finish()
     }
 
-    private fun takePhoto(controller: LifecycleCameraController) {
+    private fun takePhoto(capture: ImageCapture, mirrored: Boolean) {
         if (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) || isFinishing ||
             isDestroyed || !hasCameraPermission() || !shutter.begin()
         ) return
@@ -205,8 +215,9 @@ class CameraPreviewActivity : ComponentActivity() {
         try {
             checkNotNull(lease)
             val target = CameraCaptureStore.unusedOutputFile(filesDir, attempt)
-            // CameraController applies physical target rotation and front-preview mirroring via EXIF.
-            controller.takePicture(ImageCapture.OutputFileOptions.Builder(target).build(),
+            val metadata = ImageCapture.Metadata().apply { isReversedHorizontal = mirrored }
+            val output = ImageCapture.OutputFileOptions.Builder(target).setMetadata(metadata).build()
+            capture.takePicture(output,
                 ContextCompat.getMainExecutor(this), object : ImageCapture.OnImageSavedCallback {
                     override fun onImageSaved(results: ImageCapture.OutputFileResults) = deliver(RESULT_OK)
                     override fun onError(exception: ImageCaptureException) = deliver(BUILT_IN_WRITE_FAILED)
@@ -241,25 +252,22 @@ class CameraPreviewActivity : ComponentActivity() {
 
     @Composable
     private fun LivePreview(modifier: Modifier) {
-        val preview = remember {
+        var facingBack by remember { mutableStateOf(true) }
+        // A different lens gets a fresh stream observer. Rotation keeps the same view and session.
+        val preview = remember(facingBack) {
             PreviewView(this).apply {
                 implementationMode = PreviewView.ImplementationMode.COMPATIBLE
                 scaleType = PreviewView.ScaleType.FIT_CENTER
             }
         }
-        val controller = remember {
-            try {
-                LifecycleCameraController(applicationContext)
-            } catch (_: Exception) {
-                null
-            }
-        }
         val mainExecutor = remember { ContextCompat.getMainExecutor(this) }
+        var provider by remember { mutableStateOf<ProcessCameraProvider?>(null) }
+        var boundCamera by remember { mutableStateOf<Camera?>(null) }
+        var imageCapture by remember { mutableStateOf<ImageCapture?>(null) }
         var active by remember { mutableStateOf(false) }
-        var failed by remember { mutableStateOf(controller == null) }
+        var failed by remember { mutableStateOf(false) }
         var streaming by remember { mutableStateOf(false) }
         var canSwitch by remember { mutableStateOf(false) }
-        var facingBack by remember { mutableStateOf(true) }
         var hasFlash by remember { mutableStateOf(false) }
         var torchOn by remember { mutableStateOf(false) }
         var torchPending by remember { mutableStateOf(false) }
@@ -290,11 +298,7 @@ class CameraPreviewActivity : ComponentActivity() {
         fun recordPreviewEvent(source: String, width: Int = preview.width, height: Int = preview.height) {
             if (!BuildConfig.ENABLE_STRESS_TOOLS) return
             val elapsed = SystemClock.elapsedRealtime() - diagnosticStart
-            val cameraState = try {
-                controller?.cameraInfo?.cameraState?.value
-            } catch (_: Exception) {
-                null
-            }
+            val cameraState = boundCamera?.cameraInfo?.cameraState?.value
             val cameraStatus = cameraState?.let { state ->
                 state.type.name + (state.error?.let { "/E${it.code}" } ?: "")
             } ?: "-"
@@ -346,134 +350,143 @@ class CameraPreviewActivity : ComponentActivity() {
             }
         }
 
-        DisposableEffect(controller, preview) {
+        DisposableEffect(Unit) {
             active = true
-            // Observe camera device state independently of the viewfinder stream.
-            // OPEN does not imply the underlying capture session is unchanged.
-            var observedCameraState: LiveData<CameraState>? = null
-            val cameraStateObserver = Observer<CameraState> { state ->
-                if (active) recordPreviewEvent("camera:${state.type.name}")
-            }
-            fun refreshCameraStateObserver() {
-                if (!BuildConfig.ENABLE_STRESS_TOOLS) return
-                try {
-                    val next = controller?.cameraInfo?.cameraState
-                    if (next !== observedCameraState) {
-                        observedCameraState?.removeObserver(cameraStateObserver)
-                        observedCameraState = next
-                        next?.observe(this@CameraPreviewActivity, cameraStateObserver)
-                    }
-                } catch (_: Exception) {
-                    recordPreviewEvent("camera-observe-unavailable")
-                }
-            }
-            val attachObserver = object : View.OnAttachStateChangeListener {
-                override fun onViewAttachedToWindow(v: View) = recordPreviewEvent("attach")
-                override fun onViewDetachedFromWindow(v: View) = recordPreviewEvent("detach")
-            }
-            val layoutObserver = View.OnLayoutChangeListener { _, left, top, right, bottom,
-                oldLeft, oldTop, oldRight, oldBottom ->
-                if (right - left != oldRight - oldLeft || bottom - top != oldBottom - oldTop) {
-                    recordPreviewEvent("view-size", right - left, bottom - top)
-                }
-            }
-            if (BuildConfig.ENABLE_STRESS_TOOLS) {
-                preview.addOnAttachStateChangeListener(attachObserver)
-                preview.addOnLayoutChangeListener(layoutObserver)
-                recordPreviewEvent("observe-start")
-            }
-            val streamObserver = Observer<PreviewView.StreamState> { value ->
-                streaming = value == PreviewView.StreamState.STREAMING
-                if (!streaming) focus = null
-                zoomState = if (streaming) controller?.cameraInfo?.zoomState?.value else null
-                hasFlash = streaming && controller?.cameraInfo?.hasFlashUnit() == true
-                recordPreviewEvent("stream")
-                refreshCameraStateObserver()
-            }
-            val torchObserver = Observer<Int> { value -> torchOn = value == TorchState.ON }
-            val zoomObserver = Observer<ZoomState> { value ->
-                if (active && streaming) zoomState = value
-            }
-            // CameraX reports coordinates in PreviewView pixels and the actual AF result.
-            // Observe only; do not intercept touches or initiate a second focus request.
-            val focusObserver = Observer<TapToFocusInfo> { info ->
-                val point = info.tapPoint?.let { Offset(it.x, it.y) }
-                val state = info.focusState
-                focus = when {
-                    !active || !streaming || failed || point == null ||
-                        !point.x.isFinite() || !point.y.isFinite() -> null
-                    state == CameraController.TAP_TO_FOCUS_STARTED -> FocusMarker(point, state)
-                    state == CameraController.TAP_TO_FOCUS_FOCUSED ||
-                        state == CameraController.TAP_TO_FOCUS_NOT_FOCUSED ||
-                        state == CameraController.TAP_TO_FOCUS_FAILED ->
-                        focus?.takeIf { it.point == point }?.copy(state = state)
-                    else -> null
-                }
-            }
-            val focusLifecycle = LifecycleEventObserver { _, event ->
-                if (event == Lifecycle.Event.ON_STOP) focus = null
-                recordPreviewEvent("life:${event.name}")
-            }
-            lifecycle.addObserver(focusLifecycle)
-            if (controller != null) {
-                try {
-                    preview.previewStreamState.observe(this@CameraPreviewActivity, streamObserver)
-                    controller.torchState.observe(this@CameraPreviewActivity, torchObserver)
-                    controller.zoomState.observe(this@CameraPreviewActivity, zoomObserver)
-                    controller.tapToFocusInfoState.observe(this@CameraPreviewActivity, focusObserver)
-                    val initialized = controller.initializationFuture
-                    initialized.addListener({
-                        if (active && !isFinishing && !isDestroyed && hasCameraPermission()) {
-                            try {
-                                // get() here cannot block: this listener runs only after completion.
-                                initialized.get()
-                                val back = controller.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA)
-                                val front = controller.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA)
-                                if (!back && !front) {
-                                    failed = true
-                                } else {
-                                    facingBack = back
-                                    canSwitch = back && front
-                                    controller.cameraSelector = if (back) CameraSelector.DEFAULT_BACK_CAMERA
-                                        else CameraSelector.DEFAULT_FRONT_CAMERA
-                                    controller.setEnabledUseCases(CameraController.IMAGE_CAPTURE)
-                                    controller.setImageCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
-                                    controller.setImageCaptureFlashMode(ImageCapture.FLASH_MODE_OFF)
-                                    controller.setPinchToZoomEnabled(true)
-                                    controller.setTapToFocusEnabled(true)
-                                    controller.bindToLifecycle(this@CameraPreviewActivity)
-                                    preview.controller = controller
-                                    recordPreviewEvent("bind")
-                                    refreshCameraStateObserver()
-                                }
-                            } catch (_: Exception) {
+            try {
+                val initialized = ProcessCameraProvider.getInstance(applicationContext)
+                initialized.addListener({
+                    if (active && !isFinishing && !isDestroyed && hasCameraPermission()) {
+                        try {
+                            val ready = initialized.get()
+                            val back = ready.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA)
+                            val front = ready.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA)
+                            if (back || front) {
+                                facingBack = back
+                                canSwitch = back && front
+                                provider = ready
+                            } else {
                                 failed = true
-                                controller.unbind()
                             }
+                        } catch (_: Exception) {
+                            failed = true
                         }
-                    }, mainExecutor)
-                } catch (_: Exception) {
-                    failed = true
-                }
+                    }
+                }, mainExecutor)
+            } catch (_: Exception) {
+                failed = true
             }
-            onDispose {
-                active = false
-                focus = null
-                if (BuildConfig.ENABLE_STRESS_TOOLS) {
-                    observedCameraState?.removeObserver(cameraStateObserver)
-                    preview.removeOnAttachStateChangeListener(attachObserver)
-                    preview.removeOnLayoutChangeListener(layoutObserver)
-                }
-                lifecycle.removeObserver(focusLifecycle)
-                controller?.tapToFocusInfoState?.removeObserver(focusObserver)
-                preview.previewStreamState.removeObserver(streamObserver)
-                controller?.torchState?.removeObserver(torchObserver)
-                controller?.zoomState?.removeObserver(zoomObserver)
-                preview.controller = null
-                controller?.unbind()
-            }
+            onDispose { active = false }
         }
 
+        val readyProvider = provider
+        if (readyProvider != null) {
+            DisposableEffect(readyProvider, preview) {
+                val resolutions = ResolutionSelector.Builder()
+                    .setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
+                    .build()
+                val previewOutput = Preview.Builder().setResolutionSelector(resolutions).build()
+                val capture = ImageCapture.Builder().setResolutionSelector(resolutions)
+                    .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
+                    .setFlashMode(ImageCapture.FLASH_MODE_OFF)
+                    .build()
+                // FIT keeps the largest sensor area shared by the two streams. The viewport
+                // stays fixed even as PreviewView fits that area into a different window.
+                val viewport = ViewPort.Builder(Rational(4, 3), Surface.ROTATION_0)
+                    .setScaleType(ViewPort.FIT).build()
+                val session = SessionConfig.Builder(previewOutput, capture)
+                    .setViewPort(viewport)
+                    .setAutoRotationEnabled(true)
+                    .build()
+                val selector = if (facingBack) CameraSelector.DEFAULT_BACK_CAMERA
+                    else CameraSelector.DEFAULT_FRONT_CAMERA
+                val owner = this@CameraPreviewActivity
+                val camera = try {
+                    previewOutput.setSurfaceProvider(preview.surfaceProvider)
+                    readyProvider.bindToLifecycle(owner, selector, session)
+                } catch (_: Exception) {
+                    if (readyProvider.isBound(session)) readyProvider.unbind(session)
+                    previewOutput.setSurfaceProvider(null)
+                    failed = true
+                    null
+                }
+                boundCamera = camera
+                imageCapture = if (camera != null) capture else null
+                val cameraInfo = camera?.cameraInfo
+                val cameraStateObserver = Observer<CameraState> { state ->
+                    recordPreviewEvent("camera:${state.type.name}")
+                }
+                val attachObserver = object : View.OnAttachStateChangeListener {
+                    override fun onViewAttachedToWindow(v: View) = recordPreviewEvent("attach")
+                    override fun onViewDetachedFromWindow(v: View) = recordPreviewEvent("detach")
+                }
+                val layoutObserver = View.OnLayoutChangeListener { _, left, top, right, bottom,
+                    oldLeft, oldTop, oldRight, oldBottom ->
+                    if (right - left != oldRight - oldLeft || bottom - top != oldBottom - oldTop) {
+                        recordPreviewEvent("view-size", right - left, bottom - top)
+                    }
+                }
+                if (BuildConfig.ENABLE_STRESS_TOOLS) {
+                    preview.addOnAttachStateChangeListener(attachObserver)
+                    preview.addOnLayoutChangeListener(layoutObserver)
+                    if (preview.isAttachedToWindow) recordPreviewEvent("attach")
+                    recordPreviewEvent(if (camera != null) "bind" else "bind-failed")
+                    cameraInfo?.cameraState?.observe(owner, cameraStateObserver)
+                }
+                val streamObserver = Observer<PreviewView.StreamState> { value ->
+                    streaming = camera != null && value == PreviewView.StreamState.STREAMING
+                    if (!streaming) focus = null
+                    zoomState = if (streaming) cameraInfo?.zoomState?.value else null
+                    hasFlash = streaming && cameraInfo?.hasFlashUnit() == true
+                    recordPreviewEvent("stream")
+                }
+                val torchObserver = Observer<Int> { value -> torchOn = value == TorchState.ON }
+                val zoomObserver = Observer<ZoomState> { value ->
+                    if (active && streaming) zoomState = value
+                }
+                val focusLifecycle = LifecycleEventObserver { _, event ->
+                    if (event == Lifecycle.Event.ON_STOP) focus = null
+                    recordPreviewEvent("life:${event.name}")
+                }
+                lifecycle.addObserver(focusLifecycle)
+                preview.previewStreamState.observe(owner, streamObserver)
+                cameraInfo?.torchState?.observe(owner, torchObserver)
+                cameraInfo?.zoomState?.observe(owner, zoomObserver)
+
+                val gestureCleanup = if (camera == null) null else attachPreviewGestures(
+                    preview, camera, mainExecutor,
+                    canInteract = { active && boundCamera === camera && streaming && !writing &&
+                        !isDestroyed && !isFinishing && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) },
+                    onPinch = { zoomRequest++ },
+                    getFocus = { focus },
+                    setFocus = { focus = it },
+                )
+                onDispose {
+                    boundCamera = null
+                    imageCapture = null
+                    streaming = false
+                    hasFlash = false
+                    torchOn = false
+                    torchPending = false
+                    zoomState = null
+                    focus = null
+                    zoomRequest++
+                    gestureCleanup?.invoke()
+                    lifecycle.removeObserver(focusLifecycle)
+                    preview.previewStreamState.removeObserver(streamObserver)
+                    cameraInfo?.torchState?.removeObserver(torchObserver)
+                    cameraInfo?.zoomState?.removeObserver(zoomObserver)
+                    if (BuildConfig.ENABLE_STRESS_TOOLS) {
+                        cameraInfo?.cameraState?.removeObserver(cameraStateObserver)
+                        preview.removeOnAttachStateChangeListener(attachObserver)
+                        preview.removeOnLayoutChangeListener(layoutObserver)
+                    }
+                    if (readyProvider.isBound(session)) readyProvider.unbind(session)
+                    previewOutput.setSurfaceProvider(null)
+                }
+            }
+        }
+        val camera = boundCamera
+        val capture = imageCapture
         val zoom = zoomState
         val zoomPresets = if (zoom == null) emptyList() else cameraZoomPresets(zoom.minZoomRatio, zoom.maxZoomRatio)
         val zoomButtons: @Composable (Boolean) -> Unit = { reversed ->
@@ -482,17 +495,17 @@ class CameraPreviewActivity : ComponentActivity() {
                 for (ratio in if (reversed) zoomPresets.asReversed() else zoomPresets) {
                     CameraZoomButton(
                         ratio = ratio, selected = isCameraZoomPresetSelected(ratio, current),
-                        enabled = controller != null && active && streaming && !failed && !writing,
+                        enabled = camera != null && active && streaming && !failed && !writing,
                         onClick = {
-                            val latest = controller?.cameraInfo?.zoomState?.value
-                            if (controller != null && active && streaming && !failed && !writing &&
+                            val latest = camera?.cameraInfo?.zoomState?.value
+                            if (camera != null && active && streaming && !failed && !writing &&
                                 latest != null && ratio in latest.minZoomRatio..latest.maxZoomRatio
                             ) {
                                 val request = ++zoomRequest
                                 try {
-                                    val result = controller.setZoomRatio(ratio)
+                                    val result = camera.cameraControl.setZoomRatio(ratio)
                                     result.addListener({
-                                        if (active && !isDestroyed && !isFinishing && request == zoomRequest) {
+                                        if (active && boundCamera === camera && !isDestroyed && !isFinishing && request == zoomRequest) {
                                             try {
                                                 result.get()
                                             } catch (error: Exception) {
@@ -528,24 +541,15 @@ class CameraPreviewActivity : ComponentActivity() {
             CameraIconButton(
                 description = stringResource(R.string.camera_x_switch),
                 glyph = CameraGlyph.SWITCH,
-                enabled = controller != null && streaming && !failed && canSwitch && !torchPending && !writing,
+                enabled = camera != null && streaming && !failed && canSwitch && !torchPending && !writing,
                 onClick = {
-                    if (controller != null && active && streaming && !failed && canSwitch && !torchPending && !writing) {
-                        try {
-                            val next = if (facingBack) CameraSelector.DEFAULT_FRONT_CAMERA
-                                else CameraSelector.DEFAULT_BACK_CAMERA
-                            focus = null
-                            zoomState = null
-                            zoomRequest++
-                            controller.setImageCaptureFlashMode(ImageCapture.FLASH_MODE_OFF)
-                            flashMode = ImageCapture.FLASH_MODE_OFF
-                            controller.cameraSelector = next
-                            facingBack = !facingBack
-                            hasFlash = controller.cameraInfo?.hasFlashUnit() == true
-                        } catch (_: Exception) {
-                            failed = true
-                            controller.unbind()
-                        }
+                    if (camera != null && active && streaming && !failed && canSwitch && !torchPending && !writing) {
+                        streaming = false
+                        focus = null
+                        zoomState = null
+                        zoomRequest++
+                        flashMode = ImageCapture.FLASH_MODE_OFF
+                        facingBack = !facingBack
                     }
                 },
             )
@@ -562,11 +566,11 @@ class CameraPreviewActivity : ComponentActivity() {
                     ImageCapture.FLASH_MODE_AUTO -> CameraGlyph.FLASH_AUTO
                     else -> CameraGlyph.FLASH_OFF
                 },
-                enabled = controller != null && active && streaming && !failed && hasFlash &&
+                enabled = capture != null && active && streaming && !failed && hasFlash &&
                     !torchOn && !torchPending && !writing,
                 onClick = {
-                    if (controller != null && active && streaming && !failed && hasFlash &&
-                        controller.cameraInfo?.hasFlashUnit() == true && !torchOn && !torchPending && !writing
+                    if (capture != null && imageCapture === capture && active && streaming && !failed &&
+                        hasFlash && !torchOn && !torchPending && !writing
                     ) {
                         val next = when (flashMode) {
                             ImageCapture.FLASH_MODE_OFF -> ImageCapture.FLASH_MODE_ON
@@ -574,7 +578,7 @@ class CameraPreviewActivity : ComponentActivity() {
                             else -> ImageCapture.FLASH_MODE_OFF
                         }
                         try {
-                            controller.setImageCaptureFlashMode(next)
+                            capture.flashMode = next
                             flashMode = next
                         } catch (_: Exception) {
                             Toast.makeText(this@CameraPreviewActivity,
@@ -586,18 +590,18 @@ class CameraPreviewActivity : ComponentActivity() {
         }
         // Continuous lighting is a separate, explicitly enabled tool; never the flash toggle.
         val onTorchChange: (Boolean) -> Unit = { next ->
-            if (controller != null && active && streaming && !failed && hasFlash &&
-                controller.cameraInfo?.hasFlashUnit() == true && !torchPending && !writing && next != torchOn
+            if (camera != null && boundCamera === camera && capture != null && active && streaming &&
+                !failed && hasFlash && !torchPending && !writing && next != torchOn
             ) {
                 torchPending = true
                 try {
                     if (next) {
-                        controller.setImageCaptureFlashMode(ImageCapture.FLASH_MODE_OFF)
+                        capture.flashMode = ImageCapture.FLASH_MODE_OFF
                         flashMode = ImageCapture.FLASH_MODE_OFF
                     }
-                    val result = controller.enableTorch(next)
+                    val result = camera.cameraControl.enableTorch(next)
                     result.addListener({
-                        if (active && !isDestroyed && !isFinishing) {
+                        if (active && boundCamera === camera && !isDestroyed && !isFinishing) {
                             torchPending = false
                             try {
                                 result.get()
@@ -630,9 +634,11 @@ class CameraPreviewActivity : ComponentActivity() {
                 onClick = ::closeCamera,
             )
         }
-        val captureEnabled = controller != null && active && streaming && !failed && !torchPending && !writing
+        val captureEnabled = capture != null && active && streaming && !failed && !torchPending && !writing
         val captureFromEitherShutter: () -> Unit = {
-            if (controller != null && active && streaming && !failed && !torchPending && !writing) takePhoto(controller)
+            if (capture != null && imageCapture === capture && active && streaming &&
+                !failed && !torchPending && !writing
+            ) takePhoto(capture, mirrored = !facingBack)
         }
         val shutterButton: @Composable () -> Unit = {
             CameraIconButton(
@@ -682,7 +688,9 @@ class CameraPreviewActivity : ComponentActivity() {
                         },
                     contentAlignment = Alignment.Center,
                 ) {
-                    AndroidView(factory = { preview }, modifier = Modifier.fillMaxSize())
+                    key(preview) {
+                        AndroidView(factory = { preview }, modifier = Modifier.fillMaxSize())
+                    }
                     if (streaming && !failed) {
                         CameraGuideOverlay(showGrid, showCenter)
                         focus?.let { FocusOverlay(it) }
@@ -810,7 +818,7 @@ class CameraPreviewActivity : ComponentActivity() {
                     if (next != floatingEnabled) saveGuidePreference("floating_shutter", next) { floatingEnabled = next }
                 },
                 torchOn = torchOn,
-                torchEnabled = controller != null && active && streaming && !failed && hasFlash && !torchPending && !writing,
+                torchEnabled = camera != null && active && streaming && !failed && hasFlash && !torchPending && !writing,
                 onTorchChange = onTorchChange,
                 saving = settingsSaving,
                 error = settingsError,
@@ -956,7 +964,91 @@ private fun surfaceDegrees(rotation: Int): Int = when (rotation) {
     else -> 0
 }
 
-private data class FocusMarker(val point: Offset, val state: Int)
+private enum class FocusState { STARTED, FOCUSED, NOT_FOCUSED }
+private data class FocusMarker(val point: Offset, val state: FocusState, val request: Long)
+
+private fun attachPreviewGestures(
+    preview: PreviewView,
+    camera: Camera,
+    executor: Executor,
+    canInteract: () -> Boolean,
+    onPinch: () -> Unit,
+    getFocus: () -> FocusMarker?,
+    setFocus: (FocusMarker?) -> Unit,
+): () -> Unit {
+    var multiTouch = false
+    var focusRequest = 0L
+    var clearFocus: Runnable? = null
+    val taps = GestureDetector(preview.context, object : GestureDetector.SimpleOnGestureListener() {
+        override fun onDown(event: MotionEvent) = true
+
+        override fun onSingleTapUp(event: MotionEvent): Boolean {
+            if (multiTouch || !canInteract()) return false
+            val factory = preview.meteringPointFactory
+            val autofocus = factory.createPoint(event.x, event.y, 1f / 6f)
+            val exposure = factory.createPoint(event.x, event.y, 1f / 4f)
+            val action = FocusMeteringAction.Builder(autofocus, FocusMeteringAction.FLAG_AF)
+                .addPoint(exposure, FocusMeteringAction.FLAG_AE)
+                .build()
+            val request = ++focusRequest
+            setFocus(FocusMarker(Offset(event.x, event.y), FocusState.STARTED, request))
+            clearFocus?.let(preview::removeCallbacks)
+            clearFocus = Runnable {
+                if (getFocus()?.request == request) setFocus(null)
+            }.also { preview.postDelayed(it, action.autoCancelDurationInMillis) }
+
+            fun complete(state: FocusState) {
+                if (canInteract()) getFocus()?.takeIf { it.request == request }?.let {
+                    setFocus(it.copy(state = state))
+                }
+            }
+
+            try {
+                val result = camera.cameraControl.startFocusAndMetering(action)
+                result.addListener({
+                    val outcome = try {
+                        if (result.get().isFocusSuccessful) FocusState.FOCUSED else FocusState.NOT_FOCUSED
+                    } catch (_: Exception) {
+                        FocusState.NOT_FOCUSED
+                    }
+                    complete(outcome)
+                }, executor)
+            } catch (_: Exception) {
+                complete(FocusState.NOT_FOCUSED)
+            }
+            return true
+        }
+    }).apply { setOnDoubleTapListener(null) }
+    val pinch = ScaleGestureDetector(preview.context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+        override fun onScale(detector: ScaleGestureDetector): Boolean {
+            if (!canInteract()) return false
+            val zoom = camera.cameraInfo.zoomState.value ?: return false
+            val next = cameraPinchZoomRatio(zoom.zoomRatio, detector.scaleFactor, zoom.minZoomRatio, zoom.maxZoomRatio)
+                ?: return false
+            if (next != zoom.zoomRatio) {
+                onPinch()
+                // A newer gesture/preset can replace this request. ZoomState is authoritative.
+                camera.cameraControl.setZoomRatio(next)
+            }
+            return true
+        }
+    }).apply {
+        isQuickScaleEnabled = false
+        isStylusScaleEnabled = false
+    }
+    preview.setOnTouchListener { view, event ->
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) multiTouch = false
+        if (event.pointerCount > 1) multiTouch = true
+        pinch.onTouchEvent(event)
+        val tapped = taps.onTouchEvent(event)
+        if (tapped && event.actionMasked == MotionEvent.ACTION_UP && !multiTouch) view.performClick()
+        true
+    }
+    return {
+        preview.setOnTouchListener(null)
+        clearFocus?.let(preview::removeCallbacks)
+    }
+}
 
 /** Draw-only overlay: same measured bounds and pixel coordinates as the PreviewView. */
 @Composable
@@ -968,8 +1060,8 @@ private fun FocusOverlay(marker: FocusMarker) {
         val topLeft = point - Offset(half, half)
         val frameSize = Size(2 * half, 2 * half)
         val color = when (marker.state) {
-            CameraController.TAP_TO_FOCUS_STARTED -> Color(0xFFFFD54F)
-            CameraController.TAP_TO_FOCUS_FOCUSED -> Color(0xFF69F0AE)
+            FocusState.STARTED -> Color(0xFFFFD54F)
+            FocusState.FOCUSED -> Color(0xFF69F0AE)
             else -> Color(0xFFFF7070)
         }
         drawRect(Color.Black, topLeft, frameSize, style = Stroke(4.dp.toPx()))
@@ -977,14 +1069,15 @@ private fun FocusOverlay(marker: FocusMarker) {
         // Shape distinguishes the two results even when the colors are hard to see.
         val a = half * 0.30f
         when (marker.state) {
-            CameraController.TAP_TO_FOCUS_FOCUSED -> {
+            FocusState.STARTED -> Unit
+            FocusState.FOCUSED -> {
                 val left = point + Offset(-a, 0f)
                 val middle = point + Offset(-a * 0.2f, a)
                 val right = point + Offset(a, -a)
                 drawLine(color, left, middle, strokeWidth = 2.dp.toPx())
                 drawLine(color, middle, right, strokeWidth = 2.dp.toPx())
             }
-            CameraController.TAP_TO_FOCUS_NOT_FOCUSED, CameraController.TAP_TO_FOCUS_FAILED -> {
+            FocusState.NOT_FOCUSED -> {
                 drawLine(color, point - Offset(a, a), point + Offset(a, a), strokeWidth = 2.dp.toPx())
                 drawLine(color, point + Offset(-a, a), point + Offset(a, -a), strokeWidth = 2.dp.toPx())
             }
