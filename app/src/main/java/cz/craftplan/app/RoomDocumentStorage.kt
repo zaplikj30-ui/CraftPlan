@@ -2,12 +2,13 @@ package cz.craftplan.app
 
 import android.content.Context
 import android.system.Os
-import androidx.room.Room
-import androidx.room.RoomDatabase
-import androidx.room.Transactor.SQLiteTransactionType.DEFERRED
-import androidx.room.Transactor.SQLiteTransactionType.IMMEDIATE
-import androidx.room.useReaderConnection
-import androidx.room.useWriterConnection
+import androidx.room3.Room
+import androidx.room3.RoomDatabase
+import androidx.room3.Transactor.SQLiteTransactionType.DEFERRED
+import androidx.room3.Transactor.SQLiteTransactionType.IMMEDIATE
+import androidx.room3.useReaderConnection
+import androidx.room3.useWriterConnection
+import androidx.sqlite.async.step
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import java.io.File
 import kotlinx.coroutines.Dispatchers
@@ -62,7 +63,7 @@ private class RoomDocumentTransactions(private val database: DocumentDatabase) :
 
     override suspend fun <T> write(block: suspend DocumentDao.() -> T): T =
         database.useWriterConnection { connection ->
-            // Room 2.8.5 configures FULL in rollback journal mode. Verify it on
+            // Room configures FULL in rollback journal mode. Verify it on
             // the actual writer rather than assuming a SQLite or Room default.
             storagePhase(StoragePhase.DB_JOURNAL_MODE) {
                 check(connection.usePrepared("PRAGMA journal_mode = TRUNCATE") { it.step() && it.getText(0) == "truncate" })

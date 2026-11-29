@@ -101,9 +101,16 @@ dependencies {
 
     implementation("com.google.mlkit:digital-ink-recognition:19.0.0")
 
-    implementation("androidx.room:room-runtime:2.8.5")
+    implementation("androidx.room3:room3-runtime:3.0.3")
     implementation("androidx.sqlite:sqlite-bundled:2.7.1")
-    ksp("androidx.room:room-compiler:2.8.5")
+    implementation("androidx.sqlite:sqlite-async:2.7.1")
+    ksp("androidx.room3:room3-compiler:3.0.3")
+
+    constraints {
+        implementation("androidx.room:room-runtime:2.8.5") {
+            because("Keep ML Kit WorkManager on the Room 2 runtime used before the document database migration")
+        }
+    }
 
     testImplementation("junit:junit:4.13.2")
 }

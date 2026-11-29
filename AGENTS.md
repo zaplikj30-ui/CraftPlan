@@ -6,7 +6,7 @@ Tento `AGENTS.md` je **jediné aktuální pracovní pravidlo pro implementaci na
 
 - Nejvyšší prioritu má **výslovný GO vlastníka s jeho omezeným rozsahem**, nejnovější schválené rozhodnutí a bezpečnostní kontrakty. Souhlas s UX návrhem sám o sobě není GO k programování, sestavení či vydání.
 - [PR #1](https://github.com/zaplikj30-ui/CraftPlan/pull/1) – úplný katalog a historie; [PR #2](https://github.com/zaplikj30-ui/CraftPlan/pull/2) – etapy; [PR #3](https://github.com/zaplikj30-ui/CraftPlan/pull/3) – přesné hodnoty, identity, revize a obnova; [PR #4](https://github.com/zaplikj30-ui/CraftPlan/pull/4) – UX; [PR #5](https://github.com/zaplikj30-ui/CraftPlan/pull/5) – schválená technologie M0-D; [PR #6](https://github.com/zaplikj30-ui/CraftPlan/pull/6) – fotografie. Čti relevantní sekce a nezbytné návaznosti, nikoli automaticky celý projekt.
-- M1: Kotlin, Compose pro běžné UI, jeden Android View/Canvas editor, Android 13+ (minSdk 33, targetSdk 36, compileSdk 37.1), Room 2.8.5 + BundledSQLiteDriver/SQLite Bundled 2.7.1 **až v povoleném kroku ukládání**. Používej `./gradlew` (Gradle 9.9.3), AGP 9.5.3 s vestavěným Kotlinem 2.4.21, Compose Compiler 2.4.21, KSP 2.3.14, Temurin JDK 17 a Build Tools 36.0.0. V Codexu použij připravenou aktivaci a cache.
+- M1: Kotlin, Compose pro běžné UI, jeden Android View/Canvas editor, Android 13+ (minSdk 33, targetSdk 36, compileSdk 37.1), Room 3.0.3 + BundledSQLiteDriver/SQLite 2.7.1. Používej `./gradlew` (Gradle 9.9.3), AGP 9.5.3 s vestavěným Kotlinem 2.4.21, Compose Compiler 2.4.21, Compose BOM 2026.11.01, Activity Compose 1.13.0, KSP 2.3.14, Temurin JDK 17 a Build Tools 36.0.0. V Codexu použij připravenou aktivaci a cache.
 
 ## Jak zadávat a dokončovat úkoly
 

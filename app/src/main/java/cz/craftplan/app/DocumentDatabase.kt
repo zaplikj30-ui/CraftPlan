@@ -1,16 +1,18 @@
 package cz.craftplan.app
 
-import androidx.room.Dao
-import androidx.room.Database
-import androidx.room.Entity
-import androidx.room.Index
-import androidx.room.Insert
-import androidx.room.PrimaryKey
-import androidx.room.Query
-import androidx.room.RoomDatabase
-import androidx.room.migration.Migration
+import androidx.room3.Dao
+import androidx.room3.Database
+import androidx.room3.Entity
+import androidx.room3.Index
+import androidx.room3.Insert
+import androidx.room3.PrimaryKey
+import androidx.room3.Query
+import androidx.room3.RoomDatabase
+import androidx.room3.migration.Migration
 import androidx.sqlite.SQLiteConnection
-import androidx.sqlite.execSQL
+import androidx.sqlite.async.executeSQL
+import androidx.sqlite.async.prepare
+import androidx.sqlite.async.step
 
 internal const val SYNTHETIC_DOCUMENT_ID = "craftplan-synthetic-workbench"
 
@@ -99,8 +101,16 @@ internal interface PhotoImportDao {
 }
 
 internal val PHOTO_CATALOG_MIGRATION = object : Migration(1, 2) {
-    override fun migrate(connection: SQLiteConnection) {
-        connection.execSQL(PHOTO_CATALOG_SCHEMA)
+    override suspend fun migrate(connection: SQLiteConnection) {
+        // Room has already opened an EXCLUSIVE migration transaction. Read back the
+        // settings on its connection before executing any schema changes.
+        storagePhase(StoragePhase.DB_JOURNAL_MODE) {
+            check(connection.prepare("PRAGMA journal_mode").use { it.step() && it.getText(0) == "truncate" })
+        }
+        storagePhase(StoragePhase.DB_SYNC_MODE) {
+            check(connection.prepare("PRAGMA synchronous").use { it.step() && it.getLong(0) == 2L })
+        }
+        connection.executeSQL(PHOTO_CATALOG_SCHEMA)
     }
 }
 
