@@ -93,8 +93,8 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.ui:ui")
 
-    // Stable CameraX 1.5 series; keep the existing Android 36 build stack.
-    val cameraX = "1.5.3"
+    // Stable CameraX; keep the existing Android 36 build stack.
+    val cameraX = "1.7.0"
     implementation("androidx.camera:camera-camera2:$cameraX")
     implementation("androidx.camera:camera-lifecycle:$cameraX")
     implementation("androidx.camera:camera-view:$cameraX")
