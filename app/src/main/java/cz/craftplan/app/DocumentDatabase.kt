@@ -82,9 +82,11 @@ internal data class PhotoImportRow(
     val metadata: ByteArray,
 )
 
+internal const val MAX_IMPORT_CATALOG_BYTES = 24 * 1024
+
 @Dao
 internal interface PhotoImportDao {
-    @Query("SELECT * FROM photo_import WHERE photoId = :id AND length(metadata) <= 4096")
+    @Query("SELECT * FROM photo_import WHERE photoId = :id AND length(metadata) <= $MAX_IMPORT_CATALOG_BYTES")
     suspend fun find(id: String): PhotoImportRow?
 
     @Query("SELECT EXISTS(SELECT 1 FROM photo_import WHERE photoId = :id)")

@@ -68,7 +68,7 @@ class DocumentSnapshotTest {
         val photo = StoredPhoto.synthetic.copy(
             id = PhotoId(UUID.randomUUID().toString()), mediaId = UUID.randomUUID(),
             width = 1600, height = 1200, anchorMapVersion = 2, sourceExifOrientation = 7,
-            storedOrientation = 1, quality = "economy",
+            storedOrientation = 1, quality = "economy", sourceSha256 = "1".repeat(64),
             sourceMetadata = mapOf(SourcePhotoTag.GPS_LATITUDE to "1/1,2/1,3/1",
                 SourcePhotoTag.GPS_LATITUDE_REF to "N", SourcePhotoTag.MODEL to "Synthetic camera"),
         )

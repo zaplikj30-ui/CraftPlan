@@ -31,7 +31,7 @@ class PhotoImportTest {
         val imports = PhotoImports(dir, {}, files, db, catalog) { _, _ -> error("No publication expected") }
         val bytes = bundledSyntheticPhoto()
         val candidate = imports.receive(bytes.inputStream())
-        catalog.rows[candidate.photoId.name] = PhotoImportRow(candidate.photoId.name, ByteArray(4097))
+        catalog.rows[candidate.photoId.name] = PhotoImportRow(candidate.photoId.name, ByteArray(MAX_IMPORT_CATALOG_BYTES + 1))
         assertThrows(ImportValidationFailure::class.java) { runBlocking { imports.discard(candidate) } }
         assertArrayEquals(bytes, files.read(candidate))
         assertEquals(listOf(PhotoRecoveryCase.Import(candidate)), imports.list().recoveryCases(null, null))
@@ -64,7 +64,7 @@ class PhotoImportTest {
         )) assertFalse(imports.rejectInvalidPreview(candidate, error, freshExternal = true))
         assertArrayEquals(payload, files.read(candidate))
         val protected = imports.receive(payload.inputStream())
-        catalog.rows[protected.photoId.name] = PhotoImportRow(protected.photoId.name, ByteArray(4097))
+        catalog.rows[protected.photoId.name] = PhotoImportRow(protected.photoId.name, ByteArray(MAX_IMPORT_CATALOG_BYTES + 1))
         assertFalse(imports.rejectInvalidPreview(protected, malformed, freshExternal = true))
         assertFalse(imports.rejectInvalidPreview(protected, truncated))
         assertArrayEquals(payload, files.read(protected))
@@ -96,7 +96,7 @@ class PhotoImportTest {
         assertFalse(imports.rejectInvalidPreview(candidate, damaged))
         assertArrayEquals(payload, output.readBytes())
         assertArrayEquals(payload, files.read(candidate))
-        catalog.rows[id.name] = PhotoImportRow(id.name, ByteArray(4097))
+        catalog.rows[id.name] = PhotoImportRow(id.name, ByteArray(MAX_IMPORT_CATALOG_BYTES + 1))
         assertFalse(imports.rejectInvalidPreview(candidate, damaged, completedCamera = true))
         assertArrayEquals(payload, output.readBytes())
         catalog.rows.remove(id.name)
@@ -118,7 +118,7 @@ class PhotoImportTest {
         val candidate = imports.receive(payload.inputStream())
         assertTrue(imports.canDiscardUnconfirmedImport(candidate))
         // Publication evidence appearing after the UI check must block the destructive action.
-        catalog.rows[candidate.photoId.name] = PhotoImportRow(candidate.photoId.name, ByteArray(4097))
+        catalog.rows[candidate.photoId.name] = PhotoImportRow(candidate.photoId.name, ByteArray(MAX_IMPORT_CATALOG_BYTES + 1))
         assertFalse(imports.canDiscardUnconfirmedImport(candidate))
         assertThrows(ImportValidationFailure::class.java) { runBlocking { imports.discard(candidate) } }
         assertArrayEquals(payload, files.read(candidate))
@@ -255,7 +255,7 @@ class PhotoImportTest {
         val uncertain = attempt(bytes)
         imports().stageCapture(uncertain)
         assertFalse(imports().hasConfirmationEvidence(uncertain))
-        catalog.rows[uncertain.name] = PhotoImportRow(uncertain.name, ByteArray(4097))
+        catalog.rows[uncertain.name] = PhotoImportRow(uncertain.name, ByteArray(MAX_IMPORT_CATALOG_BYTES + 1))
         assertTrue(imports().hasConfirmationEvidence(uncertain))
         val oldImport = imports().receive(bytes.inputStream())
         val releases = mutableListOf<PhotoId>()
@@ -324,7 +324,7 @@ class PhotoImportTest {
         assertArrayEquals(payload, output.readBytes())
 
         val protected = imports.beginCapture()
-        catalog.rows[protected.name] = PhotoImportRow(protected.name, ByteArray(4097))
+        catalog.rows[protected.name] = PhotoImportRow(protected.name, ByteArray(MAX_IMPORT_CATALOG_BYTES + 1))
         val staged = imports.beginCapture()
         val stagedOutput = CameraCaptureStore.outputFile(dir, staged)
         stagedOutput.writeBytes(payload)
@@ -607,7 +607,7 @@ class PhotoImportTest {
         val bytes = bundledSyntheticPhoto()
         val output = CameraCaptureStore.outputFile(dir, id)
         output.writeBytes(bytes)
-        catalog.rows[id.name] = PhotoImportRow(id.name, ByteArray(4097))
+        catalog.rows[id.name] = PhotoImportRow(id.name, ByteArray(MAX_IMPORT_CATALOG_BYTES + 1))
         assertNull(catalog.find(id.name))
         val protected = assertThrows(ImportValidationFailure::class.java) {
             runBlocking { imports.discardCaptureSource(CaptureSource.Camera(id), sha256(bytes)) }
@@ -843,6 +843,142 @@ class PhotoImportTest {
     }
 
     @Test
+    fun reducedCaptureReusesExactResultAfterLostAckAndReopensOnlyStoredBytes() = runBlocking {
+        val dir = folder.newFolder()
+        val db = TestDocumentTransactions()
+        val catalog = TestCatalog(db)
+        var loseAck = true
+        fun imports() = PhotoImports(dir, {}, staging(dir), db, catalog) { photo, source ->
+            DocumentRepository(db, PrivatePhotoStore(dir, {}, ::rename, photo, source)) {
+                if (loseAck) throw IOException("Injected database directory ACK failure")
+            }
+        }
+        val rawBytes = bundledSyntheticPhoto()
+        val resultBytes = rawBytes + byteArrayOf(1, 2, 3)
+        val id = imports().beginCapture(PhotoQuality.ECONOMY)
+        val raw = CameraCaptureStore.outputFile(dir, id)
+        raw.writeBytes(rawBytes)
+        val source = imports().stageCapture(id)
+        val sourcePhoto = testPhoto(source, rawBytes.size)
+        val result = sourcePhoto.copy(
+            anchorMapVersion = 2, storedOrientation = 1, quality = "economy", sourceSha256 = source.digest,
+            sha256 = sha256(resultBytes), size = resultBytes.size,
+            sourceMetadata = SourcePhotoTag.entries.associateWith { "測".repeat(MAX_SOURCE_PHOTO_TAG_LENGTH) },
+        )
+        assertTrue(SnapshotCodec.encode(DocumentSnapshot(emptyList(), true, result)).size > 4096)
+        assertThrows(UncertainDocumentSave::class.java) {
+            runBlocking {
+                imports().confirmReduced(source, sourcePhoto, PhotoQuality.ECONOMY) { input, output ->
+                    assertArrayEquals(rawBytes, input.readBytes())
+                    output.writeBytes(resultBytes)
+                    result
+                }
+            }
+        }
+        val originalOperation = db.revisions.values.single()
+        assertTrue(imports().hasConfirmationEvidence(id))
+        assertArrayEquals(rawBytes, raw.readBytes())
+        assertArrayEquals(rawBytes, staging(dir).read(source))
+        assertArrayEquals(resultBytes, staging(dir).readResult(result))
+        assertArrayEquals(resultBytes, imports().recoverConfirmed(id).photoBytes)
+        assertThrows(ImportValidationFailure::class.java) { runBlocking { imports().rejectCapture(source) } }
+        assertThrows(IllegalStateException::class.java) {
+            runBlocking { imports().confirmReduced(source, sourcePhoto, PhotoQuality.MEDIUM) { _, _ ->
+                error("Retry must not choose a different result")
+            } }
+        }
+
+        loseAck = false
+        val saved = imports().confirmReduced(source, sourcePhoto, PhotoQuality.ECONOMY) { _, _ ->
+            error("A durable result must never be recompressed for retry")
+        }
+        assertEquals(originalOperation.revisionId, saved.version.revisionId)
+        assertEquals(originalOperation, db.revisions.values.single())
+        assertEquals(result, saved.snapshot.photo)
+        assertArrayEquals(resultBytes, saved.photoBytes)
+        assertArrayEquals(resultBytes, imports().open(id).photoBytes)
+        assertFalse(raw.exists())
+        assertTrue(staging(dir).candidates().isEmpty())
+        assertFalse(staging(dir).hasPublication(id))
+        assertEquals(listOf(result.mediaFileName()), dir.list().orEmpty().filter { it.endsWith(".jpg") })
+    }
+
+    @Test
+    fun pendingReductionResumesOriginalIdWithMissingStageAndConflictingCameraOutput() = runBlocking {
+        val dir = folder.newFolder()
+        val db = TestDocumentTransactions()
+        val catalog = TestCatalog(db)
+        fun imports() = PhotoImports(dir, {}, staging(dir), db, catalog) { photo, source ->
+            DocumentRepository(db, PrivatePhotoStore(dir, {}, ::rename, photo, source)) {}
+        }
+        val bytes = bundledSyntheticPhoto()
+        val alternate = bytes + byteArrayOf(4)
+        val resultBytes = bytes + byteArrayOf(7)
+        val id = imports().beginCapture(PhotoQuality.ECONOMY)
+        val raw = CameraCaptureStore.outputFile(dir, id)
+        raw.writeBytes(bytes)
+        val source = imports().stageCapture(id)
+        val photo = testPhoto(source, bytes.size)
+        val result = photo.copy(
+            anchorMapVersion = 2, storedOrientation = 1, quality = "economy", sourceSha256 = source.digest,
+            sha256 = sha256(resultBytes), size = resultBytes.size,
+        )
+        db.failPublish = true
+        assertThrows(UncertainDocumentSave::class.java) {
+            runBlocking {
+                imports().confirmReduced(source, photo, PhotoQuality.ECONOMY) { _, output ->
+                    output.writeBytes(resultBytes)
+                    result
+                }
+            }
+        }
+        File(dir, source.fileName).delete()
+        raw.writeBytes(alternate)
+        assertTrue(imports().list().confirmed.isEmpty())
+        assertEquals(listOf(id), imports().list().captures)
+        assertEquals(source, imports().stageCapture(id))
+        assertTrue(CaptureSource.Result(id) in imports().captureSources(id))
+        assertThrows(ImportValidationFailure::class.java) {
+            runBlocking { imports().discardCaptureSource(CaptureSource.Camera(id), sha256(alternate)) }
+        }
+        db.failPublish = false
+        val opened = imports().confirmReduced(source, result, PhotoQuality.ECONOMY) { _, _ ->
+            error("Restart must resume the approved result")
+        }
+        assertEquals(id, opened.snapshot.photo.id)
+        assertArrayEquals(resultBytes, opened.photoBytes)
+        assertArrayEquals(alternate, raw.readBytes())
+        assertEquals(listOf(id), imports().list().confirmedWithRecoverySources)
+    }
+
+    @Test
+    fun failedReducedEncodingRetainsSourceAndPersistedQualityWithoutCreatingARevision() = runBlocking {
+        val dir = folder.newFolder()
+        val db = TestDocumentTransactions()
+        val files = staging(dir)
+        val imports = PhotoImports(dir, {}, files, db, TestCatalog(db)) { _, _ -> error("No publication expected") }
+        val bytes = bundledSyntheticPhoto()
+        val source = imports.receive(bytes.inputStream(), quality = PhotoQuality.MEDIUM)
+        val photo = testPhoto(source, bytes.size)
+        assertThrows(StorageFailure::class.java) {
+            runBlocking {
+                imports.confirmReduced(source, photo, PhotoQuality.MEDIUM) { _, output ->
+                    output.writeBytes(byteArrayOf(1, 2))
+                    throw IOException("Injected output write failure")
+                }
+            }
+        }.also { assertEquals(StoragePhase.IMPORT_PROCESS, it.phase) }
+        assertArrayEquals(bytes, staging(dir).read(source))
+        assertEquals(PhotoQuality.MEDIUM, staging(dir).quality(source.photoId))
+        assertFalse(imports.hasConfirmationEvidence(source.photoId))
+        assertTrue(db.revisions.isEmpty())
+        imports.updateQuality(source, PhotoQuality.FULL)
+        assertEquals(PhotoQuality.FULL, staging(dir).quality(source.photoId))
+        imports.discard(source)
+        assertTrue(staging(dir).candidates().isEmpty())
+    }
+
+    @Test
     fun independentPhotosKeepBytesAndRevisionSeparateAndDiscardCannotRemoveConfirmedPhoto() = runBlocking {
         val dir = folder.newFolder()
         val files = staging(dir)
@@ -1055,7 +1191,7 @@ class PhotoImportTest {
 private class TestCatalog(private val db: TestDocumentTransactions) : PhotoImportDao {
     val rows = linkedMapOf<String, PhotoImportRow>()
 
-    override suspend fun find(id: String): PhotoImportRow? = rows[id]?.takeIf { it.metadata.size <= 4096 }
+    override suspend fun find(id: String): PhotoImportRow? = rows[id]?.takeIf { it.metadata.size <= MAX_IMPORT_CATALOG_BYTES }
     override suspend fun exists(id: String): Boolean = id in rows
     override suspend fun insert(row: PhotoImportRow) {
         check(row.photoId !in rows)

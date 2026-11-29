@@ -473,6 +473,7 @@ internal fun PhotoImportControls(
                             for (source in state.captureSources) {
                                 val label = when (source) {
                                     is CaptureSource.Camera -> stringResource(R.string.camera_recovery_output)
+                                    is CaptureSource.Result -> stringResource(R.string.photo_recovery_prepared_result)
                                     is CaptureSource.Stage -> stringResource(R.string.camera_recovery_stage, ++stageIndex)
                                 }
                                 TextButton(onClick = { state.previewCaptureSource(source) }, enabled = reviewEnabled) { Text(label) }

@@ -20,6 +20,7 @@ internal data class StoredPhoto(
     val quality: String,
     val mimeType: String,
     val sourceMetadata: Map<SourcePhotoTag, String> = emptyMap(),
+    val sourceSha256: String? = null,
 ) {
     init {
         require(sha256.length == 64 && sha256.all { it in '0'..'9' || it in 'a'..'f' })
@@ -29,9 +30,12 @@ internal data class StoredPhoto(
         require(anchorMapVersion in 1..2 && mimeType == "image/jpeg")
         val profile = requireNotNull(PhotoQuality.fromStoredName(quality))
         if (profile == PhotoQuality.FULL) {
-            require(storedOrientation == (sourceExifOrientation ?: 1) && sourceMetadata.isEmpty())
+            require(storedOrientation == (sourceExifOrientation ?: 1) && sourceMetadata.isEmpty() && sourceSha256 == null)
         } else {
             require(anchorMapVersion == 2 && storedOrientation == 1 && maxOf(width, height) <= profile.maximumEdge)
+            require(sourceSha256?.let { digest ->
+                digest.length == 64 && digest.all { it in '0'..'9' || it in 'a'..'f' }
+            } == true)
             require(sourceMetadata.values.all { it.isNotBlank() && it.length <= MAX_SOURCE_PHOTO_TAG_LENGTH })
         }
     }
@@ -131,6 +135,7 @@ internal object SnapshotCodec {
         writeUTF(photo.quality)
         writeUTF(photo.mimeType)
         if (version == REDUCED_PHOTO_FORMAT_VERSION) {
+            writeUTF(requireNotNull(photo.sourceSha256))
             writeInt(photo.sourceMetadata.size)
             for ((tag, value) in photo.sourceMetadata.toSortedMap()) {
                 writeUTF(tag.exifName)
@@ -151,7 +156,8 @@ internal object SnapshotCodec {
         val storedOrientation = readInt()
         val quality = readUTF()
         val mimeType = readUTF()
-        val metadata = if (version == REDUCED_PHOTO_FORMAT_VERSION) {
+        val sourceSha256 = if (version == REDUCED_PHOTO_FORMAT_VERSION) readUTF() else null
+        val metadata = if (sourceSha256 != null) {
             val count = readInt()
             require(count in 0..SourcePhotoTag.entries.size)
             buildMap {
@@ -163,7 +169,7 @@ internal object SnapshotCodec {
             }
         } else emptyMap()
         return StoredPhoto(id, mediaId, digest, size, width, height, sourceOrientation, anchorMap,
-            storedOrientation, quality, mimeType, metadata)
+            storedOrientation, quality, mimeType, metadata, sourceSha256)
     }
 
     private fun DataOutputStream.writeDimension(dimension: PhotoDimension) {

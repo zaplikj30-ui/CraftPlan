@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="photo_recovery_prepared_result">Připravená verze fotografie</string>
     <string name="home_photo_add">Přidat fotografii</string>
     <string name="home_photo_saved">Fotografie a obnova</string>
     <string name="home_tools_open">Zobrazit testovací nástroje</string>

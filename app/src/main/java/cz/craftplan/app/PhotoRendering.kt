@@ -2,12 +2,17 @@ package cz.craftplan.app
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ColorSpace
 import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.media.ExifInterface
+import android.os.Build
 import java.io.ByteArrayInputStream
+import java.io.File
+import java.io.FilterOutputStream
 import java.io.IOException
 import java.nio.ByteBuffer
+import java.security.MessageDigest
 import java.util.UUID
 
 /** Maps raw JPEG axes into the canonical top-left photo coordinates. */
@@ -116,27 +121,103 @@ internal fun canShowPartialJpeg(error: Int, allowPartial: Boolean = false): Bool
     allowPartial && (error == ImageDecoder.DecodeException.SOURCE_INCOMPLETE ||
         error == ImageDecoder.DecodeException.SOURCE_MALFORMED_DATA)
 
+/** Decode the verified full stage at the requested size, with ImageDecoder applying EXIF.
+ * The v4 snapshot owns the source metadata; the output JPEG describes only its own pixels. */
+internal fun encodeReducedPhoto(source: File, output: File, photo: StoredPhoto, quality: PhotoQuality): StoredPhoto {
+    require(quality != PhotoQuality.FULL)
+    val (width, height) = photoDimensions(photo.width, photo.height, photo.storedOrientation)
+    val target = quality.dimensions(width, height)
+    val srgb = ColorSpace.get(ColorSpace.Named.SRGB)
+    val bitmap = decodeJpegSource(ImageDecoder.createSource(source), photo,
+        targetSize = target, targetColorSpace = srgb).bitmap
+    try {
+        require(bitmap.width to bitmap.height == target && bitmap.colorSpace == srgb)
+        if (Build.VERSION.SDK_INT >= 34) bitmap.setGainmap(null)
+        output.outputStream().buffered().use { stream ->
+            val bounded = object : FilterOutputStream(stream) {
+                private var size = 0
+                private fun account(count: Int) {
+                    if (count > MAX_PHOTO_BYTES - size) throw ImportValidationFailure(ImportRejection.PHOTO_SIZE_LIMIT)
+                    size += count
+                }
+                override fun write(value: Int) {
+                    account(1)
+                    out.write(value)
+                }
+                override fun write(bytes: ByteArray, offset: Int, length: Int) {
+                    account(length)
+                    out.write(bytes, offset, length)
+                }
+            }
+            if (!bitmap.compress(Bitmap.CompressFormat.JPEG, quality.jpegQuality, bounded)) {
+                throw IOException("JPEG encoding failed")
+            }
+        }
+    } finally {
+        bitmap.recycle()
+    }
+    val exif = ExifInterface(source.absolutePath)
+    val provenance = buildMap {
+        for (tag in SourcePhotoTag.entries) {
+            val value = exif.getAttribute(tag.exifName)
+            if (!value.isNullOrBlank() && value.length <= MAX_SOURCE_PHOTO_TAG_LENGTH) put(tag, value)
+        }
+    }
+    val hash = MessageDigest.getInstance("SHA-256")
+    var size = 0
+    output.inputStream().use { input ->
+        val buffer = ByteArray(64 * 1024)
+        while (true) {
+            val count = input.read(buffer)
+            if (count < 0) break
+            size += count
+            if (size > MAX_PHOTO_BYTES) throw ImportValidationFailure(ImportRejection.PHOTO_SIZE_LIMIT)
+            hash.update(buffer, 0, count)
+        }
+    }
+    val result = photo.copy(sha256 = hash.digest().joinToString("") { "%02x".format(it) }, size = size,
+        width = target.first, height = target.second, storedOrientation = 1, anchorMapVersion = 2,
+        quality = quality.storedName, sourceMetadata = provenance, sourceSha256 = photo.sha256)
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(output.absolutePath, bounds)
+    require(bounds.outWidth == result.width && bounds.outHeight == result.height)
+    require((sourceOrientation(ExifInterface(output.absolutePath).getAttribute(ExifInterface.TAG_ORIENTATION)) ?: 1) == 1)
+    decodeJpegSource(ImageDecoder.createSource(output), result).bitmap.recycle()
+    return result
+}
+
 private fun decodeJpeg(
     bytes: ByteArray, photo: StoredPhoto?, minimumSample: Int = 1, maximumEdge: Int? = null,
     allowPartial: Boolean = false,
 ): DecodedJpeg {
+    return decodeJpegSource(ImageDecoder.createSource(ByteBuffer.wrap(bytes)), photo,
+        minimumSample, maximumEdge, allowPartial)
+}
+
+private fun decodeJpegSource(
+    source: ImageDecoder.Source, photo: StoredPhoto?, minimumSample: Int = 1, maximumEdge: Int? = null,
+    allowPartial: Boolean = false, targetSize: Pair<Int, Int>? = null, targetColorSpace: ColorSpace? = null,
+): DecodedJpeg {
     val expectedSize = photo?.let { photoDimensions(it.width, it.height, it.storedOrientation) }
     var partial = false
     val bitmap = try {
-        ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(bytes))) { decoder, info, _ ->
+        ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
             if (info.mimeType != "image/jpeg") throw ImportValidationFailure(ImportRejection.JPEG_SIGNATURE)
             val width = info.size.width
             val height = info.size.height
-            if (photo?.anchorMapVersion == 2 && expectedSize != (width to height)) {
+            if (photo != null && (photo.anchorMapVersion == 2 || targetSize != null) && expectedSize != (width to height)) {
                 throw ImportValidationFailure(ImportRejection.JPEG_METADATA_INVALID)
             }
             if (width.toLong() * height > MAX_PHOTO_PIXELS) {
                 throw ImportValidationFailure(ImportRejection.PHOTO_PIXEL_LIMIT)
             }
             decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-            decoder.memorySizePolicy = ImageDecoder.MEMORY_POLICY_LOW_RAM
+            if (targetColorSpace == null) decoder.memorySizePolicy = ImageDecoder.MEMORY_POLICY_LOW_RAM
+            else decoder.setTargetColorSpace(targetColorSpace)
             val edge = maxOf(width, height)
-            if (maximumEdge != null && edge > maximumEdge) {
+            if (targetSize != null) {
+                decoder.setTargetSize(targetSize.first, targetSize.second)
+            } else if (maximumEdge != null && edge > maximumEdge) {
                 fun scaled(size: Int) = (size.toLong() * maximumEdge / edge).toInt().coerceAtLeast(1)
                 decoder.setTargetSize(scaled(width), scaled(height))
             } else {
