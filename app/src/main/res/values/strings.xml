@@ -161,6 +161,7 @@
     <string name="keep_number_on_unit_change">Ponechat číslo při změně jednotky</string>
     <string name="convert_number_on_unit_change">Přepočítat hodnotu při změně jednotky</string>
     <string name="dimension_conversion_example" translatable="false">123 → 12,3</string>
+    <string name="dimension_conversion_locked_example" translatable="false">123 → 123</string>
     <string name="use_system_keyboard">Otevřít systémovou klávesnici</string>
     <string name="use_dimension_keypad">Přepnout na číselnou klávesnici</string>
     <string name="hide_system_keyboard">Skrýt klávesnici</string>

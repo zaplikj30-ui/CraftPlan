@@ -11,6 +11,8 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -44,7 +46,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
@@ -109,6 +110,7 @@ import androidx.compose.ui.platform.TextToolbarStatus
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
@@ -131,6 +133,19 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.withTimeoutOrNull
+
+@Composable
+private fun CompactUnitMenuItem(text: String, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth()
+            .heightIn(min = 44.dp)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(text, fontSize = 18.sp)
+    }
+}
 
 private val keyboardSaver = listSaver<DimensionKeyboard, Any>(
     save = { listOf(it.field.name, it.mode.name, it.visible) },
@@ -701,18 +716,16 @@ internal fun DimensionValueDialog(
                             onDismissRequest = { unitsOpen = false },
                             modifier = Modifier.width(240.dp).heightIn(max = 408.dp),
                         ) {
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.dimension_no_unit)) },
-                                contentPadding = PaddingValues(horizontal = 16.dp),
+                            CompactUnitMenuItem(
+                                text = stringResource(R.string.dimension_no_unit),
                                 onClick = {
                                     onChange { it.withUnitVisibility(false) }
                                     unitsOpen = false
                                 },
                             )
                             LengthUnit.entries.forEach { unit ->
-                                DropdownMenuItem(
-                                    text = { Text(unit.symbol) },
-                                    contentPadding = PaddingValues(horizontal = 16.dp),
+                                CompactUnitMenuItem(
+                                    text = unit.symbol,
                                     onClick = {
                                         onChange {
                                             val next = it.selectUnit(unit, keepNumber)
@@ -733,27 +746,31 @@ internal fun DimensionValueDialog(
                             )
                             DropdownMenuItem(
                                 onClick = { keepNumber = !keepNumber },
-                                modifier = Modifier.semantics { contentDescription = conversionMode },
+                                modifier = Modifier
+                                    .then(if (keepNumber) Modifier.background(MaterialTheme.colorScheme.primaryContainer) else Modifier)
+                                    .semantics { contentDescription = conversionMode },
                                 contentPadding = PaddingValues(horizontal = 16.dp),
                                 text = {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     ) {
+                                        val color = if (keepNumber) MaterialTheme.colorScheme.onPrimaryContainer
+                                            else MaterialTheme.colorScheme.onSurface
                                         Icon(
                                             painterResource(
-                                                if (keepNumber) R.drawable.ic_number_locked else R.drawable.ic_number_unlocked,
+                                                if (keepNumber) R.drawable.ic_unit_conversion_locked else R.drawable.ic_unit_conversion_unlocked,
                                             ),
                                             contentDescription = null,
-                                            modifier = Modifier.size(16.dp),
+                                            modifier = Modifier.size(24.dp),
+                                            tint = color,
                                         )
                                         Text(
-                                            text = stringResource(R.string.dimension_conversion_example),
+                                            text = stringResource(if (keepNumber) R.string.dimension_conversion_locked_example
+                                                else R.string.dimension_conversion_example),
                                             modifier = Modifier.weight(1f, fill = false),
-                                            autoSize = TextAutoSize.StepBased(6.sp, 11.sp, 0.5.sp),
-                                            maxLines = 1,
-                                            softWrap = false,
-                                            letterSpacing = 0.sp,
+                                            fontSize = 14.sp,
+                                            color = color,
                                         )
                                     }
                                 },
