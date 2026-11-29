@@ -25,22 +25,21 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+          check-latest: true
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
         with:
           packages: platform-tools
 
-      - name: Install Android API 36
-        run: sdkmanager --install "platforms;android-36" "build-tools;36.0.0"
+      - name: Install Android SDK 37.1
+        run: sdkmanager --install "platforms;android-37.1" "build-tools;36.0.0"
 
-      - name: Set up Gradle 8.14.8
+      - name: Validate Gradle Wrapper and set up caching
         uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.14.8'
 
       - name: Build debug APK, JVM tests and lint
-        run: gradle --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx4g -XX:MaxMetaspaceSize=1g" :app:assembleDebug :app:testDebugUnitTest :app:lintDebug
+        run: ./gradlew --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx4g -XX:MaxMetaspaceSize=1g" :app:assembleDebug :app:testDebugUnitTest :app:lintDebug
 
       - name: Record APK SHA-256
         run: sha256sum app/build/outputs/apk/debug/app-debug.apk > app/build/outputs/apk/debug/SHA256SUMS.txt
@@ -71,24 +70,24 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+          check-latest: true
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
         with:
           packages: platform-tools
 
-      - name: Install Android API 36
-        run: sdkmanager --install "platforms;android-36" "build-tools;36.0.0"
+      - name: Install Android SDK 37.1
+        run: sdkmanager --install "platforms;android-37.1" "build-tools;36.0.0"
 
-      - name: Set up Gradle 8.14.8
+      - name: Validate Gradle Wrapper and set up caching
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '8.14.8'
           # The approved M1 branch is not the default branch. Persist dependency cache here.
           cache-read-only: false
 
       - name: JVM tests and lint
-        run: gradle --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx4g -XX:MaxMetaspaceSize=1g" :app:testDebugUnitTest :app:lintDebug
+        run: ./gradlew --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx4g -XX:MaxMetaspaceSize=1g" :app:testDebugUnitTest :app:lintDebug
 
       - name: Build and verify signed M1 APK
         env:

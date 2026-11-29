@@ -1,10 +1,9 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
-    id("com.android.application") version "8.13.2"
-    id("org.jetbrains.kotlin.android") version "2.3.10"
-    id("org.jetbrains.kotlin.plugin.compose") version "2.3.10"
-    id("com.google.devtools.ksp") version "2.3.6"
+    id("com.android.application") version "9.5.3"
+    id("org.jetbrains.kotlin.plugin.compose") version "2.4.21"
+    id("com.google.devtools.ksp") version "2.3.14"
 }
 
 val m1Keystore = providers.environmentVariable("CRAFTPLAN_M1_KEYSTORE").orNull
@@ -26,7 +25,9 @@ val verifiedBuildNumber = m1BuildNumber?.let {
 }
 android {
     namespace = "cz.craftplan.app"
-    compileSdk = 36
+    compileSdk {
+        version = release(37) { minorApiLevel = 1 }
+    }
     buildToolsVersion = "36.0.0"
 
     defaultConfig {
@@ -93,7 +94,6 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.ui:ui")
 
-    // Stable CameraX; keep the existing Android 36 build stack.
     val cameraX = "1.7.0"
     implementation("androidx.camera:camera-camera2:$cameraX")
     implementation("androidx.camera:camera-lifecycle:$cameraX")
