@@ -119,6 +119,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.Observer
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.repeatOnLifecycle
@@ -138,6 +139,8 @@ class CameraPreviewActivity : ComponentActivity() {
     private var writing by mutableStateOf(false)
     private lateinit var attempt: PhotoId
     private var permitted by mutableStateOf(false)
+    private var captureQuality by mutableStateOf<PhotoQuality?>(null)
+    private var qualityWriting by mutableStateOf(false)
     private val permission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
         permitted = hasCameraPermission()
         updateSystemBars()
@@ -149,7 +152,7 @@ class CameraPreviewActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val id = intent.getStringExtra(BUILT_IN_CAPTURE_ID)?.let { runCatching { PhotoId(it) }.getOrNull() }
-        if (!BuildConfig.ENABLE_STRESS_TOOLS || id == null || id == PhotoId.SYNTHETIC_WORKBENCH ||
+        if (id == null || id == PhotoId.SYNTHETIC_WORKBENCH ||
             shutter.started || savedInstanceState?.getBoolean("capture_started") == true
         ) {
             finish()
@@ -157,6 +160,7 @@ class CameraPreviewActivity : ComponentActivity() {
         }
         attempt = id
         permitted = hasCameraPermission()
+        loadCaptureQuality()
         enableEdgeToEdge()
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
@@ -209,9 +213,38 @@ class CameraPreviewActivity : ComponentActivity() {
         finish()
     }
 
+    private fun loadCaptureQuality(next: PhotoQuality? = null) {
+        if (writing || qualityWriting) return
+        qualityWriting = true
+        lifecycleScope.launch {
+            try {
+                captureQuality = withContext(Dispatchers.IO) {
+                    val imports = AppDocumentStorage.get(applicationContext).imports
+                    if (next != null) imports.updateCaptureQuality(attempt, next)
+                    imports.captureQuality(attempt)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // If the write acknowledgement was lost, re-read the durable choice.
+                // If even that cannot be verified, keep the shutter disabled.
+                captureQuality = try {
+                    withContext(Dispatchers.IO) { AppDocumentStorage.get(applicationContext).imports.captureQuality(attempt) }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    null
+                }
+                Toast.makeText(this@CameraPreviewActivity, R.string.photo_quality_capture_failed, Toast.LENGTH_SHORT).show()
+            } finally {
+                qualityWriting = false
+            }
+        }
+    }
+
     private fun takePhoto(capture: ImageCapture, mirrored: Boolean) {
         if (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) || isFinishing ||
-            isDestroyed || !hasCameraPermission() || !shutter.begin()
+            isDestroyed || captureQuality == null || qualityWriting || !hasCameraPermission() || !shutter.begin()
         ) return
         writing = true
         val lease = BuiltInCaptureWrites.claim(attempt)
@@ -665,7 +698,8 @@ class CameraPreviewActivity : ComponentActivity() {
                 onClick = ::closeCamera,
             )
         }
-        val captureEnabled = capture != null && active && streaming && !failed && !torchPending && !writing
+        val captureEnabled = capture != null && active && streaming && !failed && !torchPending && !writing &&
+            captureQuality != null && !qualityWriting
         val captureFromEitherShutter: () -> Unit = {
             if (capture != null && imageCapture === capture && active && streaming &&
                 !failed && !torchPending && !writing
@@ -749,6 +783,18 @@ class CameraPreviewActivity : ComponentActivity() {
                             modifier = iconRotation.widthIn(max = minOf(imageWidth, imageHeight))
                                 .background(Color.Black).padding(12.dp),
                         )
+                    }
+                    if (streaming && !failed) {
+                        val quality = captureQuality
+                        val qualityPosition = Modifier.align(Alignment.TopCenter).padding(4.dp)
+                        if (quality != null) {
+                            PhotoQualityPicker(quality, !writing && !qualityWriting, { loadCaptureQuality(it) },
+                                qualityPosition.then(iconRotation))
+                        } else if (!qualityWriting) {
+                            TextButton(onClick = { loadCaptureQuality() }, modifier = qualityPosition.then(iconRotation)) {
+                                Text(stringResource(R.string.document_retry))
+                            }
+                        }
                     }
                     if (diagnosticsEnabled) {
                         Box(Modifier.matchParentSize().clipToBounds()) {

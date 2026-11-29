@@ -124,6 +124,7 @@ class MainActivity : ComponentActivity() {
         if (pendingCameraPermission != null) return
         val request = SystemCameraRequest(
             editorState.importPreview?.candidate.takeIf { editorState.ordinaryCameraReview },
+            editorState.nextCaptureQuality(),
         )
         if (!matchesSystemPhotoRequest(request)) return
         if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
@@ -155,22 +156,23 @@ class MainActivity : ComponentActivity() {
         }
         val mode = if (editorState.cameraPreviewEnabled) CameraResultMode.CRAFTPLAN_PREVIEW
             else CameraResultMode.DIRECT_AFTER_SUCCESS
-        editorState.requestCapture { id -> systemCamera.launch(id, mode) }
+        editorState.requestCapture(request.quality) { id -> systemCamera.launch(id, mode) }
         return true
     }
 
     private fun requestBuiltInPhoto() {
         val request = SystemCameraRequest(
             editorState.importPreview?.candidate.takeIf { editorState.ordinaryCameraReview },
+            editorState.nextCaptureQuality(),
         )
-        if (!BuildConfig.ENABLE_STRESS_TOOLS || !matchesSystemPhotoRequest(request)) return
+        if (!matchesSystemPhotoRequest(request)) return
         if (editorState.ordinaryCameraReview &&
             checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED
         ) {
             Toast.makeText(this, R.string.camera_permission_denied, Toast.LENGTH_SHORT).show()
             return
         }
-        editorState.requestCapture { id -> systemCamera.launch(id, builtIn = true) }
+        editorState.requestCapture(request.quality) { id -> systemCamera.launch(id, builtIn = true) }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -465,6 +467,7 @@ internal class PhotoEditorState(application: Application) : AndroidViewModel(app
     fun receivePhoto(uri: Uri) {
         if (importCandidate != null || cameraPreviewId != null || importBusy || openingPhoto || photo != null) return
         val timing = diagnostics.beginPhotoImportTiming()
+        val quality = photoQualityPreferences.imported
         runImport(StoragePhase.IMPORT_STAGE, timing = timing) {
             try {
                 val candidate = withContext(Dispatchers.IO) {
@@ -475,7 +478,7 @@ internal class PhotoEditorState(application: Application) : AndroidViewModel(app
                         resolver.openInputStream(uri) ?: throw IOException("Photo is unavailable")
                     }
                     timing.measure(PhotoImportDiagnosticStage.RECEIVE_TOTAL) {
-                        input.use { storage.imports.receive(it, timing) }
+                        input.use { storage.imports.receive(it, timing, quality) }
                     }
                 }
                 timing.measure(PhotoImportDiagnosticStage.PREVIEW_TOTAL) {
@@ -545,13 +548,22 @@ internal class PhotoEditorState(application: Application) : AndroidViewModel(app
         importDiagnostic = storageFailureCode(error, StoragePhase.CAMERA_CAPTURE)
     }
 
-    fun requestCapture(launch: (PhotoId) -> Unit) {
+    fun nextCaptureQuality() = photoQualityPreferences.forCapture(
+        importPreview?.quality.takeIf { ordinaryCameraReview }, oneShotCameraQuality,
+    )
+
+    fun requestCapture(quality: PhotoQuality, launch: (PhotoId) -> Unit) {
         if (captureInFlight != null) return
         val previous = cameraPreviewId
         val preview = importPreview
         val ordinary = ordinaryCameraReview && !retryingPhotoConfirmation
         var id: PhotoId? = null
-        runImport(StoragePhase.CAMERA_CAPTURE, after = { id?.let(launch) }) {
+        runImport(StoragePhase.CAMERA_CAPTURE, after = {
+            id?.let {
+                if (previous == null) oneShotCameraQuality = null
+                launch(it)
+            }
+        }) {
             if (previous != null) {
                 if (!ordinary || preview?.candidate?.photoId != previous) {
                     throw ImportValidationFailure(ImportRejection.CAMERA_SOURCE_PROTECTED)
@@ -562,7 +574,7 @@ internal class PhotoEditorState(application: Application) : AndroidViewModel(app
                 }
                 clearImportPreview()
             }
-            id = withContext(Dispatchers.IO) { storage.imports.beginCapture() }
+            id = withContext(Dispatchers.IO) { storage.imports.beginCapture(quality) }
         }
     }
 
@@ -788,6 +800,17 @@ internal class PhotoEditorState(application: Application) : AndroidViewModel(app
         recoveringConfirmedPhoto = false
     }
 
+    fun changeReviewQuality(displayed: ImportCandidate, quality: PhotoQuality) {
+        val preview = importPreview?.takeIf { it.candidate == displayed } ?: return
+        if (preview.quality == quality || retryingPhotoConfirmation || selectedCaptureSource != null ||
+            recoveringConfirmedPhoto || preview.sourceDamaged
+        ) return
+        runImport(StoragePhase.IMPORT_STAGE) {
+            withContext(Dispatchers.IO) { storage.imports.updateQuality(displayed, quality) }
+            importPreview = preview.copy(quality = quality)
+        }
+    }
+
     fun confirmImport(displayed: ImportCandidate, confirmation: PhotoConfirmation) {
         val preview = importPreview?.takeIf { it.candidate == displayed && !it.sourceDamaged } ?: return
         require(confirmation != PhotoConfirmation.AUTOMATIC)
@@ -799,11 +822,32 @@ internal class PhotoEditorState(application: Application) : AndroidViewModel(app
         preview: ImportPreview, confirmation: PhotoConfirmation, source: CaptureSource?,
     ) {
         confirmationAttempts = confirmationAttempts + preview.candidate
-        val document = withContext(Dispatchers.IO) { storage.imports.confirmPreview(preview, confirmation, source) }
-        check(document.snapshot.photo == preview.photo)
+        val (document, bitmap) = try {
+            withContext(Dispatchers.IO) {
+                val saved = storage.imports.confirmPreview(preview, confirmation, source)
+                val stored = saved.snapshot.photo
+                check(stored.id == preview.candidate.photoId && stored.quality == preview.quality.storedName &&
+                    (stored.sourceSha256 ?: stored.sha256) == preview.candidate.digest)
+                // A previously decoded bitmap is reusable only if it represents these same verified bytes.
+                val image = if (stored == preview.photo) preview.bitmap else decodePhoto(saved.photoBytes, stored)
+                saved to image
+            }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            val evidence = try {
+                withContext(Dispatchers.IO) { storage.imports.hasConfirmationEvidence(preview.candidate.photoId) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                true
+            }
+            if (!evidence) confirmationAttempts = confirmationAttempts - preview.candidate
+            throw error
+        }
         confirmationAttempts = confirmationAttempts - preview.candidate
         clearImportPreview()
-        enterEditor(document, preview.bitmap)
+        enterEditor(document, bitmap)
     }
 
     fun discardImport(candidate: ImportCandidate) {
@@ -1074,11 +1118,32 @@ internal class PhotoEditorState(application: Application) : AndroidViewModel(app
     fun clearTestAppearances() {
         dimensionTestAppearances = DimensionTestAppearances()
     }
+    var photoQualityPreferences by mutableStateOf(PhotoQualityPreferences())
+        private set
+    var oneShotCameraQuality by mutableStateOf<PhotoQuality?>(null)
+    var photoCamera by mutableStateOf<PhotoCamera?>(null)
+        private set
+
+    fun choosePhotoCamera(camera: PhotoCamera) {
+        photoCamera = camera
+        preferences?.edit()?.putString("photo_camera", camera.preferenceValue)?.apply()
+    }
+
+    fun setDefaultPhotoQuality(forCamera: Boolean, quality: PhotoQuality) {
+        photoQualityPreferences = photoQualityPreferences.update(forCamera, quality)
+        val key = if (forCamera) "photo_camera_quality" else "photo_import_quality"
+        preferences?.edit()?.putString(key, quality.storedName)?.apply()
+    }
+
     private var preferences: SharedPreferences? = null
 
     fun restorePreferences(source: SharedPreferences) {
         if (preferences != null) return
         preferences = source
+        photoCamera = PhotoCamera.fromPreference(source.all["photo_camera"] as? String)
+        photoQualityPreferences = PhotoQualityPreferences.fromPreferences(
+            source.all["photo_camera_quality"] as? String, source.all["photo_import_quality"] as? String,
+        )
         if (BuildConfig.ENABLE_STRESS_TOOLS) {
             diagnosticsColdStartArmed = source.getBoolean(COLD_START_DIAGNOSTICS_KEY, false)
             if (consumeColdStartDiagnosticRequest(diagnosticsColdStartArmed) {

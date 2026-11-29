@@ -1,7 +1,10 @@
 package cz.craftplan.app
 
 /** A permission result can authorize only the exact action the user requested. */
-internal data class SystemCameraRequest(val expectedRetake: ImportCandidate?) {
+internal data class SystemCameraRequest(
+    val expectedRetake: ImportCandidate?,
+    val quality: PhotoQuality = PhotoQuality.FULL,
+) {
     fun matches(
         cameraPreviewId: PhotoId?,
         importCandidate: ImportCandidate?,

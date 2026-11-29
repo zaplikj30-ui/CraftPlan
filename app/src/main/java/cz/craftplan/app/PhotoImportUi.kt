@@ -35,6 +35,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -68,6 +73,9 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -98,6 +106,58 @@ internal fun CameraPreviewSetting(state: PhotoEditorState, enabled: Boolean = tr
     }
 }
 
+internal val PhotoQuality.label: Int get() = when (this) {
+    PhotoQuality.FULL -> R.string.photo_quality_full
+    PhotoQuality.MEDIUM -> R.string.photo_quality_medium
+    PhotoQuality.ECONOMY -> R.string.photo_quality_economy
+}
+
+private val PhotoCamera.longLabel: Int get() = when (this) {
+    PhotoCamera.CRAFTPLAN -> R.string.photo_camera_craftplan
+    PhotoCamera.PHONE -> R.string.photo_camera_phone
+}
+
+@Composable
+internal fun PhotoQualityPicker(
+    current: PhotoQuality, enabled: Boolean, select: (PhotoQuality) -> Unit,
+    modifier: Modifier = Modifier, label: String = stringResource(R.string.photo_quality),
+) {
+    var open by remember { mutableStateOf(false) }
+    val selection = stringResource(current.label)
+    Box(modifier) {
+        FilledTonalButton(onClick = { open = true }, enabled = enabled,
+            modifier = Modifier.heightIn(min = 48.dp).semantics {
+                contentDescription = label
+                stateDescription = selection
+            }) {
+            Text(selection)
+        }
+        DropdownMenu(expanded = open && enabled, onDismissRequest = { open = false }) {
+            for (quality in PhotoQuality.entries) {
+                DropdownMenuItem(text = { Text(stringResource(quality.label)) },
+                    trailingIcon = { RadioButton(selected = quality == current, onClick = null) },
+                    onClick = { open = false; select(quality) })
+            }
+        }
+    }
+}
+
+@Composable
+private fun CameraOptions(selected: PhotoCamera, select: (PhotoCamera) -> Unit) {
+    for (camera in PhotoCamera.entries) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).selectable(
+            selected = selected == camera, role = Role.RadioButton, onClick = { select(camera) },
+        ), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            RadioButton(selected = selected == camera, onClick = null)
+            Column {
+                Text(stringResource(camera.longLabel))
+                if (camera == PhotoCamera.CRAFTPLAN) Text(stringResource(R.string.photo_camera_recommended),
+                    style = MaterialTheme.typography.bodySmall)
+            }
+        }
+    }
+}
+
 @Composable
 internal fun PhotoImportControls(
     state: PhotoEditorState, onCapture: () -> Unit, onBuiltInCapture: () -> Unit, onStopCameraWait: () -> Unit,
@@ -112,17 +172,60 @@ internal fun PhotoImportControls(
     BackHandler(enabled = state.cameraReviewHidden && !enabled) { }
     Text(stringResource(R.string.home_photo_add), Modifier.fillMaxWidth(),
         style = MaterialTheme.typography.titleMedium)
-    Button(onClick = onCapture, enabled = enabled && state.captureInFlight == null) {
-        Text(stringResource(R.string.camera_take_picture))
+    val canTakePhoto = enabled && state.captureInFlight == null &&
+        state.cameraPreviewId == null && state.importCandidate == null
+    val currentQuality = state.oneShotCameraQuality ?: state.photoQualityPreferences.camera
+    var cameraMenu by remember { mutableStateOf(false) }
+    var firstChoice by rememberSaveable { mutableStateOf<PhotoCamera?>(null) }
+    fun launch(camera: PhotoCamera) {
+        if (camera == PhotoCamera.CRAFTPLAN) onBuiltInCapture() else onCapture()
     }
-    if (BuildConfig.ENABLE_STRESS_TOOLS) {
-        TextButton(
-            onClick = onBuiltInCapture,
-            enabled = enabled && state.captureInFlight == null &&
-                state.cameraPreviewId == null && state.importCandidate == null,
-        ) {
-            Text(stringResource(R.string.camera_x_test))
+    FlowRow(
+        Modifier.fillMaxWidth(), maxItemsInEachRow = 3,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Button(onClick = {
+            val camera = state.photoCamera
+            if (camera == null) firstChoice = PhotoCamera.CRAFTPLAN else launch(camera)
+        }, enabled = canTakePhoto, modifier = Modifier.heightIn(min = 48.dp)) {
+            Text(stringResource(R.string.photo_camera_shoot))
         }
+        Box {
+            val shortName = when (state.photoCamera) {
+                PhotoCamera.CRAFTPLAN -> R.string.photo_camera_craftplan_short
+                PhotoCamera.PHONE -> R.string.photo_camera_phone_short
+                null -> R.string.photo_camera_type
+            }
+            FilledTonalButton(onClick = { cameraMenu = true }, enabled = canTakePhoto,
+                modifier = Modifier.heightIn(min = 48.dp)) {
+                Text(stringResource(shortName))
+            }
+            DropdownMenu(expanded = cameraMenu && canTakePhoto, onDismissRequest = { cameraMenu = false }) {
+                for (camera in PhotoCamera.entries) {
+                    DropdownMenuItem(text = { Text(stringResource(camera.longLabel)) },
+                        trailingIcon = { RadioButton(selected = state.photoCamera == camera, onClick = null) },
+                        onClick = { cameraMenu = false; state.choosePhotoCamera(camera) })
+                }
+            }
+        }
+        PhotoQualityPicker(currentQuality, canTakePhoto, { state.oneShotCameraQuality = it })
+    }
+    firstChoice?.let { selected ->
+        AlertDialog(
+            onDismissRequest = { firstChoice = null },
+            title = { Text(stringResource(R.string.photo_camera_first_choice)) },
+            text = { Column { CameraOptions(selected) { firstChoice = it } } },
+            confirmButton = {
+                Button(onClick = {
+                    firstChoice = null
+                    state.choosePhotoCamera(selected)
+                    launch(selected)
+                }, enabled = canTakePhoto) { Text(stringResource(R.string.photo_camera_shoot)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { firstChoice = null }) { Text(stringResource(R.string.cancel_value)) }
+            },
+        )
     }
     if (state.captureInFlight != null) {
         TextButton(onClick = onStopCameraWait, enabled = enabled) {
@@ -403,9 +506,24 @@ internal fun PhotoImportControls(
             else if (capture != null) R.string.camera_confirm else R.string.import_confirm
             PhotoReviewDialog(
                 bitmap = shown?.bitmap,
-                showQuality = !recoveryOpen && capture != null && shown != null && !shown.sourceDamaged &&
-                    !state.recoveringConfirmedPhoto && state.captureSources.isEmpty() &&
-                    state.selectedCaptureSource == null,
+                title = {
+                    if (shown != null && !shown.sourceDamaged && !state.recoveringConfirmedPhoto &&
+                        state.captureSources.isEmpty() && state.selectedCaptureSource == null
+                    ) {
+                        PhotoQualityPicker(shown.quality, reviewEnabled && !state.retryingPhotoConfirmation,
+                            { state.changeReviewQuality(shown.candidate, it) })
+                    } else {
+                        Text(stringResource(when {
+                            recoveryOpen -> R.string.photo_recovery_heading
+                            state.recoveringConfirmedPhoto -> R.string.camera_recovery_open_sources
+                            capture != null -> R.string.camera_preview
+                            else -> R.string.import_preview
+                        }))
+                    }
+                    if (recoveryPage >= 0) {
+                        Text(stringResource(R.string.photo_recovery_position, recoveryPage + 1, cases.size))
+                    }
+                },
                 onDismissRequest = {
                     if (reviewEnabled) {
                         if (ordinary) confirmDiscard = true
@@ -443,17 +561,6 @@ internal fun PhotoImportControls(
                         }
                     }
                 } else null,
-                title = {
-                    Text(stringResource(when {
-                        recoveryOpen -> R.string.photo_recovery_heading
-                        state.recoveringConfirmedPhoto -> R.string.camera_recovery_open_sources
-                        capture != null -> R.string.camera_preview
-                        else -> R.string.import_preview
-                    }))
-                    if (recoveryPage >= 0) {
-                        Text(stringResource(R.string.photo_recovery_position, recoveryPage + 1, cases.size))
-                    }
-                },
                 details = {
                     Column {
                         if (shown?.sourceDamaged == true) {
@@ -591,7 +698,6 @@ private fun PhotoReviewFullscreenEffect() {
 @Composable
 private fun PhotoReviewDialog(
     bitmap: Bitmap?,
-    showQuality: Boolean,
     onDismissRequest: () -> Unit,
     title: @Composable () -> Unit,
     details: @Composable () -> Unit,
@@ -628,7 +734,7 @@ private fun PhotoReviewDialog(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            ReviewHeading(showQuality, title)
+                            title()
                             details()
                             ReviewPill(confirm, Modifier.fillMaxWidth(), primary = true)
                             retake?.let { ReviewPill(it, Modifier.fillMaxWidth()) }
@@ -649,7 +755,7 @@ private fun PhotoReviewDialog(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            ReviewHeading(showQuality, title)
+                            title()
                             details()
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 retake?.let { ReviewPill(it, Modifier.weight(1f)) }
@@ -664,17 +770,6 @@ private fun PhotoReviewDialog(
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun ReviewHeading(showQuality: Boolean, title: @Composable () -> Unit) {
-    if (showQuality) {
-        Text(stringResource(R.string.camera_quality_full),
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant)
-    } else {
-        title()
     }
 }
 

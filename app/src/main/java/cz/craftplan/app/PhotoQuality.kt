@@ -33,3 +33,29 @@ internal enum class SourcePhotoTag(val exifName: String) {
 }
 
 internal const val MAX_SOURCE_PHOTO_TAG_LENGTH = 256
+
+internal enum class PhotoCamera(val preferenceValue: String) {
+    CRAFTPLAN("craftplan"), PHONE("phone");
+
+    companion object {
+        fun fromPreference(value: String?) = entries.singleOrNull { it.preferenceValue == value }
+    }
+}
+
+internal data class PhotoQualityPreferences(
+    val camera: PhotoQuality = PhotoQuality.FULL,
+    val imported: PhotoQuality = PhotoQuality.FULL,
+) {
+    fun update(forCamera: Boolean, quality: PhotoQuality) =
+        if (forCamera) copy(camera = quality) else copy(imported = quality)
+
+    fun forCapture(retake: PhotoQuality?, oneShot: PhotoQuality?): PhotoQuality =
+        retake ?: oneShot ?: camera
+
+    companion object {
+        fun fromPreferences(camera: String?, imported: String?) = PhotoQualityPreferences(
+            camera?.let(PhotoQuality::fromStoredName) ?: PhotoQuality.FULL,
+            imported?.let(PhotoQuality::fromStoredName) ?: PhotoQuality.FULL,
+        )
+    }
+}

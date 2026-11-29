@@ -1,5 +1,21 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="photo_camera_shoot">Vyfotit</string>
+    <string name="photo_camera_type">Fotoaparát</string>
+    <string name="photo_camera_first_choice">Vyberte fotoaparát</string>
+    <string name="photo_camera_craftplan">Fotoaparát CraftPlan</string>
+    <string name="photo_camera_recommended">Doporučeno</string>
+    <string name="photo_camera_phone">Fotoaparát telefonu</string>
+    <string name="photo_camera_craftplan_short">CraftPlan</string>
+    <string name="photo_camera_phone_short">Telefon</string>
+    <string name="photo_settings_section">Fotografie</string>
+    <string name="photo_quality">Kvalita fotografie</string>
+    <string name="photo_quality_full">Plná</string>
+    <string name="photo_quality_medium">Střední</string>
+    <string name="photo_quality_economy">Úsporná</string>
+    <string name="photo_quality_camera_default">Výchozí kvalita focení</string>
+    <string name="photo_quality_import_default">Výchozí kvalita importu</string>
+    <string name="photo_quality_capture_failed">Volbu kvality se nepodařilo ověřit.</string>
     <string name="photo_recovery_prepared_result">Připravená verze fotografie</string>
     <string name="home_photo_add">Přidat fotografii</string>
     <string name="home_photo_saved">Fotografie a obnova</string>
@@ -24,12 +40,10 @@
     <string name="document_leave_warning">Zůstaňte a zkuste uložení znovu. Odchod ukončí tuto pracovní relaci; změny, které se nepotvrdily, se ztratí.</string>
     <string name="document_stay">Zůstat</string>
     <string name="document_leave">Odejít</string>
-    <string name="camera_take_picture">Vyfotit fotografii</string>
     <string name="camera_permission_denied">Fotoaparát potřebuje povolení kamery. Fotografie lze dál přidávat importem.</string>
     <string name="camera_permission_retry">Pro spuštění fotoaparátu klepněte znovu.</string>
     <string name="camera_x_shutter">Vyfotit snímek</string>
     <string name="camera_x_writing">Zapisuji snímek</string>
-    <string name="camera_x_test">Vestavěný fotoaparát</string>
     <string name="camera_x_permission">Povolit kameru</string>
     <string name="camera_x_close">Zavřít</string>
     <string name="camera_x_preview_only">Zkouška živého náhledu. Fotografování zatím není aktivní.</string>
@@ -81,7 +95,6 @@
     <string name="camera_show_interrupted">Zobrazit snímek</string>
     <string name="camera_discard_interrupted">Zahodit</string>
     <string name="camera_preview">Náhled snímku</string>
-    <string name="camera_quality_full">Plná kvalita</string>
     <string name="camera_retake">Vyfotit znovu</string>
     <string name="camera_confirm">Použít fotografii</string>
     <string name="camera_discard">Zahodit</string>
