@@ -269,7 +269,8 @@ class CameraPreviewActivity : ComponentActivity() {
                 scaleType = PreviewView.ScaleType.FIT_CENTER
             }
         }
-        val orientation = rememberCameraControlOrientation(this)
+        var diagnosticsEnabled by remember { mutableStateOf(false) }
+        val orientation = rememberCameraControlOrientation(this, diagnosticsEnabled)
         val controlAngle = remember { Animatable(0f) }
         val displayDegrees = orientation.displayDegrees
         val confirmedDegrees = orientation.confirmedDegrees ?: displayDegrees
@@ -317,7 +318,7 @@ class CameraPreviewActivity : ComponentActivity() {
         var previewEvents by remember { mutableStateOf(emptyList<String>()) }
         var bindCount by remember { mutableIntStateOf(0) }
         fun recordPreviewEvent(source: String, width: Int = preview.width, height: Int = preview.height) {
-            if (!BuildConfig.ENABLE_STRESS_TOOLS) return
+            if (!diagnosticsEnabled) return
             if (source == "bind") bindCount++
             val elapsed = SystemClock.elapsedRealtime() - diagnosticStart
             val cameraState = boundCamera?.cameraInfo?.cameraState?.value
@@ -434,26 +435,7 @@ class CameraPreviewActivity : ComponentActivity() {
                 boundCamera = camera
                 imageCapture = if (camera != null) capture else null
                 val cameraInfo = camera?.cameraInfo
-                val cameraStateObserver = Observer<CameraState> { state ->
-                    recordPreviewEvent("camera:${state.type.name}")
-                }
-                val attachObserver = object : View.OnAttachStateChangeListener {
-                    override fun onViewAttachedToWindow(v: View) = recordPreviewEvent("attach")
-                    override fun onViewDetachedFromWindow(v: View) = recordPreviewEvent("detach")
-                }
-                val layoutObserver = View.OnLayoutChangeListener { _, left, top, right, bottom,
-                    oldLeft, oldTop, oldRight, oldBottom ->
-                    if (right - left != oldRight - oldLeft || bottom - top != oldBottom - oldTop) {
-                        recordPreviewEvent("view-size", right - left, bottom - top)
-                    }
-                }
-                if (BuildConfig.ENABLE_STRESS_TOOLS) {
-                    preview.addOnAttachStateChangeListener(attachObserver)
-                    preview.addOnLayoutChangeListener(layoutObserver)
-                    if (preview.isAttachedToWindow) recordPreviewEvent("attach")
-                    recordPreviewEvent(if (camera != null) "bind" else "bind-failed")
-                    cameraInfo?.cameraState?.observe(owner, cameraStateObserver)
-                }
+                recordPreviewEvent(if (camera != null) "bind" else "bind-failed")
                 val streamObserver = Observer<PreviewView.StreamState> { value ->
                     streaming = camera != null && value == PreviewView.StreamState.STREAMING
                     if (!streaming) focus = null
@@ -497,11 +479,6 @@ class CameraPreviewActivity : ComponentActivity() {
                     preview.previewStreamState.removeObserver(streamObserver)
                     cameraInfo?.torchState?.removeObserver(torchObserver)
                     cameraInfo?.zoomState?.removeObserver(zoomObserver)
-                    if (BuildConfig.ENABLE_STRESS_TOOLS) {
-                        cameraInfo?.cameraState?.removeObserver(cameraStateObserver)
-                        preview.removeOnAttachStateChangeListener(attachObserver)
-                        preview.removeOnLayoutChangeListener(layoutObserver)
-                    }
                     if (readyProvider.isBound(session)) readyProvider.unbind(session)
                     previewOutput.setSurfaceProvider(null)
                 }
@@ -509,6 +486,33 @@ class CameraPreviewActivity : ComponentActivity() {
         }
         val camera = boundCamera
         val capture = imageCapture
+        if (diagnosticsEnabled) {
+            DisposableEffect(preview, camera) {
+                val cameraStateObserver = Observer<CameraState> { state ->
+                    recordPreviewEvent("camera:${state.type.name}")
+                }
+                val attachObserver = object : View.OnAttachStateChangeListener {
+                    override fun onViewAttachedToWindow(v: View) = recordPreviewEvent("attach")
+                    override fun onViewDetachedFromWindow(v: View) = recordPreviewEvent("detach")
+                }
+                val layoutObserver = View.OnLayoutChangeListener { _, left, top, right, bottom,
+                    oldLeft, oldTop, oldRight, oldBottom ->
+                    if (right - left != oldRight - oldLeft || bottom - top != oldBottom - oldTop) {
+                        recordPreviewEvent("view-size", right - left, bottom - top)
+                    }
+                }
+                preview.addOnAttachStateChangeListener(attachObserver)
+                preview.addOnLayoutChangeListener(layoutObserver)
+                if (preview.isAttachedToWindow) recordPreviewEvent("attach")
+                val state = camera?.cameraInfo?.cameraState
+                state?.observe(this@CameraPreviewActivity, cameraStateObserver)
+                onDispose {
+                    state?.removeObserver(cameraStateObserver)
+                    preview.removeOnAttachStateChangeListener(attachObserver)
+                    preview.removeOnLayoutChangeListener(layoutObserver)
+                }
+            }
+        }
         val zoom = zoomState
         val zoomPresets = if (zoom == null) emptyList() else cameraZoomPresets(zoom.minZoomRatio, zoom.maxZoomRatio)
         val zoomButtons: @Composable (Boolean) -> Unit = { reversed ->
@@ -746,7 +750,7 @@ class CameraPreviewActivity : ComponentActivity() {
                                 .background(Color.Black).padding(12.dp),
                         )
                     }
-                    if (BuildConfig.ENABLE_STRESS_TOOLS) {
+                    if (diagnosticsEnabled) {
                         Box(Modifier.matchParentSize().clipToBounds()) {
                             CameraLiveOrientationDiagnostics(
                                 orientation, lifecycle, preview, capture, streaming, bindCount, previewEvents.lastOrNull(),
@@ -860,6 +864,14 @@ class CameraPreviewActivity : ComponentActivity() {
                 saving = settingsSaving,
                 error = settingsError,
                 previewEvents = previewEvents,
+                diagnosticsEnabled = diagnosticsEnabled,
+                onDiagnosticsChange = { enabled ->
+                    diagnosticsEnabled = enabled
+                    if (!enabled) {
+                        previewEvents = emptyList()
+                        bindCount = 0
+                    }
+                },
                 onGridChange = { next ->
                     if (next != showGrid) saveGuidePreference("show_grid", next) { showGrid = next }
                 },
@@ -885,6 +897,8 @@ private fun CameraSettingsDialog(
     saving: Boolean,
     error: Boolean,
     previewEvents: List<String>,
+    diagnosticsEnabled: Boolean,
+    onDiagnosticsChange: (Boolean) -> Unit,
     onGridChange: (Boolean) -> Unit,
     onCenterChange: (Boolean) -> Unit,
     onDismiss: () -> Unit,
@@ -913,7 +927,23 @@ private fun CameraSettingsDialog(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Text(stringResource(R.string.camera_x_settings), style = MaterialTheme.typography.titleLarge)
-                    if (BuildConfig.ENABLE_STRESS_TOOLS && previewEvents.isNotEmpty()) {
+                    if (BuildConfig.ENABLE_STRESS_TOOLS) {
+                        val diagnosticsLabel = stringResource(R.string.camera_x_orientation_diagnostics_toggle)
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Text(diagnosticsLabel, modifier = Modifier.weight(1f))
+                            Switch(
+                                checked = diagnosticsEnabled,
+                                onCheckedChange = onDiagnosticsChange,
+                                enabled = !saving,
+                                modifier = Modifier.semantics { contentDescription = diagnosticsLabel },
+                            )
+                        }
+                    }
+                    if (diagnosticsEnabled && previewEvents.isNotEmpty()) {
                         Text(
                             stringResource(R.string.camera_x_orientation_diagnostics) + "\n" +
                                 previewEvents.last(),
@@ -972,7 +1002,7 @@ private fun CameraSettingsDialog(
                             modifier = Modifier.semantics { contentDescription = floatingLabel },
                         )
                     }
-                    if (BuildConfig.ENABLE_STRESS_TOOLS && previewEvents.size > 1) {
+                    if (diagnosticsEnabled && previewEvents.size > 1) {
                         Text(previewEvents.dropLast(1).asReversed().joinToString("\n"),
                             style = MaterialTheme.typography.labelSmall)
                     }

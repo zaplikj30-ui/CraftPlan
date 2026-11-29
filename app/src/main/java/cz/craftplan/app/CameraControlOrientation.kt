@@ -11,10 +11,12 @@ import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -29,10 +31,17 @@ internal class CameraControlOrientation(initialDisplay: Int) {
 }
 
 @Composable
-internal fun rememberCameraControlOrientation(activity: ComponentActivity): CameraControlOrientation {
+internal fun rememberCameraControlOrientation(
+    activity: ComponentActivity,
+    diagnosticsEnabled: Boolean,
+): CameraControlOrientation {
     val orientation = remember(activity) {
         val display = activity.window.decorView.display ?: activity.display
         CameraControlOrientation(display?.rotation?.let(::surfaceDegrees) ?: 0)
+    }
+    val collectDiagnostics by rememberUpdatedState(diagnosticsEnabled)
+    LaunchedEffect(diagnosticsEnabled) {
+        if (!diagnosticsEnabled) orientation.sample = null
     }
     DisposableEffect(activity) {
         val sensors = activity.getSystemService(SensorManager::class.java)
@@ -70,7 +79,7 @@ internal fun rememberCameraControlOrientation(activity: ComponentActivity): Came
                         orientation.confirmedDegrees ?: orientation.displayDegrees, roll,
                     )
                 }
-                if (BuildConfig.ENABLE_STRESS_TOOLS &&
+                if (collectDiagnostics &&
                     (lastDiagnostic == Long.MIN_VALUE || event.timestamp - lastDiagnostic >= 200_000_000L)
                 ) {
                     lastDiagnostic = event.timestamp
