@@ -19,16 +19,21 @@ internal data class StoredPhoto(
     val storedOrientation: Int,
     val quality: String,
     val mimeType: String,
+    val sourceMetadata: Map<SourcePhotoTag, String> = emptyMap(),
 ) {
     init {
         require(sha256.length == 64 && sha256.all { it in '0'..'9' || it in 'a'..'f' })
         require(size in 1..MAX_PHOTO_BYTES && width > 0 && height > 0 &&
             width.toLong() * height <= MAX_PHOTO_PIXELS)
         require(sourceExifOrientation == null || sourceExifOrientation in 1..8)
-        // Full-quality JPEG is preserved byte-for-byte. Its stored orientation
-        // therefore matches the source orientation, with normal as the default.
-        require(anchorMapVersion in 1..2 && storedOrientation == (sourceExifOrientation ?: 1))
-        require(quality == "full" && mimeType == "image/jpeg")
+        require(anchorMapVersion in 1..2 && mimeType == "image/jpeg")
+        val profile = requireNotNull(PhotoQuality.fromStoredName(quality))
+        if (profile == PhotoQuality.FULL) {
+            require(storedOrientation == (sourceExifOrientation ?: 1) && sourceMetadata.isEmpty())
+        } else {
+            require(anchorMapVersion == 2 && storedOrientation == 1 && maxOf(width, height) <= profile.maximumEdge)
+            require(sourceMetadata.values.all { it.isNotBlank() && it.length <= MAX_SOURCE_PHOTO_TAG_LENGTH })
+        }
     }
 
     companion object {
@@ -58,6 +63,7 @@ internal const val MAX_SNAPSHOT_BYTES = 8 * 1024 * 1024
 internal object SnapshotCodec {
     private const val LEGACY_FORMAT_VERSION = 2
     private const val NATIVE_ORIENTATION_FORMAT_VERSION = 3
+    private const val REDUCED_PHOTO_FORMAT_VERSION = 4
     private const val MEASUREMENT_VERSION = 1
     private const val MAX_DIMENSIONS = 20_000
 
@@ -65,10 +71,15 @@ internal object SnapshotCodec {
         validate(snapshot)
         val buffer = ByteArrayOutputStream()
         DataOutputStream(buffer).use { out ->
-            out.writeInt(if (snapshot.photo.anchorMapVersion == 1) LEGACY_FORMAT_VERSION
-                else NATIVE_ORIENTATION_FORMAT_VERSION)
+            val photo = snapshot.photo
+            val version = when {
+                photo.quality != PhotoQuality.FULL.storedName -> REDUCED_PHOTO_FORMAT_VERSION
+                photo.anchorMapVersion == 1 -> LEGACY_FORMAT_VERSION
+                else -> NATIVE_ORIENTATION_FORMAT_VERSION
+            }
+            out.writeInt(version)
             out.writeInt(MEASUREMENT_VERSION)
-            out.writePhoto(snapshot.photo)
+            out.writePhoto(photo, version)
             out.writeBoolean(snapshot.showNotes)
             out.writeInt(snapshot.dimensions.size)
             for (dimension in snapshot.dimensions) {
@@ -83,11 +94,12 @@ internal object SnapshotCodec {
         require(bytes.size <= MAX_SNAPSHOT_BYTES)
         return DataInputStream(ByteArrayInputStream(bytes)).use { input ->
             val version = input.readInt()
-            require(version in 1..NATIVE_ORIENTATION_FORMAT_VERSION)
+            require(version in 1..REDUCED_PHOTO_FORMAT_VERSION)
             require(input.readInt() == MEASUREMENT_VERSION)
-            val photo = input.readPhoto()
+            val photo = input.readPhoto(version)
             require(version != 1 || photo == StoredPhoto.synthetic)
-            require((version == NATIVE_ORIENTATION_FORMAT_VERSION) == (photo.anchorMapVersion == 2))
+            require((version >= NATIVE_ORIENTATION_FORMAT_VERSION) == (photo.anchorMapVersion == 2))
+            require((version == REDUCED_PHOTO_FORMAT_VERSION) == (photo.quality != PhotoQuality.FULL.storedName))
             val showNotes = input.readFlag()
             val count = input.readInt()
             require(count in 0..MAX_DIMENSIONS)
@@ -106,7 +118,7 @@ internal object SnapshotCodec {
         }
     }
 
-    private fun DataOutputStream.writePhoto(photo: StoredPhoto) {
+    private fun DataOutputStream.writePhoto(photo: StoredPhoto, version: Int) {
         writeUTF(photo.id.name)
         writeUuid(photo.mediaId)
         writeUTF(photo.sha256)
@@ -118,12 +130,41 @@ internal object SnapshotCodec {
         writeInt(photo.storedOrientation)
         writeUTF(photo.quality)
         writeUTF(photo.mimeType)
+        if (version == REDUCED_PHOTO_FORMAT_VERSION) {
+            writeInt(photo.sourceMetadata.size)
+            for ((tag, value) in photo.sourceMetadata.toSortedMap()) {
+                writeUTF(tag.exifName)
+                writeUTF(value)
+            }
+        }
     }
 
-    private fun DataInputStream.readPhoto() = StoredPhoto(
-        PhotoId(readUTF()), readUuid(), readUTF(), readInt(), readInt(), readInt(),
-        readInt().takeUnless { it == 0 }, readInt(), readInt(), readUTF(), readUTF(),
-    )
+    private fun DataInputStream.readPhoto(version: Int): StoredPhoto {
+        val id = PhotoId(readUTF())
+        val mediaId = readUuid()
+        val digest = readUTF()
+        val size = readInt()
+        val width = readInt()
+        val height = readInt()
+        val sourceOrientation = readInt().takeUnless { it == 0 }
+        val anchorMap = readInt()
+        val storedOrientation = readInt()
+        val quality = readUTF()
+        val mimeType = readUTF()
+        val metadata = if (version == REDUCED_PHOTO_FORMAT_VERSION) {
+            val count = readInt()
+            require(count in 0..SourcePhotoTag.entries.size)
+            buildMap {
+                repeat(count) {
+                    val key = readUTF()
+                    val tag = requireNotNull(SourcePhotoTag.entries.singleOrNull { it.exifName == key })
+                    require(put(tag, readUTF()) == null)
+                }
+            }
+        } else emptyMap()
+        return StoredPhoto(id, mediaId, digest, size, width, height, sourceOrientation, anchorMap,
+            storedOrientation, quality, mimeType, metadata)
+    }
 
     private fun DataOutputStream.writeDimension(dimension: PhotoDimension) {
         writeUuid(dimension.id)

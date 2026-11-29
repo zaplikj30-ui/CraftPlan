@@ -64,6 +64,35 @@ class DocumentSnapshotTest {
     }
 
     @Test
+    fun reducedMediaKeepsSourceOrientationAndExifSeparateFromStoredGeometry() {
+        val photo = StoredPhoto.synthetic.copy(
+            id = PhotoId(UUID.randomUUID().toString()), mediaId = UUID.randomUUID(),
+            width = 1600, height = 1200, anchorMapVersion = 2, sourceExifOrientation = 7,
+            storedOrientation = 1, quality = "economy",
+            sourceMetadata = mapOf(SourcePhotoTag.GPS_LATITUDE to "1/1,2/1,3/1",
+                SourcePhotoTag.GPS_LATITUDE_REF to "N", SourcePhotoTag.MODEL to "Synthetic camera"),
+        )
+        val dimension = PhotoDimension(UUID.randomUUID(), photo.id, PhotoAnchor(-.2f, .3f), PhotoAnchor(.8f, 1.2f),
+            measurement = ManualLengthMeasurement.parse("1/3 in"))
+        val document = DocumentSnapshot(listOf(dimension), true, photo)
+        val bytes = SnapshotCodec.encode(document)
+        assertEquals(4, bytes[3].toInt())
+        assertEquals(document, SnapshotCodec.decode(bytes))
+        assertThrows(IllegalArgumentException::class.java) { photo.copy(storedOrientation = 7) }
+        assertThrows(IllegalArgumentException::class.java) { photo.copy(width = 1601) }
+        assertThrows(IllegalArgumentException::class.java) { photo.copy(quality = "full") }
+    }
+
+    @Test
+    fun qualityDoesNotUpscaleAndPreservesAspectRatioToPixelRounding() {
+        assertEquals(8000 to 6000, PhotoQuality.FULL.dimensions(8000, 6000))
+        assertEquals(2250 to 3000, PhotoQuality.MEDIUM.dimensions(6000, 8000))
+        assertEquals(1600 to 1067, PhotoQuality.ECONOMY.dimensions(3000, 2000))
+        assertEquals(401 to 800, PhotoQuality.ECONOMY.dimensions(401, 800))
+        assertEquals(1600 to 1, PhotoQuality.ECONOMY.dimensions(120_000_000, 1))
+    }
+
+    @Test
     fun rejectsDuplicateIdsAndUnknownFormat() {
         val dimension = PhotoDimension(UUID.randomUUID(), PhotoId.SYNTHETIC_WORKBENCH,
             PhotoAnchor(0f, 0f), PhotoAnchor(1f, 1f))
@@ -71,7 +100,7 @@ class DocumentSnapshotTest {
             SnapshotCodec.encode(DocumentSnapshot(listOf(dimension, dimension), true))
         }
         val bytes = SnapshotCodec.encode(DocumentSnapshot(emptyList(), true))
-        bytes[3] = 4
+        bytes[3] = 5
         assertThrows(IllegalArgumentException::class.java) { SnapshotCodec.decode(bytes) }
     }
 }
