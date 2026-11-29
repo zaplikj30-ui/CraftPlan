@@ -110,10 +110,11 @@ internal fun PhotoImportControls(
     }
     val enabled = !state.importBusy && !state.openingPhoto
     BackHandler(enabled = state.cameraReviewHidden && !enabled) { }
+    Text(stringResource(R.string.home_photo_add), Modifier.fillMaxWidth(),
+        style = MaterialTheme.typography.titleMedium)
     Button(onClick = onCapture, enabled = enabled && state.captureInFlight == null) {
         Text(stringResource(R.string.camera_take_picture))
     }
-    CameraPreviewSetting(state, enabled && state.captureInFlight == null)
     if (BuildConfig.ENABLE_STRESS_TOOLS) {
         TextButton(
             onClick = onBuiltInCapture,
@@ -144,6 +145,8 @@ internal fun PhotoImportControls(
     }, enabled = enabled) {
         Text(stringResource(R.string.import_photo))
     }
+    Text(stringResource(R.string.home_photo_saved), Modifier.fillMaxWidth(),
+        style = MaterialTheme.typography.titleMedium)
     val cases = state.importedPhotos.recoveryCases(state.captureInFlight, state.failedPhotoRecovery)
     val technicalCaptures = if (BuildConfig.ENABLE_STRESS_TOOLS && state.diagnosticsEnabled)
         state.importedPhotos.emptyTechnicalCaptures(state.captureInFlight, state.failedPhotoRecovery) else emptyList()

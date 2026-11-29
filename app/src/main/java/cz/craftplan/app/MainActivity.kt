@@ -31,6 +31,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -58,6 +59,10 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import kotlin.math.roundToInt
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.res.painterResource
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -1529,6 +1534,9 @@ private fun CraftPlan(
                 )
             }
         } else {
+            var homeSettingsOpen by rememberSaveable { mutableStateOf(false) }
+            var toolsExpanded by rememberSaveable { mutableStateOf(false) }
+            if (homeSettingsOpen) EditorSettingsDialog(editorState) { homeSettingsOpen = false }
             var homeLayoutRecorded by remember(editorState.diagnosticsRecording) { mutableStateOf(false) }
             Column(
                 modifier = screen.onGloballyPositioned {
@@ -1540,17 +1548,35 @@ private fun CraftPlan(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.Top),
             ) {
-                Text(stringResource(R.string.app_name), style = MaterialTheme.typography.headlineLarge)
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(stringResource(R.string.app_name), Modifier.weight(1f),
+                        style = MaterialTheme.typography.headlineLarge)
+                    IconButton(onClick = { homeSettingsOpen = true },
+                        enabled = !editorState.importBusy && editorState.captureInFlight == null) {
+                        Icon(painterResource(R.drawable.ic_toolbar_settings),
+                            stringResource(R.string.editor_settings))
+                    }
+                }
                 if (BuildConfig.ENABLE_STRESS_TOOLS) DiagnosticsOverlay(editorState)
-                Button(onClick = { editorState.openPhoto() }, enabled = !editorState.openingPhoto && !editorState.importBusy) {
-                    Text(stringResource(if (editorState.openingPhoto) R.string.document_opening else R.string.open_sample))
+                PhotoImportControls(editorState, onCapture, onBuiltInCapture, onStopCameraWait)
+                TextButton(onClick = { toolsExpanded = !toolsExpanded }) {
+                    Text(stringResource(if (toolsExpanded) R.string.home_tools_close else R.string.home_tools_open))
+                }
+                if (toolsExpanded) {
+                    Button(onClick = { editorState.openPhoto() },
+                        enabled = !editorState.openingPhoto && !editorState.importBusy) {
+                        Text(stringResource(if (editorState.openingPhoto) R.string.document_opening else R.string.open_sample))
+                    }
+                    if (BuildConfig.ENABLE_STRESS_TOOLS) HomeDiagnosticMenu(editorState)
                 }
                 editorState.storageDiagnostic?.let { code ->
                     Text(stringResource(R.string.document_open_failed))
                     Text(stringResource(R.string.document_storage_diagnostic, code))
                 }
-                PhotoImportControls(editorState, onCapture, onBuiltInCapture, onStopCameraWait)
-                if (BuildConfig.ENABLE_STRESS_TOOLS) HomeDiagnosticMenu(editorState)
                 val number = BuildConfig.M1_BUILD_NUMBER
                 Text(
                     if (number > 0) stringResource(R.string.installed_version, BuildConfig.VERSION_NAME, number)
