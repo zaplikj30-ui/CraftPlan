@@ -1,5 +1,76 @@
 # CraftPlan
 
+## Aktuální stav a další krok
+
+**Aktualizováno 30. 11. 2026**, ověřený zdroj před úpravou dokumentace [`0f097851`](https://github.com/zaplikj30-ui/CraftPlan/commit/0f097851ed8863f6491e722c8fa57b65332332a0). Toto je pracovní přehled, ne nové produktové rozhodnutí ani GO. Při novém úkolu ověř HEAD a novější záznamy. Historické výsledky jsou důkazy pro své revize, nikoli automaticky pro aktuální kód.
+
+- **Etapa:** M1 – funkční offline editor, fotografie, bezpečné uložení a praktické ověření. M2 (zakázky, galerie, koš, přenosná záloha/obnova) zatím nedokončena. Pouze nahraditelná data.
+- **Poslední ověřený úspěšný workflow APK:** 168, [Actions 46331801176](https://github.com/zaplikj30-ui/CraftPlan/actions/runs/46331801176), publikační revize `caee6901d140db8d8e58087aa121937c97106d6c`. JVM/lint, sestavení a ověření podpisu dle workflow SUCCESS; tento přehled neověřuje samostatně stažené APK ani jeho SHA-256. Novější strict dependency verification není součástí tohoto APK; nový build bez GO nespouštět.
+- **Aktuální kód:** hlavní obrazovka s focením/importem, výběrem fotoaparátu a kvality; Plná zachovává přijaté JPEG, Střední 3000 px/Q90 a Úsporná 1600 px/Q82 jsou zkušební. Historické snapshoty, EXIF a systémová záloha/D2D řešeny; viz [hlavní obrazovka a kvalita](#m1--hlavní-obrazovka-a-kvalita-fotografií-30-11-2026), [EXIF](#m1--androidx-exifinterface-142-30-11-2026). Dočasný informační řádek APK 168 umožňuje praktické srovnání kvality.
+- **Poslední lokální technické důkazy dle evidence:** 339 JVM testů bez selhání/přeskočení, lint 0 chyb/62 varování/11 poznámek, kompilace Kotlin/KSP M1 i release a strict rozlišení závislostí PASS; viz [striktní ověřování](#striktní-ověřování-závislostí-gradle-30-11-2026). Nové APK/Actions po zavedení strict NOT RUN.
+- **Otevřená bezpečnost:** [PR #2 – posouzení 11 OSV nálezů a další advisories](https://github.com/zaplikj30-ui/CraftPlan/pull/2#issuecomment-7272569510). Doporučený technický krok po samostatném GO: izolované posouzení/experiment OkHttp + Okio pro ML Kit, pak Guava, Bouncy Castle a zbývající nálezy podle rizika. Konkrétní kandidáti dosud neschváleni; dosažitelnost zranitelných cest neprokázána ani nevyloučena. Strict SHA-256 nenahrazuje kontrolu zranitelností.
+- **Praktické priority NOT RUN nebo neuzavřené:** porovnání tří kvalit na stejném nahraditelném zdroji, kamera CraftPlan/Telefon, náhled/retake/reopen, EXIF 1–8, obě orientace/velikosti okna, systémový přenos; dále skutečné Room migrace, diskové bariéry a jejich selhání, obnova po výpadku, fyzická regrese editoru a zátěž. Úplný seznam a starší otevřené body dohledat v historii a PR; tento přehled je neruší. Bez bezpečného save/reopen a M2 zálohy s obnovou žádná nenahraditelná data.
+- **Další postup:** navázat praktickými testy APK 168 (zejména kvality a bezpečné znovuotevření), v nezávislé schválené práci řešit bezpečnost závislostí. Parametry nižších kvalit a osud informačního řádku uzavřít podle výsledků. Závěrečná brána M1 podle [PR #2](https://github.com/zaplikj30-ui/CraftPlan/pull/2) zůstává otevřená.
+
+## Rozcestník
+
+| Oblast | Závazné podklady / evidence |
+| --- | --- |
+| Požadavky, budoucí funkce, historie | [PR #1](https://github.com/zaplikj30-ui/CraftPlan/pull/1) |
+| Etapy, otevřená bezpečnost a brány | [PR #2](https://github.com/zaplikj30-ui/CraftPlan/pull/2) |
+| Přesnost, revize, ukládání a obnova | [PR #3](https://github.com/zaplikj30-ui/CraftPlan/pull/3), historie níže |
+| Editor, gesta, dialogy a lišty | [PR #4](https://github.com/zaplikj30-ui/CraftPlan/pull/4), historie níže |
+| Technologie, výkon, testy | [PR #5](https://github.com/zaplikj30-ui/CraftPlan/pull/5), konfigurace Gradle a historie níže |
+| Fotografie, import, fotoaparát | [PR #6](https://github.com/zaplikj30-ui/CraftPlan/pull/6), historie níže |
+| Pravidla práce | [AGENTS.md](AGENTS.md) |
+| Specializované postupy | [Technické postupy](#technické-postupy-podle-potřeby) |
+
+## Optimalizace pracovního postupu (30. 11. 2026)
+
+Schváleno vlastníkem: zpřehlednění AGENTS.md a README, náhradní pokyny ChatGPT a read-only analýza sestavení a automatických kontrol. Bez změny aplikačního kódu či workflow. Historie README zůstává beze změny pod nadpisem níže; technické postupy přeneseny z původního AGENTS.md se zachováním odkazů. Nejde o nové GO pro aplikaci.
+
+### Analýza existujících sestavení APK
+
+Ověřeno přes metadata skutečných GitHub Actions (tři poslední úspěšné běhy dostupné při kontrole, dva na současném toolchainu a jeden na starším; časy v sekundách, rozdílné revize/runner, nejde o řízený benchmark).
+
+| Actions | Celkem od vytvoření do konce | Čekání na publish job | Publish job | JVM + lint | Build + podpis | SDK instalace | Gradle cache setup + post |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| [46331801176](https://github.com/zaplikj30-ui/CraftPlan/actions/runs/46331801176) | 260 | 5 | 254 | 133 | 65 | 1 | 27 |
+| [46308004172](https://github.com/zaplikj30-ui/CraftPlan/actions/runs/46308004172) | 412 | 81 | 331 | 178 | 99 | 2 | 27 |
+| [46278887383](https://github.com/zaplikj30-ui/CraftPlan/actions/runs/46278887383) | 317 | 16 | 301 | 163 | 93 | 2 | 24 |
+
+Testy/lint a balení tvoří přibližně 78–85 % času publish jobu; instalace SDK jen 1–2 s. Cache pro M1 už je povolena. Není doložen důvod vypínat testy, lint, podpis, strict verification či měnit SDK. Při budoucí potřebě zrychlení nejprve z existujících Gradle logů ověř opakovanou práci mezi dvěma voláními Gradle, cache hit a případné bezpečné sdílení výstupů; samostatný návrh/experiment až po GO. Čekání na runner není čas kompilace. Žádné nové Actions ani benchmark.
+
+### Automatická prevence chyb – návrh, bez implementace
+
+- Stávající workflow spouští APK job pouze pro explicitní publikační značku; dokumentační commit používá `[skip ci]`. Toto není technické ověření souhlasu vlastníka – nepřidávat automatické spouštění.
+- Gradle strict ověřování a otisk wrapperu již existují. Nevytvářet duplicitní mechanismus; budoucí kontrola změn bezpečnostních nastavení má blokovat nechtěné oslabení, nikoli legitimní schválenou změnu.
+- GitHub GET pro main vrátil `protected=false`, seznam repozitářových rulesets prázdný. Organizační pravidla a úplné možnosti oprávnění nejsou doložené. Doporučeno samostatně posoudit technickou ochranu main proti nechtěnému přímému pushi/force-pushi, bez změny nastavení nyní.
+- Přesné hodnoty a ukládání: již existují cílené JVM testy a volitelné pokrytí; prioritně doplnit konkrétní reprodukované mezery z [PR #2](https://github.com/zaplikj30-ui/CraftPlan/pull/2#issuecomment-7266304174), zejména chybové stavy a skutečný Android runtime. Nevytvářet obecný zákaz Float/Double v editoru – geometrie není uložená přesná délka. Vlastní lint jen pro doložený opakovaný problém, který existující testy či standardní nástroj nepokryjí.
+- Lokální nastavení Codexu, hook a spotřeba tokenů zde neověřeny; žádné nové pluginy, agenty, instalace ani automatické audity. Přínos zkrácení načítaného kontextu ověřit prakticky při dalších běžných úlohách, ne zvláštním placeným experimentem.
+
+## Technické postupy podle potřeby
+
+Referenční konfigurace před reorganizací (aktuální hodnoty vždy ověř v Gradle konfiguraci a schválených záznamech):
+
+- M1: Kotlin, Compose pro běžné UI, jeden Android View/Canvas editor, Android 13+ (minSdk 33, targetSdk 36, compileSdk 37.1), Room 3.0.3 + BundledSQLiteDriver/SQLite 2.7.1. Používej `./gradlew` (Gradle 9.9.3), AGP 9.5.3 s vestavěným Kotlinem 2.4.21, Compose Compiler 2.4.21, Compose BOM 2026.11.01, Activity Compose 1.13.0, KSP 2.3.14, Temurin JDK 17 a Build Tools 36.0.0. V Codexu použij připravenou aktivaci a cache.
+
+### Postup volitelného pokrytí JVM
+
+Pokrytí je výchozím nastavením vypnuté. Pouze pro schválené lokální měření spusť `./gradlew -PcraftplanJvmCoverage=true :app:createDebugUnitTestCoverageReport`. Nativní AGP používá JaCoCo 0.8.15 a instrumentuje jen proces debug JVM testů. Úloha nevytváří APK. Pro první běh bez připravených artefaktů použij běžné Maven Central přes stávající repozitáře. V připravené cloudové instanci lze spustit stejný příkaz s `--offline` po aktivaci a nastavení `CRAFTPLAN_MAVEN_CACHE=/workspace/shared/craftplan-coverage/maven-0.8.15`, pokud je adresář dostupný.
+
+HTML je v `app/build/reports/coverage/test/debug/`. Pro porovnání zkopíruj celý adresář mimo `build/` pod jedinečný název s revizí a časem běhu. V cloudu použij `/workspace/shared/craftplan-coverage/`. Ulož i výsledek testů a použitou konfiguraci. Reporty ani Maven cache necommituj. Pokrytí JVM nenahrazuje runtime, fyzické nebo bezpečnostní ověření.
+
+### Postup ověřování závislostí Gradle
+
+`gradle/verification-metadata.xml` zapíná výchozí striktní ověření SHA-256 pro artefakty, pluginy i metadata Maven POM a Gradle Module Metadata. Při chybě ověření zastav a zjisti skutečný původ rozdílu. Nepřidávej plošné výjimky ani nespouštěj úlohy s oslabeným ověřováním.
+
+Při schválené změně závislostí vytvoř návrh přes `--write-verification-metadata sha256` v izolované kopii. Zkontroluj diff a každý nový nebo změněný SHA-256 nezávisle porovnej s publikovaným otiskem nebo nově staženým artefaktem z oficiálního repozitáře. Otisk z místní cache sám nestačí. Po kontrole ověř striktní rozlišení dotčených konfigurací a spusť povolené JVM testy, Lint a případně JaCoCo. Pokud změna zasáhne M1 nebo release, ověř jejich kompilaci a rozlišení compile/runtime classpath. Balení a podepisování vyžadují samostatné GO.
+
+## Úplná dosavadní historie
+
+Níže zachován původní obsah README v původním pořadí. Při běžném úkolu dohledávej konkrétní sekci, nikoli celý archiv.
+
 Offline Android aplikace pro zaměřování a dokumentaci zakázek. Vývojová verze M1 otevírá přibalenou syntetickou fotografii. Přiblížení se ovládá dvěma prsty, posun jedním i při výchozím přiblížení. Kóty mohou zasahovat do volné plochy kolem snímku a při pan/zoom zůstávají ukotvené k fotografii. Dokončené změny syntetického dokumentu se průběžně ukládají a další otevření načte poslední ověřenou revizi.
 
 **Posouvání kót (27. 11. 2026)** — Ve vysouvací liště klepni na ikonu **Posouvání kót** (prst s kótou). Výchozí **Přímým tahem** zachovává dosavadní chování. V režimu **Až po označení** klepnutím vyber kótu a pak táhni její tělo, popisek nebo koncový bod. Tah přes neoznačenou kótu v běžném výběru posune fotografii. Režimy kreslení mají dosavadní přednost. Volba je společná pro fotografie a přetrvá restart. Výběr při překryvu, úhlové rozlišení tahu popisku, jeho zámek a historie používají dosavadní pravidla. Jednotkové testy a cílené nezávislé review PASS. Fyzická gesta, dialog a restart na telefonu NOT RUN.
