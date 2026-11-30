@@ -1223,3 +1223,30 @@ Aplikační constraints vybírají OkHttp 4.12.1 a Okio 3.6.0 podle POM OkHttp. 
 **PASS v izolovaném experimentu na revizi `0f09785`.** Po ověření celého relevantního diffu se použily totožné constraints a metadata. M1/release načetly po 102 compile a 137 runtime artefaktech ve striktním režimu, ABI ověřilo 129 přímých odkazů ML Kit, Kotlin/KSP prošly v obou variantách, všech 339 JVM testů prošlo a Lint hlásil 0 chyb, 62 varování a 11 poznámek. Mezitím publikovaná revize `cf845eb` měnila pouze dokumentaci.
 
 **NOT RUN na Androidu.** Po samostatném GO k testovacímu APK ověřit na zařízení stažení dosud nestaženého jazykového modelu, zobrazení chyby při přerušení sítě a úspěšné opakování, následné rozpoznání syntetického rukopisu v režimu offline a odmítnutí neplatného nebo nedůvěryhodného TLS certifikátu v kontrolovaném prostředí bez vypnutí ověřování. Před potvrzením bezpečnostní regrese zkontrolovat skutečnou konfiguraci TLS a pinningu na cestě stažení. APK, podpis a Actions NOT RUN.
+
+### Volitelná kontrola zranitelností OSV-Scanner
+
+Kontrolu spusť lokálně po změně závislostí a před uzavřením etapy. Pro Linux x86‑64 použij oficiální OSV-Scanner 2.7.1. Stáhni binárku do dočasného adresáře z [vydání projektu Google](https://github.com/google/osv-scanner/releases/tag/v2.7.1), zkontroluj ji proti release souboru `osv-scanner_SHA256SUMS` a připnutému SHA‑256 `fb7dab19a8bd9bbe5c3189f09d4b7ee1820c9553a23bac202648a56efd2f6ee8`. Po kontrole nastav spustitelnost. `--version` musí uvést 2.7.1 a revizi `02f96a40691c2d155fdda799af436e111231e365`. Nové vydání nejprve samostatně ověř.
+
+Z kořene checkoutu v Bashi, s `scanner` nastaveným na ověřenou binárku:
+
+```bash
+report="$(mktemp -d "/tmp/craftplan-osv-$(git rev-parse --short HEAD)-XXXXXX")"
+git rev-parse HEAD >"$report/revision.txt"
+git status --short >"$report/worktree.txt"
+sha256sum gradle/verification-metadata.xml >"$report/input.sha256"
+"$scanner" --version >"$report/scanner.txt"
+date -u +%FT%TZ >"$report/queried-at.txt"
+status=0
+{
+  time "$scanner" scan source -L gradle/verification-metadata.xml \
+    --no-resolve --all-packages --format json >"$report/results.json"
+} 2>"$report/scan.log" || status=$?
+printf '%s\n' "$status" >"$report/exit.txt"
+```
+
+Výchozí režim dotazuje živé OSV API. Ulož čas dotazu a stav dostupnosti. Návratový kód 1 může znamenat nálezy. Před vyhodnocením ověř log, platný JSON a úplnost množiny Maven souřadnic `group:artifact:version` proti XML. Chyba databáze znamená neúspěšnou kontrolu i při existujícím JSON. Při nedostupnosti OSV lze použít připnutou [GitHub Advisory Database](https://github.com/github/advisory-database) v režimu `--offline --offline-vulnerabilities --local-db-path ADRESÁŘ`. Ve složce `ADRESÁŘ/osv-scalibr/Maven/all.zip` musí být původní JSON záznamy s položkou `affected.package.ecosystem = Maven`, po jednom souboru pojmenovaném podle ID. Zaznamenej revizi zdroje, čas jeho ověření, SHA‑256 archivu a výsledek označ jako omezené pokrytí. Ověř aktuální revizi GitHub databáze před použitím staršího snapshotu.
+
+Výsledky archivuj mimo Git spolu s logem, identitou databáze a vstupu. Porovnávej unikátní trojice `(package.name, package.version, vulnerability.id)` z `results[].packages[]` a `vulnerabilities[]` proti minulému srovnatelnému běhu. Pro oddělení změn databáze od změn knihoven použij pro obě revize stejný snapshot. Nález z XML posuzuj podle skutečně vybrané runtime nebo sestavovací závislosti. Vlastní opravy, aktualizace a Actions vyžadují samostatné GO.
+
+**Ověření na `6aa8c73`.** Přímý vstup XML pokryl 479/479 souřadnic. Oficiální online OSV dotaz vrátil HTTP 403. Omezený offline běh s GitHub Advisory Database na revizi `f09d45c523486edb1d2c2d9bfbb6914e88b4fe86` našel za 0,71 s stejných 11 upozornění u 13 souřadnic jako na `0f09785`, bez přidaných či zmizelých trojic. Staré verze OkHttp/Okio zůstávají ve vstupním XML, zatímco M1 a release vybírají novější verze. Známá CVE-2026-129482 zůstává sledovaná samostatně. [Schválený postup](https://github.com/zaplikj30-ui/CraftPlan/pull/2#issuecomment-7272898717)
