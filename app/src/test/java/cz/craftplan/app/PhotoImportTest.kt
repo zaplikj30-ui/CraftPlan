@@ -904,6 +904,27 @@ class PhotoImportTest {
     }
 
     @Test
+    fun attemptQualityCanBeReadBackAfterLostDirectoryAcknowledgement() = runBlocking {
+        val dir = folder.newFolder()
+        val db = TestDocumentTransactions()
+        val catalog = TestCatalog(db)
+        var failSync = false
+        fun imports() = PhotoImports(dir, {}, staging(dir) {
+            if (failSync) throw IOException("Injected quality directory ACK failure")
+        }, db, catalog) { _, _ -> error("No publication expected") }
+
+        val id = imports().beginCapture()
+        failSync = true
+        assertThrows(IOException::class.java) {
+            runBlocking { imports().updateCaptureQuality(id, PhotoQuality.MEDIUM) }
+        }
+        failSync = false
+        assertEquals(PhotoQuality.MEDIUM, imports().captureQuality(id))
+        val independent = imports().beginCapture()
+        assertEquals(PhotoQuality.FULL, imports().captureQuality(independent))
+    }
+
+    @Test
     fun pendingReductionResumesOriginalIdWithMissingStageAndConflictingCameraOutput() = runBlocking {
         val dir = folder.newFolder()
         val db = TestDocumentTransactions()

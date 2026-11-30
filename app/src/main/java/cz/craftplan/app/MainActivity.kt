@@ -622,7 +622,8 @@ internal class PhotoEditorState(application: Application) : AndroidViewModel(app
 
     private fun loadCameraResult(id: PhotoId, mode: CameraResultMode, fresh: Boolean = false, builtIn: Boolean = false) {
         if (captureInFlight == id) return
-        runImport(StoragePhase.CAMERA_CAPTURE) {
+        val timing = diagnostics.beginPhotoImportTiming()
+        runImport(StoragePhase.CAMERA_CAPTURE, timing = timing) {
             cameraReviewHidden = mode == CameraResultMode.DIRECT_AFTER_SUCCESS
             try {
                 clearImportPreview()
@@ -633,7 +634,7 @@ internal class PhotoEditorState(application: Application) : AndroidViewModel(app
                         revokeCameraOutput(getApplication(), id)
                         storage.imports.stageCapture(id)
                     }
-                    loadPreview(candidate, completedCamera = fresh)
+                    loadPreview(candidate, completedCamera = fresh, timing = timing)
                 } catch (error: CancellationException) {
                     throw error
                 } catch (error: Exception) {
@@ -649,7 +650,7 @@ internal class PhotoEditorState(application: Application) : AndroidViewModel(app
                 }
                 val preview = checkNotNull(importPreview)
                 if (mode.confirmsAutomatically(resultSucceeded = true, sourceDamaged = preview.sourceDamaged)) {
-                    saveConfirmedPreview(preview, PhotoConfirmation.AUTOMATIC, source = null)
+                    saveConfirmedPreview(preview, PhotoConfirmation.AUTOMATIC, source = null, timing = timing)
                 }
             } finally {
                 // In direct mode never flash a second photo preview while saving.
@@ -806,8 +807,25 @@ internal class PhotoEditorState(application: Application) : AndroidViewModel(app
             recoveringConfirmedPhoto || preview.sourceDamaged
         ) return
         runImport(StoragePhase.IMPORT_STAGE) {
-            withContext(Dispatchers.IO) { storage.imports.updateQuality(displayed, quality) }
-            importPreview = preview.copy(quality = quality)
+            try {
+                withContext(Dispatchers.IO) { storage.imports.updateQuality(displayed, quality) }
+                importPreview = preview.copy(quality = quality)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                // Rename can succeed before the directory acknowledgement fails. Stop offering
+                // save and retake with the old selection until the effective choice is verified.
+                importPreview = null
+                val effective = try {
+                    withContext(Dispatchers.IO) { storage.imports.captureQuality(displayed.photoId) }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    null
+                }
+                if (effective != null) importPreview = preview.copy(quality = effective)
+                throw error
+            }
         }
     }
 
@@ -815,16 +833,21 @@ internal class PhotoEditorState(application: Application) : AndroidViewModel(app
         val preview = importPreview?.takeIf { it.candidate == displayed && !it.sourceDamaged } ?: return
         require(confirmation != PhotoConfirmation.AUTOMATIC)
         val source = selectedCaptureSource
-        runImport(StoragePhase.REVISION_CONFIRM) { saveConfirmedPreview(preview, confirmation, source) }
+        val timing = diagnostics.beginPhotoImportTiming()
+        runImport(StoragePhase.REVISION_CONFIRM, timing = timing) {
+            saveConfirmedPreview(preview, confirmation, source, timing)
+        }
     }
 
     private suspend fun saveConfirmedPreview(
-        preview: ImportPreview, confirmation: PhotoConfirmation, source: CaptureSource?,
+        preview: ImportPreview, confirmation: PhotoConfirmation, source: CaptureSource?, timing: PhotoImportTiming?,
     ) {
         confirmationAttempts = confirmationAttempts + preview.candidate
         val (document, bitmap) = try {
             withContext(Dispatchers.IO) {
-                val saved = storage.imports.confirmPreview(preview, confirmation, source)
+                val saved = timing.measure(PhotoImportDiagnosticStage.CONFIRM_TOTAL) {
+                    storage.imports.confirmPreview(preview, confirmation, source, timing)
+                }
                 val stored = saved.snapshot.photo
                 check(stored.id == preview.candidate.photoId && stored.quality == preview.quality.storedName &&
                     (stored.sourceSha256 ?: stored.sha256) == preview.candidate.digest)
@@ -846,6 +869,7 @@ internal class PhotoEditorState(application: Application) : AndroidViewModel(app
             throw error
         }
         confirmationAttempts = confirmationAttempts - preview.candidate
+        diagnostics.photoPublication(timing, document.snapshot.photo)
         clearImportPreview()
         enterEditor(document, bitmap)
     }

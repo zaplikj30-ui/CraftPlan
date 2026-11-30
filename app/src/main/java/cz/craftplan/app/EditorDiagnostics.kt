@@ -15,7 +15,7 @@ internal enum class PhotoListDiagnosticStage {
 internal enum class PhotoImportDiagnosticStage {
     REFRESH_WAIT, CAPACITY, CAPACITY_SOURCE_SIZE, CAPACITY_VOLUME, CAPACITY_ALLOCATABLE, CAPACITY_STATFS, SOURCE_OPEN, RECEIVE_TOTAL, STAGE_STREAM, STAGE_FILE_SYNC,
     STAGE_VERIFY, STAGE_RENAME, STAGE_DIRECTORY_SYNC, PREVIEW_TOTAL, PREVIEW_READ_VERIFY,
-    CATALOG_LOOKUP, DECODE, CONFIRMATION_EVIDENCE, LIST_REFRESH,
+    CATALOG_LOOKUP, DECODE, CONFIRMATION_EVIDENCE, QUALITY_PROCESS, CONFIRM_TOTAL, LIST_REFRESH,
 }
 
 /** One import, one sequential coroutine. Collect timings on IO, publish only on Main. */
@@ -286,6 +286,13 @@ internal class EditorDiagnostics(
             append(time, "photo_import ${sample.stage.name} elapsed_ns=${sample.elapsedNs} completed=${sample.completed}")
         }
         append(time, "photo_import END elapsed_ns=${(now() - timing.started).coerceAtLeast(0)} completed=$completed")
+    }
+
+    fun photoPublication(timing: PhotoImportTiming?, photo: StoredPhoto) {
+        if (timing == null || timing.session !== sessionIdentity) return
+        val time = recordingTime() ?: return
+        val (width, height) = photoDimensions(photo.width, photo.height, photo.storedOrientation)
+        append(time, "photo_import PUBLISHED quality=${photo.quality} width=$width height=$height bytes=${photo.size}")
     }
 
     // Only structural metadata, never the entered text, operands or results.

@@ -120,6 +120,33 @@ class EditorDiagnosticsTest {
     }
 
     @Test
+    fun confirmedPhotoMetricsReportOutputOnlyAndExcludeSourceProvenance() {
+        var now = 0L
+        val recorder = EditorDiagnostics(now = { now })
+        val photo = StoredPhoto.synthetic.copy(
+            id = PhotoId("5d4f8ad7-a760-47d1-a0cf-30cecb13a0c0"), width = 1600, height = 1200,
+            quality = "economy", anchorMapVersion = 2, sourceSha256 = "a".repeat(64),
+            sourceMetadata = mapOf(SourcePhotoTag.MODEL to "PRIVATE_EXIF_MARKER"),
+        )
+        recorder.photoPublication(null, photo)
+        recorder.start()
+        val timing = recorder.beginPhotoImportTiming()
+        timing.measure(PhotoImportDiagnosticStage.CONFIRM_TOTAL) {
+            timing.measure(PhotoImportDiagnosticStage.QUALITY_PROCESS) { now += 2_000_000 }
+            now += 3_000_000
+        }
+        recorder.photoPublication(timing, photo)
+        recorder.finishPhotoImportTiming(timing, true)
+        val report = recorder.export("local", null, "test", 36)
+        assertTrue(report.contains("PUBLISHED quality=economy width=1600 height=1200 bytes=${photo.size}"))
+        assertTrue(report.contains("QUALITY_PROCESS elapsed_ns=2000000 completed=true"))
+        assertTrue(report.contains("CONFIRM_TOTAL elapsed_ns=5000000 completed=true"))
+        assertFalse(report.contains("PRIVATE_EXIF_MARKER"))
+        assertFalse(report.contains(photo.id.name))
+        assertFalse(report.contains(photo.sha256))
+    }
+
+    @Test
     fun nativeImeOpenRecordsActualInsetsOnlyDuringRecording() {
         val recorder = EditorDiagnostics(now = { 0L })
         recorder.nativeImeOpen(DimensionField.VALUE, 1, true, false, false, 0, null, null)

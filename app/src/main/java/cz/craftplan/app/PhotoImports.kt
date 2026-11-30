@@ -136,12 +136,11 @@ internal class PhotoImports(
         val staged = staging.candidates()
         val conflictingStages = staged.groupBy { it.photoId }.filterValues { it.size > 1 }.keys
         val publicationIds = staging.publicationIds()
-        val pendingCaptures = (cameraAttempts + conflictingStages + publicationIds.filter { id ->
-            staged.none { it.photoId == id }
-        }).distinct().filterNot { it in committed }
-        val represented = (confirmed + pendingCaptures).toHashSet()
-        val recoveryIds = (cameraAttempts + staged.map { it.photoId } + publicationIds).toHashSet()
         val stagedIds = staged.mapTo(hashSetOf()) { it.photoId }
+        val pendingCaptures = (cameraAttempts + conflictingStages + publicationIds.filterNot { it in stagedIds })
+            .distinct().filterNot { it in committed }
+        val represented = (confirmed + pendingCaptures).toHashSet()
+        val recoveryIds = (cameraAttempts + stagedIds + publicationIds).toHashSet()
         val emptyCandidates = pendingCaptures.filter { it !in stagedIds && captures.isEmptyOutput(it) }
         val emptyCaptureOnly = if (emptyCandidates.isEmpty()) emptySet() else transactions.read {
             emptyCandidates.filterTo(hashSetOf()) {
@@ -207,7 +206,7 @@ internal class PhotoImports(
             check(staging.rejectedCapture(id) == null)
             val publication = staging.publication(id)
             if (publication != null) {
-                staging.readResult(publication.result)
+                staging.verifyResult(publication.result)
                 return@storagePhase publication.source
             }
             val existing = captureCandidate(id)
@@ -433,6 +432,7 @@ internal class PhotoImports(
 
     suspend fun confirmPreview(
         preview: ImportPreview, confirmation: PhotoConfirmation, copySource: CaptureSource? = null,
+        timing: PhotoImportTiming? = null,
     ): OpenDocument {
         require(confirmation.permits(preview.sourceDamaged))
         if (copySource != null) {
@@ -440,7 +440,7 @@ internal class PhotoImports(
             stageCaptureCopy(copySource, preview.candidate)
         }
         return if (preview.quality == PhotoQuality.FULL) confirm(preview.candidate, preview.photo)
-        else confirmReduced(preview.candidate, preview.photo, preview.quality) { source, output ->
+        else confirmReduced(preview.candidate, preview.photo, preview.quality, timing) { source, output ->
             encodeReducedPhoto(source, output, preview.photo, preview.quality)
         }
     }
@@ -448,7 +448,8 @@ internal class PhotoImports(
     /** The writer and recovery discard paths share the capture lock. A quality change
      * may only win before a publication exists, when the verified full source is intact. */
     suspend fun confirmReduced(
-        candidate: ImportCandidate, source: StoredPhoto, quality: PhotoQuality, encode: (File, File) -> StoredPhoto,
+        candidate: ImportCandidate, source: StoredPhoto, quality: PhotoQuality, timing: PhotoImportTiming? = null,
+        encode: (File, File) -> StoredPhoto,
     ): OpenDocument {
         require(source.id == candidate.photoId && quality != PhotoQuality.FULL)
         val verified = captureLock.withLock {
@@ -472,7 +473,9 @@ internal class PhotoImports(
                 check(captureCandidate(id) == candidate && staging.quality(id) == quality)
                 if (captures.hasOutput(id)) checkCaptureBytes(candidate)
                 val result = storagePhase(StoragePhase.IMPORT_PROCESS) {
-                    staging.prepareResult(candidate, encode).also {
+                    timing.measure(PhotoImportDiagnosticStage.QUALITY_PROCESS) {
+                        staging.prepareResult(candidate, encode)
+                    }.also {
                         require(it.quality == quality.storedName && it.mediaId == source.mediaId &&
                             it.sourceExifOrientation == source.sourceExifOrientation)
                         val (width, height) = photoDimensions(source.width, source.height, source.storedOrientation)

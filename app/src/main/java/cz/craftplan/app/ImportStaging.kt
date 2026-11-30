@@ -149,6 +149,11 @@ internal class ImportStaging(
         }
     }
 
+    fun verifyResult(result: StoredPhoto) {
+        verifyOnDisk(resultFile(result.id), ImportCandidate(result.id, result.sha256), result.size)
+        syncDirectory(directory)
+    }
+
     fun readResult(result: StoredPhoto): ByteArray =
         readVerified(resultFile(result.id), ImportCandidate(result.id, result.sha256)).also {
             require(it.size == result.size)
