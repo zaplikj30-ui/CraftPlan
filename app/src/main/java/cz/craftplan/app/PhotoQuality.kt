@@ -1,6 +1,6 @@
 package cz.craftplan.app
 
-internal enum class PhotoQuality(val storedName: String, val maximumEdge: Int, val jpegQuality: Int) {
+internal enum class PhotoQuality(val storedName: String, private val maximumEdge: Int, val jpegQuality: Int) {
     FULL("full", 0, 100),
     MEDIUM("medium", 3000, 90),
     ECONOMY("economy", 1600, 82);

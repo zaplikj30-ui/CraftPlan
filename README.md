@@ -1075,3 +1075,28 @@ Konečný runtime graf zachovává Room 2.8.5 pouze jako omezení verze pro tran
 - **Uložení a obnova.** Odvozený výsledek má vlastní staging a otisk. Před publikací je trvale zaznamenán záměr navázaný na zdroj, výsledek a identitu revize. Opakování po nejistém výsledku použije stejné bajty. Editor otevře obraz ověřené uložené revize. Po potvrzení může úklid odstranit pouze doložené mezisoubory pokusu. Změněný výstup kamery zůstává přístupný k oddělené záchraně. Diagnostika uvádí rozměry, bajty a časy zpracování a potvrzení, bez GPS, EXIF hodnot a identifikátorů fotografií.
 - **Ověření.** `./gradlew --offline :app:testDebugUnitTest :app:lintDebug` PASS, 337 JVM testů bez selhání a lint 0 chyb, 67 varování, 11 poznámek. Při cíleném nezávislém review se našel limit katalogu, který mohl blokovat opakování zápisu s větším EXIF záznamem. Limit čtení a zápisu byl sjednocen a pokryt regresním testem. Testy také simulovaly ztracené potvrzení, chybu zápisu výsledku a restart s chybějícím původním stagingem či konfliktním výstupem fotoaparátu.
 - **NOT RUN.** APK, Actions, emulátor, fyzická kamera a Android runtime. Na telefonu a tabletu ještě ověřit rozložení a výběr v obou orientacích, změnu kvality bez výpadku náhledu, oba režimy fotoaparátu telefonu, retake, restart a shodné otevření uložené verze. Syntetické EXIF 1–8, široký gamut a HDR porovnat v detailech, rozměrech, velikosti a čase. Simulované chyby neprokazují chování při reálném výpadku napájení. M2 záloha a obnova nebyly ověřeny. [Scénáře FOTO-K01–13](https://github.com/zaplikj30-ui/CraftPlan/pull/6)
+
+### M1 – čitelnost historických fotografií po změně profilu (30. 11. 2026)
+
+Uložený snapshot i záznam rozpracované publikace ověřují skutečné rozměry bez závislosti na aktuální cílové delší straně. Tvorba nového snímku dál ověřuje přesný výstup aktuálního profilu. Limity 32 MiB / 120 Mpx, orientační mapa, kontrola skutečných rozměrů dekodérem, SHA-256 a pořadí diskových bariér zůstávají zachované. Formát snapshotu ani schéma databáze se nemění.
+
+Cílené JVM ověření PASS, 53 testů v `DocumentSnapshotTest`, `PhotoImportTest` a `DocumentRepositoryTest`. Oba scénáře s historickým výsledkem 1800 × 1350 při současné Úsporné kvalitě 1600 px selhaly se starou validací. Po opravě projde snapshot s kotvami a přesným měřením i dokončení rozpracované publikace se stejnými bajty, rozměry, generací úložiště, operací a revizí. Cílené nezávislé statické review a kontrola diffu PASS. APK, Actions, fyzické testy a výpadek napájení NOT RUN.
+
+#### Třídění Lintu před dalšími zásahy
+
+Lokální `lintDebug` na opravené revizi PASS, 0 chyb, 67 varování a 11 poznámek. Porovnání podle detektoru, závažnosti, souboru a zprávy s `f5cc55d` nenašlo změnu. Proti bezprostřednímu základu `acff824` přibyly při implementaci kvality dva nálezy EXIF (čtení zdrojových metadat a ověření uložené orientace výsledku) a dva nálezy KTX (volba typu fotoaparátu a výchozích kvalit). Žádný nález se v tomto kroku neopravoval ani nepotlačoval.
+
+Historický zápis u APK 166 uvádí 64 varování a 11 poznámek. Opakování na zdroji `1f2b89f` s Gradle 8.14.8 a původní lokální Maven cache vrátilo 62 varování a 11 poznámek. Původní XML report není k dispozici, takže rozdíl dvou nálezů proti historickému součtu nelze přiřadit konkrétním detektorům. Mezi znovu vytvořeným reportem APK 166 a reportem bezprostřední základny `acff824` přibylo pouze jedno `OldTargetApi`. Doložená řada je 62 → 63 → 67 varování, ve všech případech 11 poznámek a 0 chyb.
+
+| Detektor | Lint | `acff824` → nyní | Skutečný dopad a doporučení |
+| --- | --- | ---: | --- |
+| `DataExtractionRules` | Varování | 1 → 1 | Vysoká priorita v samostatné opravě. `allowBackup=false` samo nemusí na všech zařízeních Android 12+ vyloučit kopírování aplikace při přenosu mezi zařízeními. Ověřit výslovná vyloučení databáze, fotografií a stagingu. |
+| `ExifInterface` | Varování | 2 → 4 | Vysoká priorita před uvolněním kvalit pro používání. Platformní parser čte externí JPEG a jeho výsledek ovlivňuje orientaci i provenienci. Lint uvádí známé problémy na starších Androidech, neprokazuje konkrétní chybu na minSdk 33. Zvážit cílený přechod na AndroidX s testy EXIF 1–8 a metadat. |
+| `UseKtx` | Varování | 26 → 28 | Nízká priorita. 24 návrhů pro `SharedPreferences.edit` a 4 pro Canvas. Stávající volání jsou přípustná. Hromadná náhrada by mohla změnit synchronní vs. asynchronní zápis nebo životnost transformace Canvasu. Tolerovat. |
+| `UnusedResources` | Varování | 28 → 28 | Nízká priorita. 27 řetězců a 1 ikona. Pozdější cílený úklid po kontrole variant aplikace a skutečných odkazů. |
+| `AutoboxingStateCreation` | Poznámka | 11 → 11 | Nízká priorita. Krátkodobé alokace číselných stavů Compose. Řešit při práci na dotčené části nebo podle měření. |
+| `DiscouragedApi` | Varování | 1 → 1 | Návrh na ověření při širší regresi. Android může ignorovat zámek orientace, zejména ve velkých oknech. Záměrné chování při adaptivním rozmístění lze ponechat po ověření telefonu, tabletu a více oken. |
+| `OldTargetApi` | Varování | 1 → 1 | Záměrný targetSdk 36. Ponechat do samostatně ověřené změny cíle, kde se prověří chování systému. |
+| `ViewConstructor` | Varování | 1 → 1 | Tolerovat. `PhotoEditorView` vzniká programově přes `AndroidView` a potřebuje fotografii a její metadata. Výchozí konstruktor je relevantní pro XML nebo nástroje. |
+| `MissingApplicationIcon` | Varování | 1 → 1 | Nízká priorita. Vlastní ikonu doplnit při dokončování identity aplikace. |
+| `PluralsCandidate` | Varování | 2 → 2 | Nízká priorita. Obě zprávy jsou v diagnostice a české „měření“ má v daném tvaru stejný zápis. Při lokalizaci do dalších jazyků ověřit plurály. |

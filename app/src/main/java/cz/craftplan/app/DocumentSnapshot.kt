@@ -32,7 +32,8 @@ internal data class StoredPhoto(
         if (profile == PhotoQuality.FULL) {
             require(storedOrientation == (sourceExifOrientation ?: 1) && sourceMetadata.isEmpty() && sourceSha256 == null)
         } else {
-            require(anchorMapVersion == 2 && storedOrientation == 1 && maxOf(width, height) <= profile.maximumEdge)
+            // The stored raster keeps its actual dimensions across changes to the encoding profile.
+            require(anchorMapVersion == 2 && storedOrientation == 1)
             require(sourceSha256?.let { digest ->
                 digest.length == 64 && digest.all { it in '0'..'9' || it in 'a'..'f' }
             } == true)

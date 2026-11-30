@@ -1,12 +1,15 @@
 package cz.craftplan.app
 
 import android.graphics.ImageDecoder.DecodeException
+import java.awt.image.BufferedImage
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.util.UUID
+import javax.imageio.ImageIO
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -970,6 +973,47 @@ class PhotoImportTest {
         assertArrayEquals(resultBytes, opened.photoBytes)
         assertArrayEquals(alternate, raw.readBytes())
         assertEquals(listOf(id), imports().list().confirmedWithRecoverySources)
+    }
+
+    @Test
+    fun historicalPublicationReopensAndResumesAfterTheQualityTargetShrinks() = runBlocking {
+        val dir = folder.newFolder()
+        val db = TestDocumentTransactions()
+        val catalog = TestCatalog(db)
+        fun imports() = PhotoImports(dir, {}, staging(dir), db, catalog) { photo, source ->
+            DocumentRepository(db, PrivatePhotoStore(dir, {}, ::rename, photo, source)) {}
+        }
+        // Synthetic publication from an older economy encoder with a 1800 px target.
+        val sourceBytes = ByteArrayOutputStream().apply {
+            check(ImageIO.write(BufferedImage(2400, 1800, BufferedImage.TYPE_INT_RGB), "jpeg", this))
+        }.toByteArray()
+        val source = imports().receive(sourceBytes.inputStream(), quality = PhotoQuality.ECONOMY)
+        val files = staging(dir)
+        val result = files.prepareResult(source) { _, output ->
+            check(ImageIO.write(BufferedImage(1800, 1350, BufferedImage.TYPE_INT_RGB), "jpeg", output))
+            val bytes = output.readBytes()
+            testPhoto(source, bytes.size).copy(
+                sha256 = sha256(bytes), width = 1800, height = 1350, anchorMapVersion = 2,
+                storedOrientation = 1, quality = "economy", sourceSha256 = source.digest,
+            )
+        }
+        val publication = PhotoPublication(source, result, UUID.randomUUID().toString())
+        files.recordPublication(publication)
+        val expected = files.readResult(result)
+
+        val reopened = staging(dir).publication(source.photoId)
+        assertEquals(publication, reopened)
+        val published = imports().confirmReduced(source, result, PhotoQuality.ECONOMY) { _, _ ->
+            error("Historical publication must reuse the previously approved bytes")
+        }
+        assertEquals(publication.request.targetId, published.version.revisionId)
+        assertEquals(publication.storageGeneration, published.version.storageGeneration)
+        assertEquals(publication.request.operationId, db.revisions.values.single().saveOperationId)
+        assertEquals(result, published.snapshot.photo)
+        assertArrayEquals(expected, published.photoBytes)
+        val afterRestart = imports().open(source.photoId)
+        assertEquals(1800 to 1350, afterRestart.snapshot.photo.let { it.width to it.height })
+        assertArrayEquals(expected, afterRestart.photoBytes)
     }
 
     @Test

@@ -65,9 +65,10 @@ class DocumentSnapshotTest {
 
     @Test
     fun reducedMediaKeepsSourceOrientationAndExifSeparateFromStoredGeometry() {
+        // Simulates an archived economy snapshot from a profile with a greater target edge.
         val photo = StoredPhoto.synthetic.copy(
             id = PhotoId(UUID.randomUUID().toString()), mediaId = UUID.randomUUID(),
-            width = 1600, height = 1200, anchorMapVersion = 2, sourceExifOrientation = 7,
+            width = 1800, height = 1350, anchorMapVersion = 2, sourceExifOrientation = 7,
             storedOrientation = 1, quality = "economy", sourceSha256 = "1".repeat(64),
             sourceMetadata = mapOf(SourcePhotoTag.GPS_LATITUDE to "1/1,2/1,3/1",
                 SourcePhotoTag.GPS_LATITUDE_REF to "N", SourcePhotoTag.MODEL to "Synthetic camera"),
@@ -79,7 +80,9 @@ class DocumentSnapshotTest {
         assertEquals(4, bytes[3].toInt())
         assertEquals(document, SnapshotCodec.decode(bytes))
         assertThrows(IllegalArgumentException::class.java) { photo.copy(storedOrientation = 7) }
-        assertThrows(IllegalArgumentException::class.java) { photo.copy(width = 1601) }
+        assertThrows(IllegalArgumentException::class.java) { photo.copy(width = 0) }
+        assertThrows(IllegalArgumentException::class.java) { photo.copy(width = 12_001, height = 10_000) }
+        assertThrows(IllegalArgumentException::class.java) { photo.copy(size = MAX_PHOTO_BYTES + 1) }
         assertThrows(IllegalArgumentException::class.java) { photo.copy(quality = "full") }
     }
 
