@@ -1116,3 +1116,9 @@ Porovnání zdroje platformního parseru Android 16 a knihovny AndroidX 1.4.2 po
 PASS 54 cílených JVM testů (import, snapshoty a repozitář), cílené nezávislé statické review a kontrola diffu. Skutečné zpracování platformním parserem a `ImageDecoder` na Androidu, vizuální shoda asymetrických JPEG pro všech osm orientací, neobvyklé EXIF a systémový přenos na zařízení jsou NOT RUN. APK, Actions a emulátor NOT RUN.
 
 `lintDebug` PASS po zápisu kořenových výluk jako `.`. Oproti `edfb483` zmizelo 1 varování `DataExtractionRules` a 4 varování `ExifInterface`. Zbývá 0 chyb, 62 varování a 11 poznámek, ostatní nálezy jsou beze změny. Oba XML reporty jsou uložené ve sdíleném workspace `/workspace/shared/craftplan-lint/` pro další porovnání.
+
+### M1 – dočasný informační řádek fotografie a GO k testovacímu APK (30. 11. 2026)
+
+Vlastník schválil dočasný nenápadný řádek pod stavem uložení v editoru: skutečná kvalita, orientované rozlišení v px a formátovaná velikost ověřeného uloženého JPEG. Pouze testovací varianty s ENABLE_STRESS_TOOLS, mimo syntetický workbench; využití StoredPhoto, bez dalších čtení, komprese, změny ukládání či gest. Po porovnání kvality rozhodnout o odstranění nebo přesunu do podrobností fotografie. Prakticky ověřit čitelnost a nepřekrývání ovladačů, shodu po znovuotevření a všechny tři kvality na stejném nahraditelném zdroji.
+
+Vlastník výslovně schválil rovnou sestavení přes stávající podepsané M1 Actions. Rozsah zahrnuje předchozí reorganizaci, kvality, historickou kompatibilitu, výluky zálohy, AndroidX EXIF, nabídku jednotek a tento informační řádek. Před publikací statická kontrola změny; kompilace, JVM, lint, sestavení, podpis a SHA-256 ověřit ve workflow. Fyzické testy NOT RUN. Pouze nahraditelná data.

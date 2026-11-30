@@ -12,6 +12,7 @@ import android.os.Bundle
 import android.os.StatFs
 import android.os.storage.StorageManager
 import android.provider.OpenableColumns
+import android.text.format.Formatter
 import android.view.Window
 import android.widget.Toast
 import android.view.WindowInsets as AndroidWindowInsets
@@ -76,6 +77,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
@@ -1786,7 +1788,23 @@ private fun SamplePhoto(
         }
         toolbar(Modifier.align(Alignment.BottomStart), { fixedToolbarTop = it }, { gripRegion = it })
         Box(Modifier.align(Alignment.TopStart)
-            .padding(start = 4.dp, top = with(density) { safeOverlayTopPx.toDp() } + 4.dp)) { storageStatus() }
+            .padding(start = 4.dp, top = with(density) { safeOverlayTopPx.toDp() } + 4.dp)) {
+            Column {
+                storageStatus()
+                // Temporary M1 comparison aid: use the verified stored raster, never the preview.
+                if (BuildConfig.ENABLE_STRESS_TOOLS && media.id != PhotoId.SYNTHETIC_WORKBENCH) {
+                    val (width, height) = photoDimensions(media.width, media.height, media.storedOrientation)
+                    val quality = requireNotNull(PhotoQuality.fromStoredName(media.quality))
+                    Text(
+                        stringResource(R.string.photo_saved_file_info, stringResource(quality.label),
+                            width, height, Formatter.formatFileSize(LocalContext.current, media.size.toLong())),
+                        Modifier.background(MaterialTheme.colorScheme.surface, MaterialTheme.shapes.small)
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                }
+            }
+        }
         Box(Modifier.align(Alignment.TopEnd)
             .padding(top = with(density) { safeOverlayTopPx.toDp() })) { overlays() }
     }

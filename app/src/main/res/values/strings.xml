@@ -13,6 +13,7 @@
     <string name="photo_quality_full">Plná</string>
     <string name="photo_quality_medium">Střední</string>
     <string name="photo_quality_economy">Úsporná</string>
+    <string name="photo_saved_file_info">%1$s · %2$d × %3$d px · %4$s</string>
     <string name="photo_quality_camera_default">Výchozí kvalita focení</string>
     <string name="photo_quality_import_default">Výchozí kvalita importu</string>
     <string name="photo_quality_capture_failed">Volbu kvality se nepodařilo ověřit.</string>
