@@ -1100,3 +1100,9 @@ Historický zápis u APK 166 uvádí 64 varování a 11 poznámek. Opakování n
 | `ViewConstructor` | Varování | 1 → 1 | Tolerovat. `PhotoEditorView` vzniká programově přes `AndroidView` a potřebuje fotografii a její metadata. Výchozí konstruktor je relevantní pro XML nebo nástroje. |
 | `MissingApplicationIcon` | Varování | 1 → 1 | Nízká priorita. Vlastní ikonu doplnit při dokončování identity aplikace. |
 | `PluralsCandidate` | Varování | 2 → 2 | Nízká priorita. Obě zprávy jsou v diagnostice a české „měření“ má v daném tvaru stejný zápis. Při lokalizaci do dalších jazyků ověřit plurály. |
+
+### M1 – výslovné výluky systémové zálohy a D2D (30. 11. 2026)
+
+`allowBackup=false` doplňuje `dataExtractionRules`. Pravidla vylučují celé stromy všech devíti domén v cloudové záloze i při Android D2D. Platí i pro databázi uloženou pod `filesDir`, JPEG, staging a předvolby. Soubory se nepřesouvají a aplikační export se nemění. Párování pro meziplatformní přenos se nezavádí. [Android Auto Backup](https://developer.android.com/identity/data/autobackup)
+
+PASS zpracování debug zdrojů, sloučený debug i release manifest, kontrola obou režimů XML a cílené statické review. Skutečný backup a přenos na zařízení, migrační nástroje výrobců, APK, emulátor a Actions NOT RUN.
