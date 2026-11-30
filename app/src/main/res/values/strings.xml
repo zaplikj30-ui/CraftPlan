@@ -223,6 +223,9 @@
     <string name="stress_hit">Detekce dotyku max. %1$.2f ms (%2$d měření)</string>
     <string name="installed_local_version">Verze %1$s · místní sestavení</string>
     <string name="diagnostic_timer">Záznam · %1$d s</string>
+    <string name="diagnostic_dimension_text_a">A – Text s obrysem</string>
+    <string name="diagnostic_dimension_text_b">B – Text bez obrysu</string>
+    <string name="diagnostic_dimension_text_c">C – Bez vykreslení textu</string>
     <string name="diagnostic_menu">Diagnostika</string>
     <string name="diagnostic_enable">Zapnout diagnostiku</string>
     <string name="diagnostic_disable">Vypnout diagnostiku</string>

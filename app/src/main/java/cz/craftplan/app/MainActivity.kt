@@ -377,6 +377,7 @@ internal class PhotoEditorState(application: Application) : AndroidViewModel(app
     private fun enterEditor(document: OpenDocument, bitmap: Bitmap) {
         val snapshot = document.snapshot
         if (snapshot.photo.id != PhotoId.SYNTHETIC_WORKBENCH) stopDiagnostics()
+        dimensionTextMode = DimensionTextMode.A
         clearTestAppearances()
         currentPhoto = snapshot.photo
         scene = DimensionScene(snapshot.dimensions, photoId = snapshot.photo.id)
@@ -1019,6 +1020,14 @@ internal class PhotoEditorState(application: Application) : AndroidViewModel(app
     val diagnostics = EditorDiagnostics()
     var diagnosticGripBounds: DiagnosticGripBounds? = null
     var diagnosticSharedGripBounds: DiagnosticGripBounds? = null
+    var dimensionTextMode by mutableStateOf(DimensionTextMode.A)
+        private set
+
+    fun chooseDimensionTextMode(mode: DimensionTextMode) {
+        if (diagnosticsRecording) return
+        dimensionTextMode = mode.forPhoto(scene.photoId, BuildConfig.ENABLE_STRESS_TOOLS)
+    }
+
     var diagnosticsEnabled by mutableStateOf(false)
         private set
     var diagnosticsRecording by mutableStateOf(false)
@@ -1768,6 +1777,7 @@ private fun SamplePhoto(
                 view.onEditValue = onEditValue
                 view.onGestureEditing = onGestureEditing
                 view.editable = editable
+                view.dimensionTextMode = toolbarState.dimensionTextMode
                 view.onDrawCounts = onDrawCounts
                 view.showNotes = showNotes
                 view.labelsLocked = labelsLocked

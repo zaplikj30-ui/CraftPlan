@@ -8,6 +8,37 @@ import org.junit.Test
 
 class EditorDiagnosticsTest {
     @Test
+    fun renderPassesAreIsolatedToTheSyntheticWorkbench() {
+        val workbench = PhotoId.SYNTHETIC_WORKBENCH
+        val otherPhoto = PhotoId("5d4f8ad7-a760-47d1-a0cf-30cecb13a0c0")
+        assertEquals(listOf(true to true, false to true, false to false),
+            DimensionTextMode.entries.map { it.drawOutline to it.drawFill })
+        for (mode in DimensionTextMode.entries) {
+            assertEquals(mode, mode.forPhoto(workbench, true))
+            assertEquals(DimensionTextMode.A, mode.forPhoto(workbench, false))
+            assertEquals(DimensionTextMode.A, mode.forPhoto(otherPhoto, true))
+        }
+    }
+
+    @Test
+    fun recordsFirstDrawModeAndViewportOnceAndResetsBetweenRuns() {
+        val recorder = EditorDiagnostics(now = { 0L })
+        recorder.dimensionTextModeDrawn(DimensionTextMode.A, 100, 1f, 0f, 0f)
+        recorder.start()
+        repeat(2) { recorder.dimensionTextModeDrawn(DimensionTextMode.B, 100, 2f, -10f, 8f) }
+        recorder.stop()
+        val report = recorder.export("local", null, "test", 36)
+        assertTrue(report.contains("dimension_text_mode=B"))
+        assertEquals(1, report.lineSequence().count { it.contains("dimension_text mode=") })
+        assertTrue(report.contains("dimension_text mode=B count=100 scale=2.0 left_px=-10.0 top_px=8.0"))
+
+        recorder.start()
+        assertFalse(recorder.summary("local", null, "test", 36).contains("dimension_text_mode="))
+        recorder.dimensionTextModeDrawn(DimensionTextMode.C, 100, 2f, -10f, 8f)
+        assertTrue(recorder.summary("local", null, "test", 36).contains("dimension_text_mode=C"))
+    }
+
+    @Test
     fun photoListDiagnosticsRecordOnlyTimingAndCountsWhileRecording() {
         var now = 0L
         val recorder = EditorDiagnostics(now = { now })

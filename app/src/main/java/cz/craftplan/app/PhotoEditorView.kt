@@ -24,6 +24,7 @@ import kotlin.math.hypot
 import kotlin.math.sin
 
 internal class PhotoEditorView(context: Context, private val photo: Bitmap, media: StoredPhoto) : View(context) {
+    private val photoId = media.id
     private val viewport = photoDimensions(media.width, media.height, media.storedOrientation).let { (w, h) ->
         PhotoViewport(w, h)
     }
@@ -83,6 +84,13 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
         }
     // Fixed toolbar top in this View's pixels; the extra row is deliberately ignored.
     var fixedToolbarTopPx: Int? = null
+    var dimensionTextMode = DimensionTextMode.A
+        set(value) {
+            val mode = value.forPhoto(photoId, BuildConfig.ENABLE_STRESS_TOOLS)
+            if (field == mode) return
+            field = mode
+            invalidate()
+        }
     var diagnostics: EditorDiagnostics? = null
     var onDrawCounts: (Int, Int) -> Unit = { _, _ -> }
     private val activeDiagnostics get() = diagnostics?.takeIf { it.recording }
@@ -272,6 +280,9 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
 
     override fun onDraw(canvas: Canvas) {
         val recorder = activeDiagnostics
+        recorder?.dimensionTextModeDrawn(
+            dimensionTextMode, scene.dimensions.size, viewport.scale, viewport.left, viewport.top,
+        )
         val started = if (recorder != null) System.nanoTime() else 0L
         // AndroidView can draw on the Compose canvas without a clip at the View bounds.
         val saveCount = canvas.save()
@@ -429,14 +440,18 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
             canvas.save()
             canvas.translate(textBounds.centerX, baseline)
             // Use the same cached text metrics for both rendering passes.
-            labelPaint.color = style.labelColor.contrastArgb
-            labelPaint.style = Paint.Style.STROKE
-            labelPaint.strokeJoin = Paint.Join.ROUND
-            labelPaint.strokeWidth = 2f * density
-            canvas.drawText(label, 0f, 0f, labelPaint)
-            labelPaint.style = Paint.Style.FILL
-            labelPaint.color = style.labelColor.argb
-            canvas.drawText(label, 0f, 0f, labelPaint)
+            if (dimensionTextMode.drawOutline) {
+                labelPaint.color = style.labelColor.contrastArgb
+                labelPaint.style = Paint.Style.STROKE
+                labelPaint.strokeJoin = Paint.Join.ROUND
+                labelPaint.strokeWidth = 2f * density
+                canvas.drawText(label, 0f, 0f, labelPaint)
+            }
+            if (dimensionTextMode.drawFill) {
+                labelPaint.style = Paint.Style.FILL
+                labelPaint.color = style.labelColor.argb
+                canvas.drawText(label, 0f, 0f, labelPaint)
+            }
             canvas.restore()
         }
         geometry.notebook?.let { bounds ->

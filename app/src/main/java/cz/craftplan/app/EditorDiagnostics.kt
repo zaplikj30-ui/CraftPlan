@@ -2,6 +2,15 @@ package cz.craftplan.app
 
 import java.util.UUID
 
+internal enum class DimensionTextMode(val drawOutline: Boolean, val drawFill: Boolean) {
+    A(true, true),
+    B(false, true),
+    C(false, false);
+
+    fun forPhoto(photoId: PhotoId, stressToolsEnabled: Boolean): DimensionTextMode =
+        if (stressToolsEnabled && photoId == PhotoId.SYNTHETIC_WORKBENCH) this else A
+}
+
 internal enum class DiagnosticAction {
     DRAWING, PAN, PINCH_ATTEMPT, PINCH, TAP, SELECT, EDIT_START, EDIT_END, EDIT_BODY, EDIT_LABEL, EDIT_SPAN, OPEN_VALUE,
     COMMIT_VALUE, CANCEL_VALUE, NOTES, LABEL_LOCK, FIT, TOOL, DELETE, UNDO, REDO, GENERATE,
@@ -130,6 +139,15 @@ internal class EditorDiagnostics(
         externalImportPickerPending = false
     }
 
+    private var dimensionTextMode: DimensionTextMode? = null
+
+    fun dimensionTextModeDrawn(mode: DimensionTextMode, count: Int, scale: Float, left: Float, top: Float) {
+        if (dimensionTextMode == mode) return
+        val time = recordingTime() ?: return
+        dimensionTextMode = mode
+        append(time, "dimension_text mode=${mode.name} count=$count scale=$scale left_px=$left top_px=$top")
+    }
+
     fun start() {
         reset()
         started = now()
@@ -150,6 +168,7 @@ internal class EditorDiagnostics(
         started = null
         ended = null
         events.clear()
+        dimensionTextMode = null
         isolateInk = false
         targetNumbers.clear()
         metrics.reset()
@@ -487,6 +506,7 @@ internal class EditorDiagnostics(
         appendLine("CraftPlan diagnostics v1 | version=$version build=${build ?: "local"}")
         appendLine("scenario=synthetic_workbench device=$device android_api=$sdk elapsed_ms=${elapsedMs()}")
         appendLine(lastScene ?: "scene_sample=NA")
+        dimensionTextMode?.let { appendLine("dimension_text_mode=${it.name}") }
         appendLine(performance())
         appendLine("touches_received=$touches move_samples_skipped=$skippedMoves truncated_events=$dropped")
         appendLine("hit_misses=$hitMisses canceled_actions=$canceledActions rejected_actions=$rejectedActions")

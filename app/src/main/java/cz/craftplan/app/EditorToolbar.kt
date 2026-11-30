@@ -831,6 +831,19 @@ private fun StressToolbarMenu(state: PhotoEditorState) {
         }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }, modifier = Modifier.widthIn(max = 310.dp)) {
             DiagnosticActions(state, export) { open = false }
+            for (mode in DimensionTextMode.entries) {
+                val label = when (mode) {
+                    DimensionTextMode.A -> R.string.diagnostic_dimension_text_a
+                    DimensionTextMode.B -> R.string.diagnostic_dimension_text_b
+                    DimensionTextMode.C -> R.string.diagnostic_dimension_text_c
+                }
+                DropdownMenuItem(
+                    text = { Text(stringResource(label)) },
+                    leadingIcon = { if (state.dimensionTextMode == mode) Text("✓") },
+                    enabled = !state.diagnosticsRecording,
+                    onClick = { state.chooseDimensionTextMode(mode); open = false },
+                )
+            }
             for (count in SyntheticDimensions.counts) {
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.stress_generate, count)) },

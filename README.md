@@ -1271,3 +1271,16 @@ Kontrola dostupných vstupů plánu úloh pro Debug, M1 a release odhalila dalš
 Striktní kontrola vstupů v režimu `--dry-run` po opravě prošla pro 144 úloh, včetně vstupů pro zpracování prostředků, D8 a balení všech tří variant. Devět dotazů na výstupy jiných úloh (např. generovaný BuildConfig nebo KSP prostředky) nelze při dry runu vyhodnotit bez provedení těchto úloh. D8/R8 jsou v již ověřeném AGP `builder`. AAPT2, `apksig`, `apkzlib` a Bundletool jsou pokryté stávajícími otisky. Samotné spuštění balicích úloh, podpis, APK a Actions zůstávají NOT RUN.
 
 Lokální opakování kroku, na kterém CI skončilo, prošlo se striktním ověřováním a bez pomocného Maven repozitáře. Všech 339 JVM testů prošlo bez selhání a přeskočení. Lint měl 0 chyb, 64 varování a 11 poznámek. Nezávislá kontrola všech 13 otisků a diffu PASS.
+
+### M1 – srovnání vykreslování textu kót A/B/C (30. 11. 2026)
+
+Menu **Test · počet kót** v syntetickém editoru nabízí A (výchozí obrys a výplň), B (jen výplň) a C (žádné textové glyfy). C ponechává geometrii, místo a podklad popisku i ikony. Přepnutí překreslí tentýž Canvas bez přizpůsobení výřezu. Volba je dočasná, při otevření se začíná v A a při běžné fotografii je dostupné pouze původní vykreslení. Režim se během záznamu nemění. První vykreslení v exportu označí režim, počet kót, měřítko a levý/horní okraj fotografie v pixelech editoru. [Podklady a referenční metriky Perfetto](https://github.com/zaplikj30-ui/CraftPlan/pull/2#issuecomment-7289717928)
+
+1. Po samostatném GO k sestavení otevři syntetický editor na stejném telefonu a ve stejné orientaci. Připrav jednu scénu, například 100 kót, a mezi A/B/C ji znovu negeneruj. Zachovej velikost okna, vzhled kót a zobrazení poznámek.
+2. Nastav výchozí výřez. Pro opakovatelný začátek použij **Přizpůsobit zobrazení** nebo vizuálně shodný přiblížený výřez. Před každým záznamem nastav režim v menu Test a vrať se na stejnou výchozí pozici. V exportu zkontroluj shodu počtu, měřítka a okrajů fotografie z události `dimension_text`.
+3. Zapni diagnostiku a pro každý režim spusť samostatný záznam. Opakuj stejný pohyb a délku záznamu, ideálně stejnou dráhu posunu bez změny zoomu, pak zastav a exportuj. Uchovej označení zařízení, sestavení, režimu a dávky. Stejnou sérii případně zopakuj pro 500 kót a v opačném pořadí režimů.
+4. Porovnej plynulost i bez detailního trasování. V Perfettu porovnej medián a p95 **Actual SurfaceFrame**, **Record View#draw()**, **Skia OpsTask::onPrepare** a čas **AtlasTextOp**, plus podíl zmeškaných termínů. A vůči B ukáže rozdíl po odebrání obrysu, B vůči C zbývající náklady kreslení textu. Geometrie a výběr se během porovnání nemění.
+
+Fyzické ověření a měření A/B/C zatím NOT RUN. Změna slouží k diagnostice, optimalizace bude vycházet z výsledků.
+
+Kompilace Debug/KSP a 105 cílených JVM testů (diagnostika, scéna, geometrie a viewport) PASS, bez selhání a přeskočení. Kontrola diffu PASS. APK, Actions a emulátor NOT RUN.
