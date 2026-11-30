@@ -15,7 +15,19 @@ class DimensionTextRasterBudgetTest {
         assertNull(DimensionTextRasterBudget.bucket(4.01f * 2f))
         assertNull(DimensionTextRasterBudget.bucket(0.6f * 64f))
         assertNull(DimensionTextRasterBudget.bucket(Float.NaN))
-        assertNull(DimensionTextRasterBudget.bucket(0.49f))
+        assertNull(DimensionTextRasterBudget.bucket(Float.POSITIVE_INFINITY))
+        assertNull(DimensionTextRasterBudget.bucket(Float.NEGATIVE_INFINITY))
+        assertNull(DimensionTextRasterBudget.bucket(0f))
+        assertNull(DimensionTextRasterBudget.bucket(-0.1f))
+        assertNull(DimensionTextRasterBudget.bucket(Math.nextUp(8f)))
+    }
+
+    @Test
+    fun fitScaleBelowHalfUsesExistingOneTimesRaster() {
+        for (scale in listOf(Float.MIN_VALUE, 0.1f, 0.4678111f, 0.49f, 0.5f, 1f)) {
+            assertEquals(1, DimensionTextRasterBudget.bucket(scale))
+        }
+        assertEquals(2, DimensionTextRasterBudget.bucket(Math.nextUp(1f)))
     }
 
     @Test

@@ -14,8 +14,9 @@ internal object DimensionTextRasterBudget {
     const val MAX_SIDE = 2048
     const val MAX_RASTERS_PER_DRAW = 4
 
+    // Below 1x, reuse the 1x raster with filtered downsampling; no extra buckets.
     fun bucket(scale: Float): Int? =
-        if (scale in 0.5f..8f) buckets.firstOrNull { it >= scale } else null
+        if (scale > 0f && scale <= 8f) buckets.firstOrNull { it >= scale } else null
 
     fun pixelBytes(width: Int, height: Int): Int? =
         if (width in 1..MAX_SIDE && height in 1..MAX_SIDE) {
