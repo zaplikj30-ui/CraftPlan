@@ -1077,7 +1077,7 @@ internal class PhotoEditorState(application: Application) : AndroidViewModel(app
         private set
     private var stressJob: Job? = null
 
-    fun generateStressBatch(photoId: PhotoId, count: Int) {
+    fun generateStressBatch(photoId: PhotoId, count: Int, varied: Boolean = false) {
         if (!BuildConfig.ENABLE_STRESS_TOOLS || photoId != PhotoId.SYNTHETIC_WORKBENCH || scene.photoId != photoId ||
             count !in SyntheticDimensions.counts || stressBusy
         ) return
@@ -1087,7 +1087,7 @@ internal class PhotoEditorState(application: Application) : AndroidViewModel(app
             try {
                 val (batch, elapsed) = withContext(Dispatchers.Default) {
                     val start = System.nanoTime()
-                    val dimensions = SyntheticDimensions.generate(photoId, count)
+                    val dimensions = SyntheticDimensions.generate(photoId, count, varied)
                     dimensions to (System.nanoTime() - start) / 1_000_000.0
                 }
                 stressGenerationMs = elapsed

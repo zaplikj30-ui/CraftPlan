@@ -227,6 +227,9 @@
     <string name="diagnostic_dimension_text_b">B – Text bez obrysu</string>
     <string name="diagnostic_dimension_text_c">C – Bez vykreslení textu</string>
     <string name="diagnostic_dimension_text_d">D – Text s obrysem (RenderNode)</string>
+    <string name="diagnostic_dimension_text_e">E – Text s obrysem (bitmapa)</string>
+    <string name="stress_profile_reference">Dávka: referenční hodnoty</string>
+    <string name="stress_profile_varied">Dávka: různé hodnoty</string>
     <string name="diagnostic_menu">Diagnostika</string>
     <string name="diagnostic_enable">Zapnout diagnostiku</string>
     <string name="diagnostic_disable">Vypnout diagnostiku</string>

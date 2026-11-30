@@ -86,12 +86,13 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
     var fixedToolbarTopPx: Int? = null
     private var dimensionTextCache: DimensionTextNodeCache? = null
     private var dimensionTextCacheSession: Any? = null
+    private var dimensionTextRasterCache: DimensionTextRasterCache? = null
     var dimensionTextMode = DimensionTextMode.A
         set(value) {
             val mode = value.forPhoto(photoId, BuildConfig.ENABLE_STRESS_TOOLS)
             if (field == mode) return
             field = mode
-            if (mode != DimensionTextMode.D) clearDimensionTextCache()
+            clearDimensionTextCache()
             invalidate()
         }
     var diagnostics: EditorDiagnostics? = null
@@ -279,6 +280,8 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
     private fun clearDimensionTextCache() {
         dimensionTextCache?.clear()
         dimensionTextCache = null
+        // HWUI may still hold references in a submitted display list. Never recycle drawn bitmaps.
+        dimensionTextRasterCache = null
         dimensionTextCacheSession = null
     }
 
@@ -294,15 +297,20 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
             dimensionTextMode, scene.dimensions.size, viewport.scale, viewport.left, viewport.top,
         )
         val started = if (recorder != null) System.nanoTime() else 0L
-        if (dimensionTextMode == DimensionTextMode.D) {
+        if (dimensionTextMode == DimensionTextMode.D || dimensionTextMode == DimensionTextMode.E) {
             val session = recorder?.recordingIdentity
             if (session != null && session !== dimensionTextCacheSession) {
                 // Start each measured run with an empty application cache.
                 clearDimensionTextCache()
                 dimensionTextCacheSession = session
             }
-            val cache = dimensionTextCache ?: DimensionTextNodeCache().also { dimensionTextCache = it }
-            cache.beginFrame()
+            if (dimensionTextMode == DimensionTextMode.D) {
+                val cache = dimensionTextCache ?: DimensionTextNodeCache().also { dimensionTextCache = it }
+                cache.beginFrame()
+            } else {
+                val cache = dimensionTextRasterCache ?: DimensionTextRasterCache().also { dimensionTextRasterCache = it }
+                cache.beginFrame()
+            }
         }
         // AndroidView can draw on the Compose canvas without a clip at the View bounds.
         val saveCount = canvas.save()
@@ -357,6 +365,9 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
             it.operation(DiagnosticAction.DRAW, finished - started)
             dimensionTextCache?.let { cache ->
                 it.dimensionTextCacheFrame(cache.entries, cache.chargedBytes, cache.hits, cache.records, cache.fallbacks)
+            }
+            dimensionTextRasterCache?.let { cache ->
+                it.dimensionTextCacheFrame(cache.entries, cache.bytes, cache.hits, cache.rasterizations, cache.fallbacks)
             }
         }
     }
@@ -465,7 +476,13 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
             val fill = style.labelColor.argb
             val outline = style.labelColor.contrastArgb
             val strokeWidth = 2f * density
-            if (dimensionTextCache?.draw(canvas, label, labelPaint, fill, outline, strokeWidth) != true) {
+            val cached = when (dimensionTextMode) {
+                DimensionTextMode.D -> dimensionTextCache?.draw(canvas, label, labelPaint, fill, outline, strokeWidth)
+                DimensionTextMode.E -> dimensionTextRasterCache?.draw(canvas, label, labelPaint, fill, outline,
+                    strokeWidth, labelScale * if (inMagnifier) MAGNIFIER_ZOOM else 1f)
+                else -> false
+            }
+            if (cached != true) {
                 drawDimensionText(canvas, label, labelPaint, fill, outline, strokeWidth, dimensionTextMode)
             }
             canvas.restore()
@@ -658,7 +675,7 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
 
         val centerX = lensBounds.centerX()
         val centerY = lensBounds.centerY()
-        val zoom = 2f
+        val zoom = MAGNIFIER_ZOOM
         val radius = size * (32f / 136f)
         lensOutline.rewind()
         lensOutline.addRoundRect(lensBounds, radius, radius, Path.Direction.CW)
@@ -1203,3 +1220,5 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
         val WORKSPACE_COLOR = 0xFF17191C.toInt()
     }
 }
+
+private const val MAGNIFIER_ZOOM = 2f

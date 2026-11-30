@@ -6,7 +6,8 @@ internal enum class DimensionTextMode(val drawOutline: Boolean, val drawFill: Bo
     A(true, true),
     B(false, true),
     C(false, false),
-    D(true, true);
+    D(true, true),
+    E(true, true);
 
     fun forPhoto(photoId: PhotoId, stressToolsEnabled: Boolean): DimensionTextMode =
         if (stressToolsEnabled && photoId == PhotoId.SYNTHETIC_WORKBENCH) this else A
@@ -535,7 +536,8 @@ internal class EditorDiagnostics(
         appendLine(lastScene ?: "scene_sample=NA")
         dimensionTextMode?.let { appendLine("dimension_text_mode=${it.name}") }
         if (textCacheFrames > 0) {
-            appendLine("dimension_text_cache draws=$textCacheFrames hits=$textCacheHits records=$textCacheRecords" +
+            val builds = if (dimensionTextMode == DimensionTextMode.E) "rasterizations" else "records"
+            appendLine("dimension_text_cache draws=$textCacheFrames hits=$textCacheHits $builds=$textCacheRecords" +
                 " fallbacks=$textCacheFallbacks entries=$textCacheEntries charged_bytes=$textCacheBytes" +
                 " peak_charged_bytes=$textCachePeakBytes")
         }

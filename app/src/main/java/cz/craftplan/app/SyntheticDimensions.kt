@@ -6,7 +6,7 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 internal object SyntheticDimensions {
-    val counts = listOf(50, 100, 500, 1_000, 5_000, 10_000)
+    val counts = listOf(20, 50, 100, 500, 1_000, 5_000, 10_000)
     // The reserved namespace has UUID version 0; manually created objects use random version 4.
     private const val NAMESPACE = 0x4350535452450353L
     private const val SEED = 430024L
@@ -14,7 +14,7 @@ internal object SyntheticDimensions {
     fun owns(dimension: PhotoDimension): Boolean =
         dimension.photoId == PhotoId.SYNTHETIC_WORKBENCH && dimension.id.mostSignificantBits == NAMESPACE
 
-    fun generate(photoId: PhotoId, count: Int): List<PhotoDimension> {
+    fun generate(photoId: PhotoId, count: Int, varied: Boolean = false): List<PhotoDimension> {
         require(photoId == PhotoId.SYNTHETIC_WORKBENCH && count in counts)
         val random = Random(SEED)
         val measures = listOf(
@@ -33,7 +33,9 @@ internal object SyntheticDimensions {
             val end = PhotoAnchor(start.u + span * cos(angle).toFloat(), start.v + span * sin(angle).toFloat())
             PhotoDimension(
                 UUID(NAMESPACE, index.toLong()), photoId, start, end,
-                measurement = measures[index % measures.size],
+                measurement = if (varied) {
+                    checkNotNull(ManualLengthMeasurement.parse("${index + 10},${index % 10} mm"))
+                } else measures[index % measures.size],
                 note = if (index % 11 == 0) "Syntetická poznámka ${index + 1}" else "",
             )
         }

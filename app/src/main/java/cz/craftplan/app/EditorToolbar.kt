@@ -822,6 +822,7 @@ private fun ReservedToolbarActions() {
 @Composable
 private fun StressToolbarMenu(state: PhotoEditorState) {
     var open by remember { mutableStateOf(false) }
+    var varied by remember { mutableStateOf(false) }
     val photoId = PhotoId.SYNTHETIC_WORKBENCH
     val total = state.scene.dimensions.size
     val export = rememberDiagnosticExport(state)
@@ -837,6 +838,7 @@ private fun StressToolbarMenu(state: PhotoEditorState) {
                     DimensionTextMode.B -> R.string.diagnostic_dimension_text_b
                     DimensionTextMode.C -> R.string.diagnostic_dimension_text_c
                     DimensionTextMode.D -> R.string.diagnostic_dimension_text_d
+                    DimensionTextMode.E -> R.string.diagnostic_dimension_text_e
                 }
                 DropdownMenuItem(
                     text = { Text(stringResource(label)) },
@@ -845,11 +847,16 @@ private fun StressToolbarMenu(state: PhotoEditorState) {
                     onClick = { state.chooseDimensionTextMode(mode); open = false },
                 )
             }
+            DropdownMenuItem(
+                text = { Text(stringResource(if (varied) R.string.stress_profile_varied else R.string.stress_profile_reference)) },
+                enabled = !state.stressBusy && !state.diagnosticsRecording,
+                onClick = { varied = !varied },
+            )
             for (count in SyntheticDimensions.counts) {
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.stress_generate, count)) },
                     enabled = !state.stressBusy,
-                    onClick = { state.generateStressBatch(photoId, count) },
+                    onClick = { state.generateStressBatch(photoId, count, varied) },
                 )
             }
             val generated = state.scene.dimensions.count(SyntheticDimensions::owns)

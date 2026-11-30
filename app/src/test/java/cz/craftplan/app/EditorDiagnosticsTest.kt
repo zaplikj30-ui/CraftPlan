@@ -11,7 +11,7 @@ class EditorDiagnosticsTest {
     fun renderPassesAreIsolatedToTheSyntheticWorkbench() {
         val workbench = PhotoId.SYNTHETIC_WORKBENCH
         val otherPhoto = PhotoId("5d4f8ad7-a760-47d1-a0cf-30cecb13a0c0")
-        assertEquals(listOf(true to true, false to true, false to false, true to true),
+        assertEquals(listOf(true to true, false to true, false to false, true to true, true to true),
             DimensionTextMode.entries.map { it.drawOutline to it.drawFill })
         for (mode in DimensionTextMode.entries) {
             assertEquals(mode, mode.forPhoto(workbench, true))
@@ -56,6 +56,18 @@ class EditorDiagnosticsTest {
         recorder.start()
         assertTrue(checkNotNull(recorder.recordingIdentity) !== firstSession)
         assertFalse(recorder.summary("local", null, "test", 36).contains("dimension_text_cache"))
+    }
+
+    @Test
+    fun bitmapModeReportsRasterizationsAndFallbacks() {
+        val recorder = EditorDiagnostics(now = { 0L })
+        recorder.start()
+        recorder.dimensionTextModeDrawn(DimensionTextMode.E, 50, 1f, 0f, 0f)
+        recorder.dimensionTextCacheFrame(4, 16384, 0, 4, 46)
+        recorder.dimensionTextCacheFrame(4, 16384, 4, 0, 46)
+        val report = recorder.export("local", null, "test", 36)
+        assertTrue(report.contains("dimension_text_mode=E"))
+        assertTrue(report.contains("hits=4 rasterizations=4 fallbacks=92 entries=4 charged_bytes=16384"))
     }
 
     @Test

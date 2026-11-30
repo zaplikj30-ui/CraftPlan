@@ -24,6 +24,18 @@ class SyntheticDimensionsTest {
     }
 
     @Test
+    fun variedBatchChangesLabelsButPreservesGeometryAndNotes() {
+        val reference = SyntheticDimensions.generate(photo, 500)
+        val varied = SyntheticDimensions.generate(photo, 500, varied = true)
+        assertEquals(500, varied.map { it.displayLabel() }.toSet().size)
+        assertTrue(varied.all { it.measurement != null })
+        assertEquals(reference, varied.zip(reference) { changed, original ->
+            changed.copy(measurement = original.measurement)
+        })
+        assertEquals(varied.take(20), SyntheticDimensions.generate(photo, 20, varied = true))
+    }
+
+    @Test
     fun swappingAndClearingBatchesKeepsManualEditsAndSelection() {
         val manual = PhotoDimension(
             UUID.randomUUID(), photo, PhotoAnchor(0f, 0f), PhotoAnchor(1f, 1f),
