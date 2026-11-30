@@ -41,3 +41,9 @@ Tento `AGENTS.md` je **jediné aktuální pracovní pravidlo pro implementaci na
 - Pokud je řešení zbytečně složité, navrhni menší bezpečnou variantu bez zrušení schválených funkcí. Cloud/synchronizaci nyní neimplementuj; stabilní identity/revize a ochranu konfliktů zachovej pro budoucnost.
 
 **Cíl: skutečně funkční offline M1, nikoli další byrokracie.**
+
+### Volitelné pokrytí JVM
+
+Pokrytí je výchozím nastavením vypnuté. Pouze pro schválené lokální měření spusť `./gradlew -PcraftplanJvmCoverage=true :app:createDebugUnitTestCoverageReport`. Nativní AGP používá JaCoCo 0.8.15 a instrumentuje jen proces debug JVM testů. Úloha nevytváří APK. Pro první běh bez připravených artefaktů použij běžné Maven Central přes stávající repozitáře. V připravené cloudové instanci lze spustit stejný příkaz s `--offline` po aktivaci a nastavení `CRAFTPLAN_MAVEN_CACHE=/workspace/shared/craftplan-coverage/maven-0.8.15`, pokud je adresář dostupný.
+
+HTML je v `app/build/reports/coverage/test/debug/`. Pro porovnání zkopíruj celý adresář mimo `build/` pod jedinečný název s revizí a časem běhu. V cloudu použij `/workspace/shared/craftplan-coverage/`. Ulož i výsledek testů a použitou konfiguraci. Reporty ani Maven cache necommituj. Pokrytí JVM nenahrazuje runtime, fyzické nebo bezpečnostní ověření.

@@ -1122,3 +1122,15 @@ PASS 54 cílených JVM testů (import, snapshoty a repozitář), cílené nezáv
 Vlastník schválil dočasný nenápadný řádek pod stavem uložení v editoru: skutečná kvalita, orientované rozlišení v px a formátovaná velikost ověřeného uloženého JPEG. Pouze testovací varianty s ENABLE_STRESS_TOOLS, mimo syntetický workbench; využití StoredPhoto, bez dalších čtení, komprese, změny ukládání či gest. Po porovnání kvality rozhodnout o odstranění nebo přesunu do podrobností fotografie. Prakticky ověřit čitelnost a nepřekrývání ovladačů, shodu po znovuotevření a všechny tři kvality na stejném nahraditelném zdroji.
 
 Vlastník výslovně schválil rovnou sestavení přes stávající podepsané M1 Actions. Rozsah zahrnuje předchozí reorganizaci, kvality, historickou kompatibilitu, výluky zálohy, AndroidX EXIF, nabídku jednotek a tento informační řádek. Před publikací statická kontrola změny; kompilace, JVM, lint, sestavení, podpis a SHA-256 ověřit ve workflow. Fyzické testy NOT RUN. Pouze nahraditelná data.
+
+### Volitelné pokrytí JVM testů (30. 11. 2026)
+
+Nativní AGP JaCoCo 0.8.15 je výchozím nastavením vypnuté. Použití a archivace jsou v [AGENTS.md](AGENTS.md#volitelné-pokrytí-jvm). Offline běh s připravenou Maven cache a zapnutým přepínačem vykonal 339 JVM testů, 0 selhání a 0 přeskočení. HTML report vznikl za 12,18 s v přírůstkovém pracovním stromu včetně běhu testů. Výchozí experiment na revizi `caee690` vykázal 3 521 / 11 101 řádků (31,7 %) a 3 261 / 9 929 větví (32,8 %).
+
+Kontrola finalizovaného Gradle DSL s konfigurací podepisování M1 ověřila, že se přepínač mění jen u debug JVM testů. M1 a release mají pokrytí vypnuté v obou režimech. Použila se dočasná zástupná cesta ke klíči, žádné podepisování se neprovádělo. APK, Actions, emulátor a fyzické ověření NOT RUN.
+
+- **Kritické mezery:** reálné otevření databáze Room a migrace 1→2, diskové bariéry a jejich selhání na Androidu, obnovení po výpadku napájení.
+- **Vysoká priorita:** skutečná cesta JPEG od dekódování po potvrzení a znovuotevření, EXIF při zmenšení, obnovení náhledu konfliktní kopie, selhání komprese nebo příliš velký výstup. U revizí chybí větve pro chybějící hlavičku, neplatný ukazatel a selhání integrity aktuální revize.
+- **Střední priorita:** I/O a odepření přístupu při kontrole výstupu kamery, méně běžné větve klasifikace chyb a aritmetické chyby ve výpočtech.
+
+HTML a protokoly integračního běhu jsou ve sdíleném cloudovém workspace. Report měří vykonaný kód, runtime bezpečnost vyžaduje samostatné ověření.

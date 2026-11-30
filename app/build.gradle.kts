@@ -23,6 +23,8 @@ val verifiedBuildNumber = m1BuildNumber?.let {
         number in 1..2_099_999_000 && verifiedM1VersionCode == 1000 + number
     }) { "CraftPlan build number must match the signed M1 run." }
 }
+val jvmCoverageEnabled = providers.gradleProperty("craftplanJvmCoverage").orNull == "true"
+
 android {
     namespace = "cz.craftplan.app"
     compileSdk {
@@ -57,6 +59,12 @@ android {
             signingConfig = m1Signing
             matchingFallbacks += "debug"
         }
+    }
+
+    // Configure debug after the signed M1 build type copies its defaults.
+    buildTypes.getByName("debug").enableUnitTestCoverage = jvmCoverageEnabled
+    testCoverage {
+        jacocoVersion = "0.8.15"
     }
 
     buildFeatures {
