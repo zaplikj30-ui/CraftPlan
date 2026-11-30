@@ -5,8 +5,8 @@ import android.graphics.BitmapFactory
 import android.graphics.ColorSpace
 import android.graphics.ImageDecoder
 import android.graphics.Matrix
-import android.media.ExifInterface
 import android.os.Build
+import androidx.exifinterface.media.ExifInterface
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FilterOutputStream
@@ -30,7 +30,7 @@ private fun photoAxes(orientation: Int): PhotoAxes = when (orientation) {
     else -> throw IllegalArgumentException("Unsupported EXIF orientation")
 }
 
-// Android ExifInterface supplies "0" for a missing tag.
+// Both EXIF readers may synthesize the undefined value "0" for an absent tag.
 internal fun sourceOrientation(tag: String?): Int? =
     tag?.let {
         val value = requireNotNull(it.toIntOrNull())
@@ -159,6 +159,9 @@ internal fun encodeReducedPhoto(source: File, output: File, photo: StoredPhoto, 
     val exif = ExifInterface(source.absolutePath)
     val provenance = buildMap {
         for (tag in SourcePhotoTag.entries) {
+            // AndroidX logs malformed GPS timestamp arrays when formatting them. The tag
+            // must contain exactly three 8-byte rationals before invoking that formatter.
+            if (tag == SourcePhotoTag.GPS_TIMESTAMP && exif.getAttributeRange(tag.exifName)?.get(1) != 24L) continue
             val value = exif.getAttribute(tag.exifName)
             if (!value.isNullOrBlank() && value.length <= MAX_SOURCE_PHOTO_TAG_LENGTH) put(tag, value)
         }

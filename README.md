@@ -1106,3 +1106,13 @@ Historický zápis u APK 166 uvádí 64 varování a 11 poznámek. Opakování n
 `allowBackup=false` doplňuje `dataExtractionRules`. Pravidla vylučují celé stromy všech devíti domén v cloudové záloze i při Android D2D. Platí i pro databázi uloženou pod `filesDir`, JPEG, staging a předvolby. Soubory se nepřesouvají a aplikační export se nemění. Párování pro meziplatformní přenos se nezavádí. [Android Auto Backup](https://developer.android.com/identity/data/autobackup)
 
 PASS zpracování debug zdrojů, sloučený debug i release manifest, kontrola obou režimů XML a cílené statické review. Skutečný backup a přenos na zařízení, migrační nástroje výrobců, APK, emulátor a Actions NOT RUN.
+
+### M1 – AndroidX ExifInterface 1.4.2 (30. 11. 2026)
+
+CraftPlan deklaruje přímo stabilní `androidx.exifinterface:exifinterface:1.4.2`, kterou již vyžaduje CameraX Core 1.7.0. Offline `dependencyInsight` potvrdil stejnou verzi na debug kompilační i běhové cestě, ověření AAR metadat PASS. Čtení EXIF zdroje a ověření orientace výsledku používají AndroidX. CameraX, formát snapshotu, práce s uloženou mapou a bajty historických médií, kontrola rozměrů, strict dekódování nových JPEG a diskové bariéry se nemění.
+
+Porovnání zdroje platformního parseru Android 16 a knihovny AndroidX 1.4.2 potvrdilo stejný výchozí řetězec `0` pro chybějící EXIF orientaci. CraftPlan zachovává všech osm kódů včetně zrcadlení, odlišuje `0`/chybějící hodnotu od přečteného neplatného tagu a takový tag odmítá. Oba parsery mohou strukturálně nečitelné tagy vynechat. AndroidX JVM sonda na syntetických JPEG pokryla chybějící/explicitní 0, kódy 1–8, 9 a 65535, obě pořadí bajtů, GPS racionály s referencemi S/W a platný i vadný nepovinný GPS čas. Před formátováním GPS času se kontroluje rozsah tří racionálů, aby knihovna nezapsala obsah vadného pole do logu. [AndroidX vydání](https://developer.android.com/jetpack/androidx/releases/exifinterface#1.4.2) · [Platformní zdroj Android 16](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-16.0.0_r1/media/java/android/media/ExifInterface.java)
+
+PASS 54 cílených JVM testů (import, snapshoty a repozitář), cílené nezávislé statické review a kontrola diffu. Skutečné zpracování platformním parserem a `ImageDecoder` na Androidu, vizuální shoda asymetrických JPEG pro všech osm orientací, neobvyklé EXIF a systémový přenos na zařízení jsou NOT RUN. APK, Actions a emulátor NOT RUN.
+
+`lintDebug` PASS po zápisu kořenových výluk jako `.`. Oproti `edfb483` zmizelo 1 varování `DataExtractionRules` a 4 varování `ExifInterface`. Zbývá 0 chyb, 62 varování a 11 poznámek, ostatní nálezy jsou beze změny. Oba XML reporty jsou uložené ve sdíleném workspace `/workspace/shared/craftplan-lint/` pro další porovnání.

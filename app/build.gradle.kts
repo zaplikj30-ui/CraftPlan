@@ -98,6 +98,7 @@ dependencies {
     implementation("androidx.camera:camera-camera2:$cameraX")
     implementation("androidx.camera:camera-lifecycle:$cameraX")
     implementation("androidx.camera:camera-view:$cameraX")
+    implementation("androidx.exifinterface:exifinterface:1.4.2")
 
     implementation("com.google.mlkit:digital-ink-recognition:19.0.0")
 

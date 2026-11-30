@@ -1236,10 +1236,16 @@ class PhotoImportTest {
             assertEquals(1200 to 800, photoDimensions(canonical.first, canonical.second, orientation))
         }
         assertThrows(IllegalArgumentException::class.java) { photoDimensions(1200, 800, 9) }
+    }
+
+    @Test
+    fun exifOrientationDistinguishesUndefinedFromInvalidAndKeepsAllEightCodes() {
         assertNull(sourceOrientation(null))
         assertNull(sourceOrientation("0"))
-        assertEquals(6, sourceOrientation("6"))
-        assertThrows(IllegalArgumentException::class.java) { sourceOrientation("9") }
+        for (orientation in 1..8) assertEquals(orientation, sourceOrientation(orientation.toString()))
+        for (invalid in listOf("", "-1", "9", "65535", "1,2", "invalid")) {
+            assertThrows(IllegalArgumentException::class.java) { sourceOrientation(invalid) }
+        }
     }
 
     private fun staging(directory: File, sync: (File) -> Unit = {}) = ImportStaging(directory, sync, ::rename)
