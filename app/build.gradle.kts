@@ -116,6 +116,8 @@ dependencies {
     ksp("androidx.room3:room3-compiler:3.0.3")
 
     constraints {
+        implementation("com.squareup.okhttp3:okhttp:4.12.1")
+        implementation("com.squareup.okio:okio:3.6.0")
         implementation("androidx.room:room-runtime:2.8.5") {
             because("Keep ML Kit WorkManager on the Room 2 runtime used before the document database migration")
         }
