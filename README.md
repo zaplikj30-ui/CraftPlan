@@ -1134,3 +1134,11 @@ Kontrola finalizovaného Gradle DSL s konfigurací podepisování M1 ověřila, 
 - **Střední priorita:** I/O a odepření přístupu při kontrole výstupu kamery, méně běžné větve klasifikace chyb a aritmetické chyby ve výpočtech.
 
 HTML a protokoly integračního běhu jsou ve sdíleném cloudovém workspace. Report měří vykonaný kód, runtime bezpečnost vyžaduje samostatné ověření.
+
+### Striktní ověřování závislostí Gradle (30. 11. 2026)
+
+Gradle ve výchozím striktním režimu ověřuje SHA-256 artefaktů, pluginů a metadat POM a `.module`. Převzatý soubor obsahuje 773 dříve nezávisle ověřených otisků pro 473 komponent. Rozlišení M1 a release nepotřebovalo žádný nový ani změněný otisk. Kandidát prošel nezávislou kontrolou proti evidenci experimentu a neobsahuje výjimky. PGP není součástí vynucované politiky. Postup pro změny je v [AGENTS.md](AGENTS.md#ověřování-závislostí-gradle).
+
+Offline striktní rozlišení obou variant PASS, každá načetla 101 kompilačních a 136 běhových artefaktů. Pro aktivaci varianty M1 se použila dočasná prázdná zástupná cesta ke klíči. Předchozí negativní kontrola ve stejné revizi odmítla záměrně chybný SHA-256 AGP. Důkazy nezávislého ověření a logy experimentu jsou ve sdíleném workspace `/workspace/shared/craftplan-dependency-verification/150f147/`.
+
+Kompilace Kotlin a KSP variant M1 i release PASS. Opakované spuštění 339 JVM testů a vytvoření JaCoCo reportu PASS, bez selhání a přeskočení. `lintDebug` PASS s 0 chybami, 62 varováními a 11 poznámkami. APK, podpis a GitHub Actions NOT RUN.

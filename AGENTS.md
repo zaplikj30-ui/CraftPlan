@@ -47,3 +47,9 @@ Tento `AGENTS.md` je **jediné aktuální pracovní pravidlo pro implementaci na
 Pokrytí je výchozím nastavením vypnuté. Pouze pro schválené lokální měření spusť `./gradlew -PcraftplanJvmCoverage=true :app:createDebugUnitTestCoverageReport`. Nativní AGP používá JaCoCo 0.8.15 a instrumentuje jen proces debug JVM testů. Úloha nevytváří APK. Pro první běh bez připravených artefaktů použij běžné Maven Central přes stávající repozitáře. V připravené cloudové instanci lze spustit stejný příkaz s `--offline` po aktivaci a nastavení `CRAFTPLAN_MAVEN_CACHE=/workspace/shared/craftplan-coverage/maven-0.8.15`, pokud je adresář dostupný.
 
 HTML je v `app/build/reports/coverage/test/debug/`. Pro porovnání zkopíruj celý adresář mimo `build/` pod jedinečný název s revizí a časem běhu. V cloudu použij `/workspace/shared/craftplan-coverage/`. Ulož i výsledek testů a použitou konfiguraci. Reporty ani Maven cache necommituj. Pokrytí JVM nenahrazuje runtime, fyzické nebo bezpečnostní ověření.
+
+### Ověřování závislostí Gradle
+
+`gradle/verification-metadata.xml` zapíná výchozí striktní ověření SHA-256 pro artefakty, pluginy i metadata Maven POM a Gradle Module Metadata. Při chybě ověření zastav a zjisti skutečný původ rozdílu. Nepřidávej plošné výjimky ani nespouštěj úlohy s oslabeným ověřováním.
+
+Při schválené změně závislostí vytvoř návrh přes `--write-verification-metadata sha256` v izolované kopii. Zkontroluj diff a každý nový nebo změněný SHA-256 nezávisle porovnej s publikovaným otiskem nebo nově staženým artefaktem z oficiálního repozitáře. Otisk z místní cache sám nestačí. Po kontrole ověř striktní rozlišení dotčených konfigurací a spusť povolené JVM testy, Lint a případně JaCoCo. Pokud změna zasáhne M1 nebo release, ověř jejich kompilaci a rozlišení compile/runtime classpath. Balení a podepisování vyžadují samostatné GO.
