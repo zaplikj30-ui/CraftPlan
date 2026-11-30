@@ -309,7 +309,7 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
                 cache.beginFrame()
             } else {
                 val cache = dimensionTextRasterCache ?: DimensionTextRasterCache().also { dimensionTextRasterCache = it }
-                cache.beginFrame()
+                cache.beginFrame(recorder?.rasterDetailsForRecording())
             }
         }
         // AndroidView can draw on the Compose canvas without a clip at the View bounds.

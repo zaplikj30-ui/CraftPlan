@@ -71,6 +71,33 @@ class EditorDiagnosticsTest {
     }
 
     @Test
+    fun rasterDetailsDistinguishFallbacksAndResetBetweenSessions() {
+        val recorder = EditorDiagnostics(now = { 0L })
+        assertEquals(null, recorder.rasterDetailsForRecording())
+        recorder.start()
+        recorder.dimensionTextModeDrawn(DimensionTextMode.E, 500, 1f, 0f, 0f)
+        val details = checkNotNull(recorder.rasterDetailsForRecording())
+        details.observeScale(0.4f, null)
+        details.reject(RasterFallback.UNSUPPORTED_SCALE)
+        details.observeScale(1.2f, 2)
+        details.observeRequest(600, 300)
+        details.reject(RasterFallback.SIZE_LIMIT)
+        details.observeScale(0.8f, 1)
+        details.observeRequest(100, 50)
+        details.observeAllocation(20000)
+        details.observeScale(Float.NaN, null)
+        details.reject(RasterFallback.UNSUPPORTED_SCALE)
+        recorder.stop()
+        assertEquals(null, recorder.rasterDetailsForRecording())
+        val report = recorder.export("local", null, "test", 36)
+        assertTrue(report.contains("calls=4 first_scale=0.4 min_scale=0.4 max_scale=1.2 invalid_scales=1 buckets=1,2"))
+        assertTrue(report.contains("max_width_px=600 max_height_px=300 max_requested_bytes=720000 max_allocated_bytes=20000"))
+        assertTrue(report.contains("software_canvas=0 unsupported_scale=2 size_limit=1 cache_budget=0 frame_limit=0"))
+        recorder.start()
+        assertFalse(recorder.summary("local", null, "test", 36).contains("dimension_text_raster_details"))
+    }
+
+    @Test
     fun photoListDiagnosticsRecordOnlyTimingAndCountsWhileRecording() {
         var now = 0L
         val recorder = EditorDiagnostics(now = { now })

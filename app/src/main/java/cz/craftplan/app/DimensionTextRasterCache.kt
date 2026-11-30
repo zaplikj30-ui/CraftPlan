@@ -28,6 +28,60 @@ internal object DimensionTextRasterBudget {
     private val buckets = listOf(1, 2, 4, 8)
 }
 
+internal enum class RasterFallback {
+    SOFTWARE_CANVAS, UNSUPPORTED_SCALE, SIZE_LIMIT, CACHE_BUDGET, FRAME_LIMIT,
+    ALLOCATION_DISABLED, ALLOCATION_FAILED, ACTUAL_BUDGET
+}
+
+/** Session-owned aggregate diagnostics, no text or per-pop-up events. */
+internal class DimensionRasterDetails {
+    private val reasons = LongArray(RasterFallback.entries.size)
+    private var calls = 0L
+    private var invalidScales = 0L
+    private var firstScale: Float? = null
+    private var minScale = Float.POSITIVE_INFINITY
+    private var maxScale = Float.NEGATIVE_INFINITY
+    private var buckets = 0
+    private var maxWidth = 0
+    private var maxHeight = 0
+    private var maxRequestedBytes = 0.0
+    private var maxAllocatedBytes = 0
+
+    fun observeScale(scale: Float, bucket: Int?) {
+        calls++
+        if (scale.isFinite()) {
+            if (firstScale == null) firstScale = scale
+            minScale = minOf(minScale, scale)
+            maxScale = maxOf(maxScale, scale)
+        } else invalidScales++
+        if (bucket != null) buckets = buckets or bucket
+    }
+
+    fun observeRequest(width: Int, height: Int) {
+        maxWidth = maxOf(maxWidth, width)
+        maxHeight = maxOf(maxHeight, height)
+        if (width > 0 && height > 0) {
+            maxRequestedBytes = maxOf(maxRequestedBytes, width.toDouble() * height * 4.0)
+        }
+    }
+
+    fun observeAllocation(bytes: Int) { maxAllocatedBytes = maxOf(maxAllocatedBytes, bytes) }
+
+    fun reject(reason: RasterFallback) { reasons[reason.ordinal]++ }
+
+    fun summary(): String? {
+        if (calls == 0L) return null
+        val first = firstScale
+        val range = if (first == null) "first_scale=NA min_scale=NA max_scale=NA"
+            else "first_scale=$first min_scale=$minScale max_scale=$maxScale"
+        val used = listOf(1, 2, 4, 8).filter { (buckets and it) != 0 }.joinToString(",").ifEmpty { "NA" }
+        return "dimension_text_raster_details calls=$calls $range invalid_scales=$invalidScales buckets=$used" +
+            " max_width_px=$maxWidth max_height_px=$maxHeight max_requested_bytes=${maxRequestedBytes.toLong()}" +
+            " max_allocated_bytes=$maxAllocatedBytes " +
+            RasterFallback.entries.joinToString(" ") { "${it.name.lowercase()}=${reasons[it.ordinal]}" }
+    }
+}
+
 /** One bitmap per text, style and resolution. A full cache stops admitting entries until reset. */
 internal class DimensionTextRasterCache {
     private data class Key(val text: String, val fill: Int, val outline: Int, val strokeWidth: Float, val bucket: Int)
@@ -47,7 +101,10 @@ internal class DimensionTextRasterCache {
         private set
     val entries: Int get() = bitmaps.size
 
-    fun beginFrame() {
+    private var details: DimensionRasterDetails? = null
+
+    fun beginFrame(details: DimensionRasterDetails? = null) {
+        this.details = details
         attempts = 0
         hits = 0
         rasterizations = 0
@@ -57,7 +114,9 @@ internal class DimensionTextRasterCache {
     /** The Paint's font, density and text metrics are fixed per owning editor View. */
     fun draw(canvas: Canvas, text: String, paint: Paint, fill: Int, outline: Int, strokeWidth: Float, scale: Float): Boolean {
         val bucket = DimensionTextRasterBudget.bucket(scale)
-        if (!canvas.isHardwareAccelerated || bucket == null) return fallback()
+        details?.observeScale(scale, bucket)
+        if (!canvas.isHardwareAccelerated) return fallback(RasterFallback.SOFTWARE_CANVAS)
+        if (bucket == null) return fallback(RasterFallback.UNSUPPORTED_SCALE)
         val key = Key(text, fill, outline, strokeWidth, bucket)
         val cached = bitmaps[key]
         val entry = cached ?: rasterize(key, paint) ?: return fallback()
@@ -66,13 +125,20 @@ internal class DimensionTextRasterCache {
         return true
     }
 
-    private fun fallback(): Boolean {
+    private fun fallback(reason: RasterFallback? = null): Boolean {
+        if (reason != null) details?.reject(reason)
         fallbacks++
         return false
     }
 
+    private fun reject(reason: RasterFallback): Entry? {
+        details?.reject(reason)
+        return null
+    }
+
     private fun rasterize(key: Key, paint: Paint): Entry? {
-        if (allocationFailed || attempts >= DimensionTextRasterBudget.MAX_RASTERS_PER_DRAW) return null
+        if (allocationFailed) return reject(RasterFallback.ALLOCATION_DISABLED)
+        if (attempts >= DimensionTextRasterBudget.MAX_RASTERS_PER_DRAW) return reject(RasterFallback.FRAME_LIMIT)
         // Cover stroke overhang and fallback fonts. Round out on the raster pixel grid
         // so replay preserves the same local origin and baseline used by Canvas text.
         val strokePadding = key.strokeWidth + 2f
@@ -83,24 +149,26 @@ internal class DimensionTextRasterCache {
         val bottom = ceil((metrics.bottom + padding) * key.bucket).toInt()
         val width = 2 * halfWidth
         val height = bottom - top
-        val estimate = DimensionTextRasterBudget.pixelBytes(width, height) ?: return null
-        if (!DimensionTextRasterBudget.canAdmit(entries, bytes, estimate)) return null
+        details?.observeRequest(width, height)
+        val estimate = DimensionTextRasterBudget.pixelBytes(width, height) ?: return reject(RasterFallback.SIZE_LIMIT)
+        if (!DimensionTextRasterBudget.canAdmit(entries, bytes, estimate)) return reject(RasterFallback.CACHE_BUDGET)
 
         attempts++
         val bitmap = try {
             Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         } catch (_: OutOfMemoryError) {
             allocationFailed = true
-            return null
+            return reject(RasterFallback.ALLOCATION_FAILED)
         } catch (_: IllegalArgumentException) {
             allocationFailed = true
-            return null
+            return reject(RasterFallback.ALLOCATION_FAILED)
         }
         val charged = bitmap.allocationByteCount
+        details?.observeAllocation(charged)
         if (!DimensionTextRasterBudget.canAdmit(entries, bytes, charged)) {
             // The bitmap has never been submitted to the renderer.
             bitmap.recycle()
-            return null
+            return reject(RasterFallback.ACTUAL_BUDGET)
         }
         val bounds = RectF(-halfWidth.toFloat() / key.bucket, top.toFloat() / key.bucket,
             halfWidth.toFloat() / key.bucket, bottom.toFloat() / key.bucket)

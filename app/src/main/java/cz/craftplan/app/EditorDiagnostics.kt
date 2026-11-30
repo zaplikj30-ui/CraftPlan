@@ -150,6 +150,10 @@ internal class EditorDiagnostics(
     private var textCacheEntries = 0
     private var textCacheBytes = 0
     private var textCachePeakBytes = 0
+    private var rasterDetails = DimensionRasterDetails()
+
+    fun rasterDetailsForRecording(): DimensionRasterDetails? =
+        if (recordingTime() != null) rasterDetails else null
 
     fun dimensionTextCacheFrame(entries: Int, bytes: Int, hits: Int, records: Int, fallbacks: Int) {
         if (recordingTime() == null) return
@@ -197,6 +201,7 @@ internal class EditorDiagnostics(
         textCacheEntries = 0
         textCacheBytes = 0
         textCachePeakBytes = 0
+        rasterDetails = DimensionRasterDetails()
         isolateInk = false
         targetNumbers.clear()
         metrics.reset()
@@ -541,6 +546,7 @@ internal class EditorDiagnostics(
                 " fallbacks=$textCacheFallbacks entries=$textCacheEntries charged_bytes=$textCacheBytes" +
                 " peak_charged_bytes=$textCachePeakBytes")
         }
+        rasterDetails.summary()?.let { appendLine(it) }
         appendLine(performance())
         appendLine("touches_received=$touches move_samples_skipped=$skippedMoves truncated_events=$dropped")
         appendLine("hit_misses=$hitMisses canceled_actions=$canceledActions rejected_actions=$rejectedActions")
