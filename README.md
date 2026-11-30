@@ -1270,4 +1270,4 @@ Kontrola dostupných vstupů plánu úloh pro Debug, M1 a release odhalila dalš
 
 Striktní kontrola vstupů v režimu `--dry-run` po opravě prošla pro 144 úloh, včetně vstupů pro zpracování prostředků, D8 a balení všech tří variant. Devět dotazů na výstupy jiných úloh (např. generovaný BuildConfig nebo KSP prostředky) nelze při dry runu vyhodnotit bez provedení těchto úloh. D8/R8 jsou v již ověřeném AGP `builder`. AAPT2, `apksig`, `apkzlib` a Bundletool jsou pokryté stávajícími otisky. Samotné spuštění balicích úloh, podpis, APK a Actions zůstávají NOT RUN.
 
-Lokální opakování kroku, na kterém CI skončilo, prošlo se striktním ověřováním a bez pomocného Maven repozitáře. Všech 339 JVM testů prošlo bez selhání a přeskočení. Lint měl 0 chyb, 62 varování a 11 poznámek. Nezávislá kontrola všech 13 otisků a diffu PASS.
+Lokální opakování kroku, na kterém CI skončilo, prošlo se striktním ověřováním a bez pomocného Maven repozitáře. Všech 339 JVM testů prošlo bez selhání a přeskočení. Lint měl 0 chyb, 64 varování a 11 poznámek. Nezávislá kontrola všech 13 otisků a diffu PASS.
