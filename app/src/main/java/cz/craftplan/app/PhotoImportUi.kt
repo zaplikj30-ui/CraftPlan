@@ -121,6 +121,7 @@ private val PhotoCamera.longLabel: Int get() = when (this) {
 internal fun PhotoQualityPicker(
     current: PhotoQuality, enabled: Boolean, select: (PhotoQuality) -> Unit,
     modifier: Modifier = Modifier, label: String = stringResource(R.string.photo_quality),
+    showDropdownIndicator: Boolean = false,
 ) {
     var open by remember { mutableStateOf(false) }
     val selection = stringResource(current.label)
@@ -130,7 +131,7 @@ internal fun PhotoQualityPicker(
                 contentDescription = label
                 stateDescription = selection
             }) {
-            Text(selection)
+            Text(if (showDropdownIndicator) "$selection ▾" else selection)
         }
         DropdownMenu(expanded = open && enabled, onDismissRequest = { open = false }) {
             for (quality in PhotoQuality.entries) {
@@ -180,35 +181,49 @@ internal fun PhotoImportControls(
     fun launch(camera: PhotoCamera) {
         if (camera == PhotoCamera.CRAFTPLAN) onBuiltInCapture() else onCapture()
     }
+    Button(onClick = {
+        val camera = state.photoCamera
+        if (camera == null) firstChoice = PhotoCamera.CRAFTPLAN else launch(camera)
+    }, enabled = canTakePhoto, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+        Text(stringResource(R.string.photo_camera_shoot))
+    }
     FlowRow(
-        Modifier.fillMaxWidth(), maxItemsInEachRow = 3,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        Modifier.fillMaxWidth(), maxItemsInEachRow = 2,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Button(onClick = {
-            val camera = state.photoCamera
-            if (camera == null) firstChoice = PhotoCamera.CRAFTPLAN else launch(camera)
-        }, enabled = canTakePhoto, modifier = Modifier.heightIn(min = 48.dp)) {
-            Text(stringResource(R.string.photo_camera_shoot))
-        }
-        Box {
-            val shortName = when (state.photoCamera) {
+        Column {
+            val cameraLabel = stringResource(R.string.photo_camera_type)
+            val cameraSelection = stringResource(when (state.photoCamera) {
                 PhotoCamera.CRAFTPLAN -> R.string.photo_camera_craftplan_short
                 PhotoCamera.PHONE -> R.string.photo_camera_phone_short
-                null -> R.string.photo_camera_type
-            }
-            FilledTonalButton(onClick = { cameraMenu = true }, enabled = canTakePhoto,
-                modifier = Modifier.heightIn(min = 48.dp)) {
-                Text(stringResource(shortName))
-            }
-            DropdownMenu(expanded = cameraMenu && canTakePhoto, onDismissRequest = { cameraMenu = false }) {
-                for (camera in PhotoCamera.entries) {
-                    DropdownMenuItem(text = { Text(stringResource(camera.longLabel)) },
-                        trailingIcon = { RadioButton(selected = state.photoCamera == camera, onClick = null) },
-                        onClick = { cameraMenu = false; state.choosePhotoCamera(camera) })
+                null -> R.string.photo_camera_first_choice
+            })
+            Text(cameraLabel, style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Box {
+                FilledTonalButton(onClick = { cameraMenu = true }, enabled = canTakePhoto,
+                    modifier = Modifier.heightIn(min = 48.dp).semantics {
+                        contentDescription = cameraLabel
+                        stateDescription = cameraSelection
+                    }) {
+                    Text("$cameraSelection ▾")
+                }
+                DropdownMenu(expanded = cameraMenu && canTakePhoto, onDismissRequest = { cameraMenu = false }) {
+                    for (camera in PhotoCamera.entries) {
+                        DropdownMenuItem(text = { Text(stringResource(camera.longLabel)) },
+                            trailingIcon = { RadioButton(selected = state.photoCamera == camera, onClick = null) },
+                            onClick = { cameraMenu = false; state.choosePhotoCamera(camera) })
+                    }
                 }
             }
         }
-        PhotoQualityPicker(currentQuality, canTakePhoto, { state.oneShotCameraQuality = it })
+        Column {
+            Text(stringResource(R.string.photo_quality), style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            PhotoQualityPicker(currentQuality, canTakePhoto, { state.oneShotCameraQuality = it },
+                showDropdownIndicator = true)
+        }
     }
     firstChoice?.let { selected ->
         AlertDialog(
