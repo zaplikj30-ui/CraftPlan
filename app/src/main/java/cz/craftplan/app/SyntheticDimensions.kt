@@ -6,7 +6,7 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 internal object SyntheticDimensions {
-    val counts = listOf(100, 500, 1_000, 5_000, 10_000)
+    val counts = listOf(50, 100, 500, 1_000, 5_000, 10_000)
     // The reserved namespace has UUID version 0; manually created objects use random version 4.
     private const val NAMESPACE = 0x4350535452450353L
     private const val SEED = 430024L

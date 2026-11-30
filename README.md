@@ -11,6 +11,7 @@
 - **Poslední lokální technické důkazy dle evidence opravy APK 169:** 339 JVM testů bez selhání/přeskočení, lint 0 chyb/64 varování/11 poznámek; strict ověřování PASS. APK 170 workflow SUCCESS. Pro nynější UI změnu kompilace, testy, lint a APK NOT RUN; bez GO nespouštět Actions ani sestavení.
 - **Otevřená bezpečnost:** OkHttp 4.12.1 a Okio 3.6.0 pro ML Kit jsou začleněné po izolovaném ověření. CVE-2026-129482 a fyzické ověření ML Kit/TLS zůstávají otevřené. Guava, Bouncy Castle a další nálezy jsou v plánu. [Výsledky a povinné fyzické testy](#ml-kit-digital-ink--aktualizace-okhttp-a-okio-30-11-2026).
 - **Praktické výsledky APK 170:** tři kvality/import/reopen, oba fotoaparáty, náhled/retake a reopen s kótou ve vyzkoušených scénářích PASS podle [PR #6](https://github.com/zaplikj30-ui/CraftPlan/pull/6#issuecomment-7280320779) a souvisejících záznamů. Tvrdé zavření hlášeno funkční, přesná fáze nezjištěna. Otevřeny zejména řízené chyby zápisu, diskové bariéry, plný disk, obnova po výpadku, skutečné Room migrace, rukopis/model/offline, fyzická regrese editoru, zátěž, EXIF 1–8, šířky oken a systémový přenos. Nové ovladače nabídky fyzicky NOT RUN. Bez bezpečného save/reopen a M2 zálohy s obnovou žádná nenahraditelná data.
+- **Výkon textu kót:** APK 171 ukázalo v syntetické scéně s 500 kótami nižší režii v B a C. Režim D s omezenou RenderNode cache je připravený pouze pro syntetický editor. Další krok je měření A/D na stejném výřezu. Fyzické ověření D je NOT RUN. [Výsledky APK 171 a brána A/D](#m1--rendernode-pro-text-kót-apk-171-a-testovací-režim-d-30-11-2026).
 - **Další postup:** cílené ověření bezpečnosti ukládání; poté rukopis a celková regrese editoru, výkon a kompatibilita. Nové UI ověřit při příštím samostatně schváleném APK (první volba, obě kamery, kvalita, úzké okno/větší písmo). Další ladění vzhledu a pomalý systémový picker evidovány; příčina čekání nepotvrzena. Závěrečná brána M1 podle [PR #2](https://github.com/zaplikj30-ui/CraftPlan/pull/2) zůstává otevřená.
 
 ## Rozcestník
@@ -1284,3 +1285,23 @@ Menu **Test · počet kót** v syntetickém editoru nabízí A (výchozí obrys 
 Fyzické ověření a měření A/B/C zatím NOT RUN. Změna slouží k diagnostice, optimalizace bude vycházet z výsledků.
 
 Kompilace Debug/KSP a 105 cílených JVM testů (diagnostika, scéna, geometrie a viewport) PASS, bez selhání a přeskočení. Kontrola diffu PASS. APK, Actions a emulátor NOT RUN.
+
+### M1 – RenderNode pro text kót, APK 171 a testovací režim D (30. 11. 2026)
+
+Výsledky vlastníka při 500 kótách, stejném měřítku a zapnutých poznámkách. Ruční pohyb se mezi běhy lišil. Vlastník potvrdil lepší plynulost při zjednodušeném vykreslení.
+
+| APK 171 | Maximum času Canvas | Průměr času snímku |
+| --- | ---: | ---: |
+| A · obrys a výplň | 28,07 ms | 25,81 ms |
+| B · výplň | 16,39 ms | 20,30 ms |
+| C · bez glyfů | 12,15 ms | 18,47 ms |
+
+D zaznamenává původní příkazy kreslení obrysu a výplně do RenderNode. Stejná cesta kreslí běžný pohled i lupu. Polohu, transformaci, podklad, ikony, vrstvení a hit-test řídí stávající Canvas. Klíč tvoří výsledný text včetně poznámky, obě barvy a šířka tahu. Metriky a písmo patří instanci View. Změna velikosti kóty zůstává součástí transformace Canvasu. Cache se uvolní při odpojení View nebo odchodu z D. Omezení je 2 MiB účtovaného prostoru, nejvýše 512 záznamů a 16 pokusů o nový záznam na jeden onDraw. Účtování používá odhad RenderNode s minimem 4 KiB na položku. Paměť HWUI, glyfové cache a uzly, které HWUI ještě potřebuje pro starší snímky, se měří zvlášť. Na softwarovém Canvasu, po vyčerpání rozpočtu záznamů nebo při nedostupném uzlu se kreslí přímou cestou jako v A. [Referenční analýza Perfetto](https://github.com/zaplikj30-ui/CraftPlan/pull/2#issuecomment-7289717928) · [Android 13 RenderNode](https://android.googlesource.com/platform/frameworks/base/+/android-13.0.0_r1/graphics/java/android/graphics/RenderNode.java)
+
+**Praktický test po samostatném GO k sestavení.** Použij existující menu Test, vždy stejnou dávku 50, 100 nebo 500 kót pro jeden pár A/D, stejný výřez, poznámky, barvy a nastavení. Každý režim zaznamenej samostatně a zaznamenej podmínky podle předchozího postupu A/B/C. Událost `dimension_text` umožňuje porovnat počáteční počet, měřítko a polohu. Pro D každý záznam začíná s prázdnou aplikační cache, systémová glyfová cache může zůstat zahřátá. První snímky a ustálený posun vyhodnoť odděleně. Export `dimension_text_cache` vykazuje počet sledovaných onDraw, opakovaných použití uzlů, provedených záznamů, návratů k přímému kreslení, koncový počet položek a koncový i nejvyšší účtovaný počet bajtů ze vzorků na konci onDraw. Počítá i průchody lupy. Vysoký podíl fallbacků při ustáleném posunu je důvod zkontrolovat rozsah cache před vyhodnocením výsledku.
+
+**Brána přijetí.** Alespoň tři párová opakování se střídáním pořadí A/D. Pro 500 kót požadujeme alespoň 15 % zlepšení p95 Actual SurfaceFrame nad rozptylem měření a nižší podíl zmeškaných termínů. Pro 50 a 100 kót bez opakovatelného zhoršení p95, nástupu editoru nebo PSS po opakovaném otevření. V Perfettu sleduj také Record View#draw(), Skia Prepare a AtlasTextOp. Ověř plynulost bez podrobného trasování a vizuální shodu na Androidu 13+ při rotaci textu, zoomu, v lupě, s diakritikou, zlomkem, dlouhou i skrytou poznámkou, změnou hodnoty, barvy a velikosti. Zkontroluj výběr popisku a kotev. Pokud se zlepší pouze čas záznamu Canvasu bez lepšího času snímků, D zůstane testovací. Produkční nasazení až po vyhodnocení fyzických scénářů.
+
+Fyzický obraz, chování nativní cache a srovnávací měření D jsou NOT RUN. APK, Actions a emulátor NOT RUN.
+
+Kompilace Debug/KSP a 109 cílených JVM testů PASS bez selhání nebo přeskočení. Nezávislá statická kontrola RenderNode a kontrola diffu PASS.

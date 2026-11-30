@@ -84,11 +84,14 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
         }
     // Fixed toolbar top in this View's pixels; the extra row is deliberately ignored.
     var fixedToolbarTopPx: Int? = null
+    private var dimensionTextCache: DimensionTextNodeCache? = null
+    private var dimensionTextCacheSession: Any? = null
     var dimensionTextMode = DimensionTextMode.A
         set(value) {
             val mode = value.forPhoto(photoId, BuildConfig.ENABLE_STRESS_TOOLS)
             if (field == mode) return
             field = mode
+            if (mode != DimensionTextMode.D) clearDimensionTextCache()
             invalidate()
         }
     var diagnostics: EditorDiagnostics? = null
@@ -273,7 +276,14 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
         }
     }
 
+    private fun clearDimensionTextCache() {
+        dimensionTextCache?.clear()
+        dimensionTextCache = null
+        dimensionTextCacheSession = null
+    }
+
     override fun onDetachedFromWindow() {
+        clearDimensionTextCache()
         clearDimensionGesture()
         super.onDetachedFromWindow()
     }
@@ -284,6 +294,16 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
             dimensionTextMode, scene.dimensions.size, viewport.scale, viewport.left, viewport.top,
         )
         val started = if (recorder != null) System.nanoTime() else 0L
+        if (dimensionTextMode == DimensionTextMode.D) {
+            val session = recorder?.recordingIdentity
+            if (session != null && session !== dimensionTextCacheSession) {
+                // Start each measured run with an empty application cache.
+                clearDimensionTextCache()
+                dimensionTextCacheSession = session
+            }
+            val cache = dimensionTextCache ?: DimensionTextNodeCache().also { dimensionTextCache = it }
+            cache.beginFrame()
+        }
         // AndroidView can draw on the Compose canvas without a clip at the View bounds.
         val saveCount = canvas.save()
         canvas.clipRect(0, 0, width, height)
@@ -335,6 +355,9 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
             onDrawCounts(rendered, visibleCommitted)
             it.metrics.draw(started, finished, touchInProgress)
             it.operation(DiagnosticAction.DRAW, finished - started)
+            dimensionTextCache?.let { cache ->
+                it.dimensionTextCacheFrame(cache.entries, cache.chargedBytes, cache.hits, cache.records, cache.fallbacks)
+            }
         }
     }
 
@@ -439,18 +462,11 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
             val baseline = textBounds.bottom - labelPaint.descent() - 2f * density
             canvas.save()
             canvas.translate(textBounds.centerX, baseline)
-            // Use the same cached text metrics for both rendering passes.
-            if (dimensionTextMode.drawOutline) {
-                labelPaint.color = style.labelColor.contrastArgb
-                labelPaint.style = Paint.Style.STROKE
-                labelPaint.strokeJoin = Paint.Join.ROUND
-                labelPaint.strokeWidth = 2f * density
-                canvas.drawText(label, 0f, 0f, labelPaint)
-            }
-            if (dimensionTextMode.drawFill) {
-                labelPaint.style = Paint.Style.FILL
-                labelPaint.color = style.labelColor.argb
-                canvas.drawText(label, 0f, 0f, labelPaint)
+            val fill = style.labelColor.argb
+            val outline = style.labelColor.contrastArgb
+            val strokeWidth = 2f * density
+            if (dimensionTextCache?.draw(canvas, label, labelPaint, fill, outline, strokeWidth) != true) {
+                drawDimensionText(canvas, label, labelPaint, fill, outline, strokeWidth, dimensionTextMode)
             }
             canvas.restore()
         }

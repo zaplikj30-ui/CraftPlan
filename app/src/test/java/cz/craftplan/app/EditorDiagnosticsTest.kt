@@ -11,7 +11,7 @@ class EditorDiagnosticsTest {
     fun renderPassesAreIsolatedToTheSyntheticWorkbench() {
         val workbench = PhotoId.SYNTHETIC_WORKBENCH
         val otherPhoto = PhotoId("5d4f8ad7-a760-47d1-a0cf-30cecb13a0c0")
-        assertEquals(listOf(true to true, false to true, false to false),
+        assertEquals(listOf(true to true, false to true, false to false, true to true),
             DimensionTextMode.entries.map { it.drawOutline to it.drawFill })
         for (mode in DimensionTextMode.entries) {
             assertEquals(mode, mode.forPhoto(workbench, true))
@@ -36,6 +36,26 @@ class EditorDiagnosticsTest {
         assertFalse(recorder.summary("local", null, "test", 36).contains("dimension_text_mode="))
         recorder.dimensionTextModeDrawn(DimensionTextMode.C, 100, 2f, -10f, 8f)
         assertTrue(recorder.summary("local", null, "test", 36).contains("dimension_text_mode=C"))
+    }
+
+    @Test
+    fun renderNodeCountersAggregatePerDrawAndResetBetweenSessions() {
+        val recorder = EditorDiagnostics(now = { 0L })
+        recorder.dimensionTextCacheFrame(1, 4096, 9, 9, 9)
+        recorder.start()
+        val firstSession = checkNotNull(recorder.recordingIdentity)
+        recorder.dimensionTextCacheFrame(2, 8192, 0, 2, 1)
+        recorder.dimensionTextCacheFrame(1, 4096, 3, 0, 0)
+        recorder.stop()
+        assertEquals(null, recorder.recordingIdentity)
+        recorder.dimensionTextCacheFrame(1, 4096, 9, 9, 9)
+
+        val report = recorder.export("local", null, "test", 36)
+        assertTrue(report.contains("dimension_text_cache draws=2 hits=3 records=2 fallbacks=1" +
+            " entries=1 charged_bytes=4096 peak_charged_bytes=8192"))
+        recorder.start()
+        assertTrue(checkNotNull(recorder.recordingIdentity) !== firstSession)
+        assertFalse(recorder.summary("local", null, "test", 36).contains("dimension_text_cache"))
     }
 
     @Test

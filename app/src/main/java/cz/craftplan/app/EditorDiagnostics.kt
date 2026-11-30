@@ -5,7 +5,8 @@ import java.util.UUID
 internal enum class DimensionTextMode(val drawOutline: Boolean, val drawFill: Boolean) {
     A(true, true),
     B(false, true),
-    C(false, false);
+    C(false, false),
+    D(true, true);
 
     fun forPhoto(photoId: PhotoId, stressToolsEnabled: Boolean): DimensionTextMode =
         if (stressToolsEnabled && photoId == PhotoId.SYNTHETIC_WORKBENCH) this else A
@@ -115,6 +116,7 @@ internal class EditorDiagnostics(
 
     val recording: Boolean get() = started != null && ended == null
     val hasSession: Boolean get() = started != null
+    val recordingIdentity: Any? get() = sessionIdentity.takeIf { recording }
     private var isolateInk = false
     val isolateInkCheck: Boolean get() = recording && isolateInk
 
@@ -140,6 +142,24 @@ internal class EditorDiagnostics(
     }
 
     private var dimensionTextMode: DimensionTextMode? = null
+    private var textCacheFrames = 0
+    private var textCacheHits = 0L
+    private var textCacheRecords = 0L
+    private var textCacheFallbacks = 0L
+    private var textCacheEntries = 0
+    private var textCacheBytes = 0
+    private var textCachePeakBytes = 0
+
+    fun dimensionTextCacheFrame(entries: Int, bytes: Int, hits: Int, records: Int, fallbacks: Int) {
+        if (recordingTime() == null) return
+        textCacheFrames++
+        textCacheHits += hits
+        textCacheRecords += records
+        textCacheFallbacks += fallbacks
+        textCacheEntries = entries
+        textCacheBytes = bytes
+        textCachePeakBytes = maxOf(textCachePeakBytes, bytes)
+    }
 
     fun dimensionTextModeDrawn(mode: DimensionTextMode, count: Int, scale: Float, left: Float, top: Float) {
         if (dimensionTextMode == mode) return
@@ -169,6 +189,13 @@ internal class EditorDiagnostics(
         ended = null
         events.clear()
         dimensionTextMode = null
+        textCacheFrames = 0
+        textCacheHits = 0
+        textCacheRecords = 0
+        textCacheFallbacks = 0
+        textCacheEntries = 0
+        textCacheBytes = 0
+        textCachePeakBytes = 0
         isolateInk = false
         targetNumbers.clear()
         metrics.reset()
@@ -507,6 +534,11 @@ internal class EditorDiagnostics(
         appendLine("scenario=synthetic_workbench device=$device android_api=$sdk elapsed_ms=${elapsedMs()}")
         appendLine(lastScene ?: "scene_sample=NA")
         dimensionTextMode?.let { appendLine("dimension_text_mode=${it.name}") }
+        if (textCacheFrames > 0) {
+            appendLine("dimension_text_cache draws=$textCacheFrames hits=$textCacheHits records=$textCacheRecords" +
+                " fallbacks=$textCacheFallbacks entries=$textCacheEntries charged_bytes=$textCacheBytes" +
+                " peak_charged_bytes=$textCachePeakBytes")
+        }
         appendLine(performance())
         appendLine("touches_received=$touches move_samples_skipped=$skippedMoves truncated_events=$dropped")
         appendLine("hit_misses=$hitMisses canceled_actions=$canceledActions rejected_actions=$rejectedActions")

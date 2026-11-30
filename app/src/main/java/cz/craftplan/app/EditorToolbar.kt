@@ -836,6 +836,7 @@ private fun StressToolbarMenu(state: PhotoEditorState) {
                     DimensionTextMode.A -> R.string.diagnostic_dimension_text_a
                     DimensionTextMode.B -> R.string.diagnostic_dimension_text_b
                     DimensionTextMode.C -> R.string.diagnostic_dimension_text_c
+                    DimensionTextMode.D -> R.string.diagnostic_dimension_text_d
                 }
                 DropdownMenuItem(
                     text = { Text(stringResource(label)) },
