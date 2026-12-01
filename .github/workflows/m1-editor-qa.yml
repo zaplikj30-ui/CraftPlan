@@ -1,0 +1,96 @@
+name: CraftPlan M1 - editor QA
+
+on:
+  push:
+    branches: [m1/first-dimension]
+
+permissions:
+  contents: read
+
+jobs:
+  qa:
+    if: github.run_attempt == 1 && (github.event.head_commit.message == '[test m1 quick]' || github.event.head_commit.message == '[test m1 android]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    concurrency:
+      group: craftplan-m1-editor-qa
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Record revision and scope
+        shell: bash
+        env:
+          REQUEST: ${{ github.event.head_commit.message }}
+        run: |
+          mkdir -p emulator-report
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          printf '%s\n' "$GITHUB_SHA" > emulator-report/revision.txt
+          printf '%s\n' "$REQUEST" > emulator-report/scope.txt
+      - name: Require actual Android test sources
+        if: github.event.head_commit.message == '[test m1 android]'
+        shell: bash
+        run: |
+          test -d app/src/androidTest
+          test -n "$(find app/src/androidTest -type f \( -name '*.kt' -o -name '*.java' \) -print -quit)"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: platform-tools
+      - name: Install Android SDK
+        shell: bash
+        run: sdkmanager --install "platforms;android-37.1" "build-tools;36.0.0"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: false
+      - name: QUICK - JVM regression tests and lint
+        if: github.event.head_commit.message == '[test m1 quick]'
+        shell: bash
+        run: |
+          ./gradlew --no-daemon --no-build-cache --max-workers=2 -Dorg.gradle.jvmargs='-Xmx4g -XX:MaxMetaspaceSize=1g' :app:testDebugUnitTest :app:lintDebug
+          python3 .github/scripts/check-m1-qa-results.py app/build/test-results/testDebugUnitTest
+      - name: ANDROID - build disposable debug and test packages
+        if: github.event.head_commit.message == '[test m1 android]'
+        shell: bash
+        run: ./gradlew --no-daemon --no-build-cache --max-workers=2 -Dorg.gradle.jvmargs='-Xmx4g -XX:MaxMetaspaceSize=1g' :app:assembleDebug :app:assembleDebugAndroidTest
+      - name: ANDROID - install emulator and API 35 image
+        if: github.event.head_commit.message == '[test m1 android]'
+        shell: bash
+        run: |
+          sdkmanager --install emulator 'system-images;android-35;google_apis;x86_64' 2>&1 | tee emulator-report/sdk.log
+          test -x "$ANDROID_HOME/emulator/emulator"
+          test -f "$ANDROID_HOME/system-images/android-35/google_apis/x86_64/package.xml"
+          test -s "$ANDROID_HOME/system-images/android-35/google_apis/x86_64/system.img"
+      - name: ANDROID - install verified host runtime
+        if: github.event.head_commit.message == '[test m1 android]'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libpulse0 libasound2t64 libgl1 libegl1 libvulkan1 libnss3 libdbus-1-3 \
+            libx11-6 libxext6 libxi6 libxrender1 libxrandr2 libxcb1 libxcb-cursor0 \
+            libxkbcommon0 libxkbcommon-x11-0
+          ldconfig -p > emulator-report/host-libraries.txt
+          grep -F 'libpulse.so.0 ' emulator-report/host-libraries.txt
+      - name: ANDROID - run tests on fresh emulator
+        if: github.event.head_commit.message == '[test m1 android]'
+        shell: bash
+        run: bash .github/scripts/probe-m1-emulator.sh --editor-qa
+      - name: Retain reports only (no APK publication)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: CraftPlan-M1-editor-QA-${{ github.sha }}
+          path: |
+            emulator-report/
+            app/build/test-results/testDebugUnitTest/
+            app/build/reports/tests/testDebugUnitTest/
+            app/build/reports/lint-results-debug.*
+            app/build/outputs/androidTest-results/connected/
+            app/build/reports/androidTests/connected/
+          if-no-files-found: error
+          retention-days: 7

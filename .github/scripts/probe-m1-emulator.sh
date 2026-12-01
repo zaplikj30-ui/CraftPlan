@@ -1,6 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+case "${1:-}" in
+  '') ;;
+  --editor-qa) ;;
+  *) echo 'Unknown emulator probe mode'; exit 2 ;;
+esac
+(( $# <= 1 )) || exit 2
+
 report=emulator-report
 emulator="$ANDROID_HOME/emulator/emulator"
 adb="$ANDROID_HOME/platform-tools/adb"
@@ -87,4 +94,13 @@ timeout 25 "$adb" shell perfetto -o /data/misc/perfetto-traces/craftplan-probe.p
 "$adb" pull /data/misc/perfetto-traces/craftplan-probe.pftrace "$report/"
 test -s "$report/craftplan-probe.pftrace"
 echo 'Perfetto capture PASS'
+
+# Opt-in only; the original probe still runs without building the app.
+if [[ ${1:-} == --editor-qa ]]; then
+  status=0
+  ./gradlew --no-daemon --no-build-cache --max-workers=2 -Dorg.gradle.jvmargs='-Xmx4g -XX:MaxMetaspaceSize=1g' :app:connectedDebugAndroidTest 2>&1 | tee "$report/android-test.log" || status=$?
+  timeout 30 "$adb" logcat -d -v threadtime >"$report/android-logcat.txt" 2>&1 || true
+  (( status == 0 )) || exit "$status"
+  python3 .github/scripts/check-m1-qa-results.py app/build/outputs/androidTest-results/connected
+fi
 (cd "$report" && sha256sum ./*.txt ./*.pftrace > SHA256SUMS)
