@@ -1,6 +1,7 @@
 package cz.craftplan.app
 
 import java.util.ArrayDeque
+
 /** Aggregate-only, main-thread probe. No document IDs, text, coordinates or media. */
 internal enum class ProbeScope { PHOTO, SYNTHETIC, CLOSED }
 internal enum class ProbePhase { IDLE, PAN, ZOOM, OTHER, UNKNOWN }
@@ -13,8 +14,8 @@ internal class EditorPerformanceProbe(private val now: () -> Long = System::nano
         var deadlines = 0L
         var misses = 0L
 
-        fun add(ns: Long, deadline: Long = -1) {
-            if (ns <= 0) return
+        fun add(ns: Long, deadline: Long = -1, includeZero: Boolean = false) {
+            if (ns < 0 || (ns == 0L && !includeZero)) return
             count++
             total += ns
             max = maxOf(max, ns)
@@ -24,8 +25,49 @@ internal class EditorPerformanceProbe(private val now: () -> Long = System::nano
             }
         }
 
-        fun report() = "samples=$count mean_ms=${if (count > 0) total / count.toDouble() / 1e6 else "NA"}" +
-            " max_ms=${if (count > 0) max / 1e6 else "NA"} deadlines=$deadlines misses=${if (deadlines > 0) misses else "NA"}"
+        fun durationReport() = "samples=$count mean_ms=${if (count > 0) total / count.toDouble() / 1e6 else "NA"}" +
+            " max_ms=${if (count > 0) max / 1e6 else "NA"}"
+
+        fun report() = durationReport() + " deadlines=$deadlines misses=${if (deadlines > 0) misses else "NA"}"
+    }
+
+    // Fixed-size aggregates, allocated once per session, not per callback.
+    private class FrameStages {
+        private val gpu = Timing()
+        private val uiWait = Timing()
+        private val input = Timing()
+        private val animation = Timing()
+        private val layout = Timing()
+        private val draw = Timing()
+        private val sync = Timing()
+        private val command = Timing()
+        private val swap = Timing()
+
+        fun add(gpuNs: Long, uiWaitNs: Long, inputNs: Long, animationNs: Long, layoutNs: Long,
+                drawNs: Long, syncNs: Long, commandNs: Long, swapNs: Long) {
+            // Android reports -1 for unavailable metrics; zero is a valid duration.
+            gpu.add(gpuNs, includeZero = true)
+            uiWait.add(uiWaitNs, includeZero = true)
+            input.add(inputNs, includeZero = true)
+            animation.add(animationNs, includeZero = true)
+            layout.add(layoutNs, includeZero = true)
+            draw.add(drawNs, includeZero = true)
+            sync.add(syncNs, includeZero = true)
+            command.add(commandNs, includeZero = true)
+            swap.add(swapNs, includeZero = true)
+        }
+
+        fun appendReport(out: StringBuilder, scope: String) {
+            out.appendLine("gpu_$scope ${gpu.durationReport()}")
+            out.appendLine("ui_wait_$scope ${uiWait.durationReport()}")
+            out.appendLine("input_$scope ${input.durationReport()}")
+            out.appendLine("animation_$scope ${animation.durationReport()}")
+            out.appendLine("layout_$scope ${layout.durationReport()}")
+            out.appendLine("display_list_draw_$scope ${draw.durationReport()}")
+            out.appendLine("render_sync_$scope ${sync.durationReport()}")
+            out.appendLine("command_issue_$scope ${command.durationReport()}")
+            out.appendLine("swap_buffers_$scope ${swap.durationReport()}")
+        }
     }
 
     private class SampleRange {
@@ -58,6 +100,8 @@ internal class EditorPerformanceProbe(private val now: () -> Long = System::nano
         val cpu = ProbePhase.entries.associateWith { Timing() }
         val window = ProbePhase.entries.associateWith { Timing() }
         val windowAll = Timing()
+        val stages = ProbePhase.entries.associateWith { FrameStages() }
+        val stagesAll = FrameStages()
         var listener: Boolean? = null
         var lostCallbacks = 0L
         var msdf = 0L
@@ -68,6 +112,7 @@ internal class EditorPerformanceProbe(private val now: () -> Long = System::nano
         val pss = SampleRange()
         val javaHeap = SampleRange()
         val nativeHeap = SampleRange()
+        val graphics = SampleRange()
     }
 
     private val sessions = ArrayDeque<Session>()
@@ -126,7 +171,10 @@ internal class EditorPerformanceProbe(private val now: () -> Long = System::nano
 
     fun listener(id: Long, available: Boolean) { active(id)?.listener = available }
 
-    fun frame(id: Long, total: Long, deadline: Long, dropped: Int, vsync: Long) {
+    fun frame(id: Long, total: Long, deadline: Long, dropped: Int, vsync: Long,
+              gpuNs: Long = -1, uiWaitNs: Long = -1, inputNs: Long = -1, animationNs: Long = -1,
+              layoutNs: Long = -1, drawNs: Long = -1, syncNs: Long = -1, commandNs: Long = -1,
+              swapNs: Long = -1) {
         val session = active(id) ?: return
         if (!session.performance || (vsync > 0 && vsync < session.started)) return
         session.lostCallbacks += dropped.coerceAtLeast(0)
@@ -137,28 +185,34 @@ internal class EditorPerformanceProbe(private val now: () -> Long = System::nano
         val phase = if (vsync <= 0) ProbePhase.UNKNOWN else
             session.markers.lastOrNull { it.time <= vsync }?.phase ?: ProbePhase.UNKNOWN
         session.window.getValue(phase).add(total, deadline)
+        session.stagesAll.add(gpuNs, uiWaitNs, inputNs, animationNs, layoutNs, drawNs, syncNs, commandNs, swapNs)
+        session.stages.getValue(phase).add(gpuNs, uiWaitNs, inputNs, animationNs, layoutNs, drawNs, syncNs, commandNs, swapNs)
     }
 
-    fun memory(id: Long, pssKb: Long, javaBytes: Long, nativeBytes: Long) {
+    fun memory(id: Long, pssKb: Long, javaBytes: Long, nativeBytes: Long, graphicsKb: Long = -1) {
         val session = active(id) ?: return
         if (!session.memory) return
         session.pss.add(pssKb)
         session.javaHeap.add(javaBytes)
         session.nativeHeap.add(nativeBytes)
+        session.graphics.add(graphicsKb)
     }
 
     fun export(): String = buildString {
-        appendLine("CraftPlan editor performance aggregates v1")
+        appendLine("CraftPlan editor performance aggregates v2")
         appendLine("discarded_old_sessions=$discarded max_retained_sessions=32")
         appendLine("CPU=onDraw elapsed; window=activity FrameMetrics, not presentation. Gesture attribution uses intended vsync and input phase; UNKNOWN when unavailable.")
-        appendLine("Memory values are sampled estimates, not true peaks. PSS and heap figures overlap and must not be added. GPU memory=NA. Mesh charged bytes exclude temporary/native/GPU copies.")
+        appendLine("Frame stages are Android FrameMetrics durations, may overlap, and must not be added. GPU duration is per activity frame, not GPU utilization or isolated shader time; -1 is unavailable, zero is reported as zero.")
+        appendLine("Memory values are sampled estimates, not true peaks. PSS, heap and graphics figures may overlap and must not be added. PSS source=Debug.MemoryInfo.totalPss (Debug.getPss fallback). graphics_reported_kb=Android summary.graphics, potentially incomplete or zero on some devices; not dedicated VRAM or total GPU memory. Mesh charged bytes exclude temporary/native/GPU copies.")
         for (s in sessions) {
             appendLine("session=${s.id} scope=${s.scope.name} mode=${s.mode?.name ?: "NA"} performance=${s.performance} ram=${s.memory} duration_ms=${((s.ended ?: now()) - s.started).coerceAtLeast(0) / 1_000_000} count_initial=${s.initialCount} count_last=${s.lastCount} count_max=${s.maxCount}")
             if (s.performance) {
                 appendLine("window listener=${s.listener ?: "NA"} lost_callbacks=${s.lostCallbacks} ${s.windowAll.report()}")
+                s.stagesAll.appendReport(this, "ALL")
                 for (p in ProbePhase.entries) {
                     appendLine("cpu_${p.name} ${s.cpu.getValue(p).report()}")
                     appendLine("window_${p.name} ${s.window.getValue(p).report()}")
+                    s.stages.getValue(p).appendReport(this, p.name)
                 }
                 appendLine("text_draws msdf=${s.msdf} canvas=${s.canvas}")
             }
@@ -166,6 +220,7 @@ internal class EditorPerformanceProbe(private val now: () -> Long = System::nano
             appendLine("pss_kb ${s.pss.report()}")
             appendLine("java_heap_bytes ${s.javaHeap.report()}")
             appendLine("native_heap_bytes ${s.nativeHeap.report()}")
+            appendLine("graphics_reported_kb ${s.graphics.report()}")
         }
     }
 }

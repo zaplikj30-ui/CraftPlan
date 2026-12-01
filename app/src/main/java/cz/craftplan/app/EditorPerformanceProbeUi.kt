@@ -27,7 +27,16 @@ internal fun EditorPerformanceProbeEffects(state: PhotoEditorState, window: Wind
         DisposableEffect(window, id) {
             val listener = Window.OnFrameMetricsAvailableListener { _, frame, dropped ->
                 probe.frame(id, frame.getMetric(FrameMetrics.TOTAL_DURATION), frame.getMetric(FrameMetrics.DEADLINE),
-                    dropped, frame.getMetric(FrameMetrics.INTENDED_VSYNC_TIMESTAMP))
+                    dropped, frame.getMetric(FrameMetrics.INTENDED_VSYNC_TIMESTAMP),
+                    gpuNs = frame.getMetric(FrameMetrics.GPU_DURATION),
+                    uiWaitNs = frame.getMetric(FrameMetrics.UNKNOWN_DELAY_DURATION),
+                    inputNs = frame.getMetric(FrameMetrics.INPUT_HANDLING_DURATION),
+                    animationNs = frame.getMetric(FrameMetrics.ANIMATION_DURATION),
+                    layoutNs = frame.getMetric(FrameMetrics.LAYOUT_MEASURE_DURATION),
+                    drawNs = frame.getMetric(FrameMetrics.DRAW_DURATION),
+                    syncNs = frame.getMetric(FrameMetrics.SYNC_DURATION),
+                    commandNs = frame.getMetric(FrameMetrics.COMMAND_ISSUE_DURATION),
+                    swapNs = frame.getMetric(FrameMetrics.SWAP_BUFFERS_DURATION))
             }
             val registered = try {
                 window.addOnFrameMetricsAvailableListener(listener, Handler(Looper.getMainLooper()))
@@ -43,11 +52,16 @@ internal fun EditorPerformanceProbeEffects(state: PhotoEditorState, window: Wind
             while (true) {
                 val sample = withContext(Dispatchers.Default) {
                     val runtime = Runtime.getRuntime()
-                    val pss = runCatching { Debug.getPss().toLong() }.getOrNull()?.takeIf { it > 0 } ?: -1L
+                    // One detailed process sample off the UI thread, not per frame.
+                    val info = runCatching { Debug.MemoryInfo().also { Debug.getMemoryInfo(it) } }.getOrNull()
+                    val pss = info?.totalPss?.toLong()?.takeIf { it > 0 }
+                        ?: runCatching { Debug.getPss().toLong() }.getOrNull()?.takeIf { it > 0 } ?: -1L
+                    val graphics = runCatching { info?.getMemoryStat("summary.graphics")?.toLongOrNull() }
+                        .getOrNull()?.takeIf { it >= 0 } ?: -1L
                     val native = runCatching { Debug.getNativeHeapAllocatedSize() }.getOrNull() ?: -1L
-                    longArrayOf(pss, runtime.totalMemory() - runtime.freeMemory(), native)
+                    longArrayOf(pss, runtime.totalMemory() - runtime.freeMemory(), native, graphics)
                 }
-                probe.memory(id, sample[0], sample[1], sample[2])
+                probe.memory(id, sample[0], sample[1], sample[2], sample[3])
                 delay(2_000)
             }
         }

@@ -32,6 +32,58 @@ class EditorPerformanceProbeTest {
     }
 
     @Test
+    fun gpuAndStagesSeparateGesturesAndMissingFromZero() {
+        var clock = 1_000_000L
+        val probe = EditorPerformanceProbe { clock }
+        val id = probe.start(ProbeScope.PHOTO, DimensionTextMode.F, true, true, 200)
+        clock++
+        probe.phase(id, ProbePhase.PAN)
+        probe.frame(id, 20_000_000, 10_000_000, 0, clock,
+            gpuNs = 8_000_000, uiWaitNs = 0, drawNs = 4_000_000, commandNs = 1_000_000)
+        probe.frame(id, 10_000_000, 10_000_000, 0, clock,
+            gpuNs = 0, uiWaitNs = -1, drawNs = -1)
+        clock++
+        probe.phase(id, ProbePhase.ZOOM)
+        probe.frame(id, 15_000_000, 10_000_000, 0, clock, gpuNs = 3_000_000, syncNs = 2_000_000)
+        probe.frame(id, 15_000_000, 10_000_000, 0, clock, gpuNs = -1)
+        probe.memory(id, 1000, 100, 200, graphicsKb = -1)
+        probe.memory(id, 1001, 101, 201, graphicsKb = 0)
+        probe.memory(id, 1002, 102, 202, graphicsKb = 400)
+        val report = probe.export()
+        assertTrue(report.contains("gpu_PAN samples=2 mean_ms=4.0 max_ms=8.0"))
+        assertTrue(report.contains("gpu_ZOOM samples=1 mean_ms=3.0 max_ms=3.0"))
+        assertTrue(report.contains("gpu_ALL samples=3"))
+        assertTrue(report.contains("gpu_IDLE samples=0 mean_ms=NA max_ms=NA"))
+        assertTrue(report.contains("ui_wait_PAN samples=1 mean_ms=0.0 max_ms=0.0"))
+        assertTrue(report.contains("display_list_draw_PAN samples=1 mean_ms=4.0 max_ms=4.0"))
+        assertTrue(report.contains("render_sync_ZOOM samples=1 mean_ms=2.0 max_ms=2.0"))
+        assertTrue(report.contains("graphics_reported_kb samples=2 first=0 last=400 sampled_max=400"))
+    }
+
+    @Test
+    fun ignoresStaleGpuSamplesAndKeepsMemoryOnlySessionsSeparate() {
+        var clock = 100L
+        val probe = EditorPerformanceProbe { clock }
+        val a = probe.start(ProbeScope.PHOTO, DimensionTextMode.A, true, true, 20)
+        clock++
+        val f = probe.start(ProbeScope.PHOTO, DimensionTextMode.F, true, true, 20)
+        probe.frame(a, 100, 100, 0, clock, gpuNs = 999_000_000)
+        probe.frame(f, 100, 100, 0, clock - 1, gpuNs = 999_000_000)
+        probe.memory(a, 1, 1, 1, graphicsKb = 999999)
+        probe.memory(f, 1, 1, 1)
+        val report = probe.export()
+        assertFalse(report.contains("999.0"))
+        assertFalse(report.contains("999999"))
+        assertTrue(report.contains("graphics_reported_kb NA"))
+        val closed = probe.start(ProbeScope.CLOSED, null, false, true, 0)
+        probe.frame(closed, 100, 100, 0, clock, gpuNs = 999_000_000)
+        probe.memory(closed, 10, 20, 30, graphicsKb = 40)
+        val closedReport = probe.export().substringAfter("scope=CLOSED")
+        assertFalse(closedReport.contains("gpu_ALL"))
+        assertTrue(closedReport.contains("graphics_reported_kb samples=1 first=40 last=40 sampled_max=40"))
+    }
+
+    @Test
     fun boundsHistoryAndCanClearWhileMemoryEnabled() {
         var time = 1L
         val probe = EditorPerformanceProbe { time++ }
