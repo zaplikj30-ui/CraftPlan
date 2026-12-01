@@ -24,7 +24,7 @@ internal class EditorPerformanceProbe(private val now: () -> Long = System::nano
         }
 
         fun report() = "samples=$count mean_ms=${if (count > 0) total / count.toDouble() / 1e6 else "NA"}" +
-            " max_ms=${if (count > 0) max / 1e6 else "NA"} deadlines=$deadlines misses=$misses"
+            " max_ms=${if (count > 0) max / 1e6 else "NA"} deadlines=$deadlines misses=${if (deadlines > 0) misses else "NA"}"
     }
 
     private class SampleRange {

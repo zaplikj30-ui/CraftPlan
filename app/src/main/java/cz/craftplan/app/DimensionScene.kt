@@ -58,7 +58,8 @@ internal data class DimensionScene(
         return copy(dimensions = manual + batch, selectedId = selectedId?.takeIf { id -> manual.any { it.id == id } })
     }
 
-    private fun accepts(dimension: PhotoDimension): Boolean = dimension.photoId == photoId
+    private fun accepts(dimension: PhotoDimension): Boolean =
+        dimension.photoId == photoId && !SyntheticDimensions.isTransient(dimension)
 }
 
 internal data class DimensionTarget(

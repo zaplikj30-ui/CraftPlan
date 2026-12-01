@@ -14,6 +14,8 @@ internal object SyntheticDimensions {
     private const val NAMESPACE = 0x4350535452450353L
     private const val SEED = 430024L
 
+    fun isTransient(dimension: PhotoDimension): Boolean = dimension.id.mostSignificantBits == TRANSIENT_NAMESPACE
+
     fun owns(dimension: PhotoDimension): Boolean =
         dimension.photoId == PhotoId.SYNTHETIC_WORKBENCH && dimension.id.mostSignificantBits == NAMESPACE
 

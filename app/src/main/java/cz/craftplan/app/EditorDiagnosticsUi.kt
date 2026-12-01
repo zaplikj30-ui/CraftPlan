@@ -74,7 +74,7 @@ internal fun DiagnosticsRecordingEffects(state: PhotoEditorState, window: Window
             val pssKb = withContext(Dispatchers.Default) { Debug.getPss().takeIf { it > 0 } }
             val runtime = Runtime.getRuntime()
             diagnostics.sample(
-                state.scene.dimensions.size, state.showNotes, state.lastDrawnObjects, state.visibleDrawCandidates,
+                state.scene.dimensions.size + state.testOverlay.size, state.showNotes, state.lastDrawnObjects, state.visibleDrawCandidates,
                 runtime.totalMemory() - runtime.freeMemory(), pssKb, context.display.refreshRate,
             )
             delay(2_000)

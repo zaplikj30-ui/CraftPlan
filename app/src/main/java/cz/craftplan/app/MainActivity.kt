@@ -198,6 +198,11 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        editorState.setTestProbeForeground(true)
+    }
+
     override fun onResume() {
         super.onResume()
         // A previously empty external output may receive bytes after an interruption.
@@ -250,6 +255,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        editorState.setTestProbeForeground(false)
         // The explicitly launched document picker may cover the whole Activity.
         // Preserve only that bounded recording; ordinary backgrounding still stops it.
         if (!isChangingConfigurations &&
@@ -1059,6 +1065,13 @@ internal class PhotoEditorState(application: Application) : AndroidViewModel(app
     var testProbeSessionId by mutableStateOf(0L)
         private set
     var pendingPerformanceExport: String? = null
+    private var testProbeForeground = false
+
+    fun setTestProbeForeground(active: Boolean) {
+        if (!BuildConfig.ENABLE_STRESS_TOOLS || testProbeForeground == active) return
+        testProbeForeground = active
+        refreshTestProbeSession()
+    }
 
     fun updateTestPerformanceEnabled(enabled: Boolean) {
         if (!BuildConfig.ENABLE_STRESS_TOOLS || testPerformanceEnabled == enabled) return
@@ -1081,6 +1094,11 @@ internal class PhotoEditorState(application: Application) : AndroidViewModel(app
 
     private fun refreshTestProbeSession() {
         if (!BuildConfig.ENABLE_STRESS_TOOLS) return
+        if (!testProbeForeground) {
+            testProbe.stop()
+            testProbeSessionId = 0L
+            return
+        }
         val owner = currentPhoto?.id?.takeIf { photo != null }
         val scope = when (owner) {
             null -> ProbeScope.CLOSED
@@ -1197,12 +1215,19 @@ internal class PhotoEditorState(application: Application) : AndroidViewModel(app
             try {
                 val batch = withContext(Dispatchers.Default) {
                     val context = currentCoroutineContext()
-                    SyntheticDimensions.generateTransient(owner, count) { context.ensureActive() }
+                    // Refuse a new stress allocation under reported system memory pressure.
+                    val memory = android.app.ActivityManager.MemoryInfo()
+                    getApplication<Application>().getSystemService(android.app.ActivityManager::class.java)
+                        ?.getMemoryInfo(memory)
+                    if (memory.lowMemory) null else SyntheticDimensions.generateTransient(owner, count) { context.ensureActive() }
                 }
                 if (epoch == testOverlayEpoch && currentPhoto?.id == owner && photo != null &&
                     scene.photoId == owner) {
-                    testOverlay = batch
-                    refreshTestProbeSession()
+                    if (batch == null) testOverlayFailed = true
+                    else {
+                        testOverlay = batch
+                        refreshTestProbeSession()
+                    }
                 }
             } catch (canceled: CancellationException) {
                 throw canceled
@@ -1909,7 +1934,7 @@ private fun SamplePhoto(
                 view.editable = editable
                 view.testProbeSessionId = toolbarState.testProbeSessionId
                 view.testProbe = toolbarState.testProbe.takeIf {
-                    BuildConfig.ENABLE_STRESS_TOOLS && (toolbarState.testPerformanceEnabled || toolbarState.testRamEnabled)
+                    BuildConfig.ENABLE_STRESS_TOOLS && toolbarState.testProbeSessionId != 0L
                 }
                 view.dimensionTextMode = toolbarState.dimensionTextMode
                 view.onDrawCounts = onDrawCounts

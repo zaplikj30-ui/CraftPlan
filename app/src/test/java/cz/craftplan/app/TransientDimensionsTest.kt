@@ -13,8 +13,16 @@ class TransientDimensionsTest {
             val second = SyntheticDimensions.generateTransient(owner, 200)
             assertEquals(first, second)
             assertEquals(200, first.map { it.id }.toSet().size)
-            assertTrue(first.all { it.photoId == owner && !SyntheticDimensions.owns(it) })
-            assertTrue(DimensionScene(photoId = owner).dimensions.isEmpty())
+            assertTrue(first.all { it.photoId == owner && SyntheticDimensions.isTransient(it) && !SyntheticDimensions.owns(it) })
+            val scene = DimensionScene(photoId = owner).prepareSingle()
+            assertEquals(scene, scene.create(first.first()))
+            assertTrue(scene.dimensions.isEmpty())
+            if (owner == PhotoId.SYNTHETIC_WORKBENCH) {
+                var rejected = false
+                try { scene.replaceSynthetic(first) }
+                catch (_: IllegalArgumentException) { rejected = true }
+                assertTrue(rejected)
+            }
         }
     }
 

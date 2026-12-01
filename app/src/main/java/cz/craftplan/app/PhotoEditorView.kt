@@ -204,10 +204,12 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
     // Render-only list. Hit testing and callbacks still traverse scene.dimensions exclusively.
     var testOverlay = emptyList<PhotoDimension>()
         set(value) {
-            val next = if (BuildConfig.ENABLE_STRESS_TOOLS && value.all { it.photoId == photoId }) value else emptyList()
-            if (field === next || field.isEmpty() && next.isEmpty()) return
+            if (field === value) return
+            val next = if (BuildConfig.ENABLE_STRESS_TOOLS &&
+                value.all { it.photoId == photoId && SyntheticDimensions.isTransient(it) }) value else emptyList()
+            if (field.isEmpty() && next.isEmpty()) return
             field = next
-            updateDimensionLabels()
+            updateTestLabels()
             invalidate()
         }
     var labelsLocked = false
@@ -243,7 +245,7 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
             if (changedContent) {
                 val recorder = activeDiagnostics
                 val started = if (recorder != null) System.nanoTime() else 0L
-                updateDimensionLabels()
+                updateDimensionLabels(updateOverlay = false)
                 viewport.updateContentBounds(value.dimensions, 24f * density)
                 recorder?.let {
                     val elapsed = System.nanoTime() - started
@@ -320,6 +322,7 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
     override fun onWindowVisibilityChanged(visibility: Int) {
         super.onWindowVisibilityChanged(visibility)
         if (visibility != VISIBLE) {
+            testProbe?.phase(testProbeSessionId, ProbePhase.IDLE)
             if (touchInProgress) recordGestureCancellation()
             touchInProgress = false
             clearDimensionGesture()
@@ -350,7 +353,7 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
     override fun onDraw(canvas: Canvas) {
         val recorder = activeDiagnostics
         recorder?.dimensionTextModeDrawn(
-            dimensionTextMode, scene.dimensions.size, viewport.scale, viewport.left, viewport.top,
+            dimensionTextMode, scene.dimensions.size + testOverlay.size, viewport.scale, viewport.left, viewport.top,
         )
         val probe = testProbe
         val probeId = testProbeSessionId
@@ -433,7 +436,7 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
         }
         canvas.restoreToCount(saveCount)
         if (probe != null) {
-            val atlas = if (dimensionTextMode == DimensionTextMode.F && msdfAtlasResource.isInitialized()) msdfAtlas else null
+            val atlas = if (msdfAtlasResource.isInitialized()) msdfAtlas else null
             probe.draw(probeId, dimensionTextMode, phase, started, System.nanoTime() - started,
                 scene.dimensions.size + testOverlay.size, if (dimensionTextMode == DimensionTextMode.F) atlasHits else 0,
                 canvasTextDraws, atlas?.entries ?: 0, atlas?.meshChargedBytes ?: 0, atlas?.atlasBytes ?: 0)
@@ -651,9 +654,18 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
         density * dimensionStrokeScale(style), viewport.dimensionOutlineWidth, anchorRadius(style), density,
     )
 
-    private fun updateDimensionLabels() {
+    private fun updateDimensionLabels(updateOverlay: Boolean = true) {
         labels = scene.dimensions.associate { it.id to dimensionLabel(it) }
+        if (updateOverlay) updateTestLabels()
+        else updateRenderLabels()
+    }
+
+    private fun updateTestLabels() {
         testLabels = testOverlay.associate { it.id to dimensionLabel(it) }
+        updateRenderLabels()
+    }
+
+    private fun updateRenderLabels() {
         renderLabels = if (testLabels.isEmpty()) labels else labels + testLabels
     }
 

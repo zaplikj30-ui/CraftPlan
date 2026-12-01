@@ -43,8 +43,9 @@ internal fun EditorPerformanceProbeEffects(state: PhotoEditorState, window: Wind
             while (true) {
                 val sample = withContext(Dispatchers.Default) {
                     val runtime = Runtime.getRuntime()
-                    val pss = Debug.getPss().toLong().takeIf { it > 0 } ?: -1L
-                    longArrayOf(pss, runtime.totalMemory() - runtime.freeMemory(), Debug.getNativeHeapAllocatedSize())
+                    val pss = runCatching { Debug.getPss().toLong() }.getOrNull()?.takeIf { it > 0 } ?: -1L
+                    val native = runCatching { Debug.getNativeHeapAllocatedSize() }.getOrNull() ?: -1L
+                    longArrayOf(pss, runtime.totalMemory() - runtime.freeMemory(), native)
                 }
                 probe.memory(id, sample[0], sample[1], sample[2])
                 delay(2_000)
