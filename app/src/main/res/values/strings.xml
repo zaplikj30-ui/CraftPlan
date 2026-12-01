@@ -140,6 +140,8 @@
     <string name="editor_settings_help_section">Nápověda</string>
     <string name="editor_settings_toolbar_hints">Krátká nápověda ikon</string>
     <string name="editor_settings_toolbar_hints_detail">Zobrazovat popisky po stisknutí ikon nástrojových lišt.</string>
+    <string name="editor_settings_msdf">Testovat popisky MSDF</string>
+    <string name="editor_settings_msdf_detail">Platí pro aktuálně otevřenou fotografii. Po zavření se obnoví standardní vykreslování.</string>
     <string name="editor_settings_toolbar_section">Nástrojové lišty</string>
     <string name="editor_settings_toolbar_reset">Obnovit výchozí rozložení ikon</string>
     <string name="toolbar_move_direct_hint">Přímé posouvání zapnuto</string>

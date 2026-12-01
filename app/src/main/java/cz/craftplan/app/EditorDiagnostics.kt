@@ -19,7 +19,7 @@ internal enum class DimensionTextMode(val drawOutline: Boolean, val drawFill: Bo
     val usesAtlas: Boolean get() = this == H || this == I
 
     fun forPhoto(photoId: PhotoId, stressToolsEnabled: Boolean): DimensionTextMode =
-        if (stressToolsEnabled && photoId == PhotoId.SYNTHETIC_WORKBENCH) this else A
+        if (stressToolsEnabled && (photoId == PhotoId.SYNTHETIC_WORKBENCH || this == F)) this else A
 }
 
 internal enum class DiagnosticAction {

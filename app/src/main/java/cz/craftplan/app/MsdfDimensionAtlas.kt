@@ -48,7 +48,7 @@ internal fun msdfThresholds(textPx: Float, effectivePx: Float, strokeWidth: Floa
     return if (edge + outline < .35f) MsdfThresholds(edge, outline) else null
 }
 
-/** Synthetic-only access to the immutable RGB atlas and its bundled reference font. */
+/** Opt-in access to the immutable RGB atlas and its bundled reference font. */
 internal class MsdfDimensionAtlas private constructor(
     private val bitmap: Bitmap,
     val typeface: Typeface,

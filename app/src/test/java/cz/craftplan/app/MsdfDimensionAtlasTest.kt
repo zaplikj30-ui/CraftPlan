@@ -41,13 +41,14 @@ class MsdfDimensionAtlasTest {
     }
 
     @Test
-    fun pairedFontAndRendererAreRestrictedToSyntheticWorkbench() {
+    fun onlyMsdfCanBeOptedInOnOrdinaryPhotosAndOnlyInTestBuilds() {
         for (mode in listOf(DimensionTextMode.F, DimensionTextMode.F_REFERENCE)) {
             assertTrue(mode.usesMsdfFont)
             assertEquals(mode, mode.forPhoto(PhotoId.SYNTHETIC_WORKBENCH, true))
             assertEquals(DimensionTextMode.A, mode.forPhoto(PhotoId.SYNTHETIC_WORKBENCH, false))
-            assertEquals(DimensionTextMode.A,
-                mode.forPhoto(PhotoId("5d4f8ad7-a760-47d1-a0cf-30cecb13a0c0"), true))
+            val ordinary = PhotoId("5d4f8ad7-a760-47d1-a0cf-30cecb13a0c0")
+            assertEquals(DimensionTextMode.A, mode.forPhoto(ordinary, false))
+            assertEquals(if (mode == DimensionTextMode.F) mode else DimensionTextMode.A, mode.forPhoto(ordinary, true))
         }
     }
 }

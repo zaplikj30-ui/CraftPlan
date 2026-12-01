@@ -949,6 +949,7 @@ internal class PhotoEditorState(application: Application) : AndroidViewModel(app
         gestureEditing = false
         photo = null
         currentPhoto = null
+        dimensionTextMode = DimensionTextMode.A
         clearTestAppearances()
         storageDiagnostic = null
         scene = DimensionScene()
