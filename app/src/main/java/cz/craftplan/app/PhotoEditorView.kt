@@ -453,7 +453,8 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
         canvas.restoreToCount(saveCount)
         if (probe != null) {
             val atlas = if (msdfAtlasResource.isInitialized()) msdfAtlas else null
-            frameRenderDetails?.finishFrame(visibleCommitted)
+            frameRenderDetails?.finishFrame(visibleCommitted,
+                if (dimensionTextMode == DimensionTextMode.F && canvas.isHardwareAccelerated) atlas?.uniformWritesThisFrame ?: 0 else 0)
             probe.draw(probeId, dimensionTextMode, phase, started, System.nanoTime() - started,
                 scene.dimensions.size + testOverlay.size, if (dimensionTextMode == DimensionTextMode.F) atlasHits else 0,
                 canvasTextDraws, atlas?.entries ?: 0, atlas?.meshChargedBytes ?: 0, atlas?.atlasBytes ?: 0,

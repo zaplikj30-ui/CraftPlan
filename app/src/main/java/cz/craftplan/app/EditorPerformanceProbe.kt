@@ -211,12 +211,13 @@ internal class EditorPerformanceProbe(private val now: () -> Long = System::nano
     }
 
     fun export(): String = buildString {
-        appendLine("CraftPlan editor performance aggregates v4")
+        appendLine("CraftPlan editor performance aggregates v5")
         appendLine("discarded_old_sessions=$discarded max_retained_sessions=32")
         appendLine("CPU=onDraw elapsed; window=activity FrameMetrics, not presentation. Gesture attribution uses intended vsync and input phase; UNKNOWN when unavailable.")
         appendLine("Frame stages are Android FrameMetrics durations, may overlap, and must not be added. GPU duration is per activity frame, not GPU utilization or isolated shader time; -1 is unavailable, zero is reported as zero.")
         appendLine("Memory values are sampled estimates, not true peaks. PSS, heap and graphics figures may overlap and must not be added. PSS source=Debug.MemoryInfo.totalPss (Debug.getPss fallback). graphics_reported_kb=Android summary.graphics, potentially incomplete or zero on some devices; not dedicated VRAM or total GPU memory. Mesh charged bytes exclude temporary/native/GPU copies.")
         appendLine("Render details: per onDraw input phase, not FrameMetrics presentation; visible_committed counts main-view objects passing existing culling, not actual unoccluded pixels. Label candidates and MSDF outcomes include magnifier redraws; label_px is effective text size, not glyph bounds. Outcomes only for F, one per attempted text label; no content or coordinates. The 192 px histogram boundary remains fixed for comparison; SIZE_ABOVE uses the configured msdf_max_px.")
+        appendLine("MSDF uniform writes: actual setter calls in completed uniform-update batches, including any later failed draw; partial failed updates excluded. Not native allocation counts.")
         for (s in sessions) {
             appendLine("session=${s.id} scope=${s.scope.name} mode=${s.mode?.name ?: "NA"} performance=${s.performance} ram=${s.memory} duration_ms=${((s.ended ?: now()) - s.started).coerceAtLeast(0) / 1_000_000} count_initial=${s.initialCount} count_last=${s.lastCount} count_max=${s.maxCount} msdf_max_px=${s.msdfRange?.maxPx ?: "NA"} zoom_limit=${s.zoomLimit?.maxRelative ?: "NA"}")
             if (s.performance) {

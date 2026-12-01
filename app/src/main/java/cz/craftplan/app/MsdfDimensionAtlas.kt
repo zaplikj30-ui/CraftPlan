@@ -45,6 +45,9 @@ internal class MsdfDimensionAtlas private constructor(
     private data class Mesh(val position: FloatArray, val texture: FloatArray)
     private val meshes = MsdfMeshCache<Mesh>()
     private val paint = Paint()
+    private val uniformState = MsdfUniformState()
+    var uniformWritesThisFrame = 0
+        private set
     private var shaderFailed = false
     private val shader by lazy {
         runCatching {
@@ -62,9 +65,15 @@ internal class MsdfDimensionAtlas private constructor(
     val bytes: Int get() = atlasBytes + meshChargedBytes
     val needsAnotherFrame: Boolean get() = meshes.needsAnotherFrame
 
-    fun beginFrame() = meshes.beginFrame()
+    fun beginFrame() {
+        uniformWritesThisFrame = 0
+        meshes.beginFrame()
+    }
 
-    fun clearMeshes() = meshes.clear()
+    fun clearMeshes() {
+        uniformState.invalidate()
+        meshes.clear()
+    }
 
     fun supports(label: String): Boolean = supportsVectorDimensionText(label) && label.all(glyphs::containsKey)
 
@@ -78,10 +87,9 @@ internal class MsdfDimensionAtlas private constructor(
         return try {
             val mesh = meshes[label] ?: prepareMesh(label, textPx)
                 ?: return meshes.lastRejection ?: MsdfDrawOutcome.MESH_BUILD_UNAVAILABLE
-            effect.setFloatUniform("smoothing", thresholds.smoothing)
-            effect.setFloatUniform("outlineWidth", thresholds.outline)
-            effect.setColorUniform("fillColor", fill)
-            effect.setColorUniform("outlineColor", outline)
+            uniformWritesThisFrame += uniformState.update(thresholds.smoothing, thresholds.outline, fill, outline,
+                { name, value -> effect.setFloatUniform(name, value) },
+                { name, value -> effect.setColorUniform(name, value) })
             paint.shader = effect
             canvas.drawVertices(Canvas.VertexMode.TRIANGLES, mesh.position.size, mesh.position, 0,
                 mesh.texture, 0, null, 0, null, 0, 0, paint)
