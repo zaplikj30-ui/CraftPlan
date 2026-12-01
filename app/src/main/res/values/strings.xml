@@ -339,4 +339,6 @@
     <string name="ink_discard_question">Zahodit dosud nerozpoznané tahy? Již zadaný text zůstane zachován.</string>
     <string name="test_msdf_extended_title">Rozšířený rozsah MSDF</string>
     <string name="test_msdf_extended_detail">Zapnuto: do 2 048 px. Vypnuto: původních 192 px. Pouze srovnávací test; volba platí do restartu procesu.</string>
+    <string name="test_reduced_zoom_title">Omezit přiblížení na 24×</string>
+    <string name="test_reduced_zoom_detail">Zapnuto: 24× oproti celé fotografii. Vypnuto: původních 64×. Lupa beze změny; volba platí do restartu procesu.</string>
 </resources>

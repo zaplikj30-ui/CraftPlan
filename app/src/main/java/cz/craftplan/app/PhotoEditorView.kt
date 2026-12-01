@@ -30,6 +30,11 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
     private val viewport = photoDimensions(media.width, media.height, media.storedOrientation).let { (w, h) ->
         PhotoViewport(w, h)
     }
+    fun updateZoomLimit(limit: EditorZoomLimit) {
+        if (viewport.zoomLimit == limit) return
+        viewport.updateZoomLimit(limit)
+        invalidate()
+    }
     private val photoBounds = RectF()
     private val paint = Paint(Paint.FILTER_BITMAP_FLAG)
     private val dimensionSegments = FloatArray(28)

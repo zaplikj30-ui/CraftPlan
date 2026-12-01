@@ -45,6 +45,7 @@ android {
         // Debug QA keeps its A baseline; the signed M1 workbench defaults to F.
         buildConfigField("boolean", "DEFAULT_MSDF_ENABLED", "false")
         buildConfigField("boolean", "DEFAULT_EXTENDED_MSDF_RANGE", "false")
+        buildConfigField("boolean", "DEFAULT_REDUCED_EDITOR_ZOOM", "false")
         buildConfigField("int", "M1_BUILD_NUMBER", "0")
     }
 
@@ -64,6 +65,7 @@ android {
             initWith(debugBuildType)
             buildConfigField("boolean", "DEFAULT_MSDF_ENABLED", "true")
             buildConfigField("boolean", "DEFAULT_EXTENDED_MSDF_RANGE", "true")
+            buildConfigField("boolean", "DEFAULT_REDUCED_EDITOR_ZOOM", "true")
             buildConfigField("int", "M1_BUILD_NUMBER", (verifiedBuildNumber ?: 0).toString())
             signingConfig = m1Signing
             matchingFallbacks += "debug"

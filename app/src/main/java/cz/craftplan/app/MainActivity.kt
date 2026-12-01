@@ -1046,6 +1046,17 @@ internal class PhotoEditorState(application: Application) : AndroidViewModel(app
         private set
     val msdfTextRange get() = if (testExtendedMsdfRange) MsdfTextRange.EXTENDED else MsdfTextRange.LEGACY
 
+    var testReducedZoom by mutableStateOf(BuildConfig.DEFAULT_REDUCED_EDITOR_ZOOM)
+        private set
+    val editorZoomLimit get() = if (testReducedZoom) EditorZoomLimit.REDUCED else EditorZoomLimit.LEGACY
+
+    fun updateTestReducedZoom(enabled: Boolean) {
+        if (!BuildConfig.ENABLE_STRESS_TOOLS || testReducedZoom == enabled) return
+        if (diagnosticsRecording) stopDiagnostics()
+        testReducedZoom = enabled
+        refreshTestProbeSession()
+    }
+
     fun updateTestExtendedMsdfRange(enabled: Boolean) {
         if (!BuildConfig.ENABLE_STRESS_TOOLS || testExtendedMsdfRange == enabled) return
         if (diagnosticsRecording) stopDiagnostics()
@@ -1121,7 +1132,8 @@ internal class PhotoEditorState(application: Application) : AndroidViewModel(app
         testProbeSessionId = testProbe.start(scope, dimensionTextMode.takeIf { owner != null },
             testPerformanceEnabled && owner != null, testRamEnabled,
             if (owner == null) 0 else scene.dimensions.size + testOverlay.size,
-            msdfRange = msdfTextRange.takeIf { owner != null })
+            msdfRange = msdfTextRange.takeIf { owner != null },
+            zoomLimit = editorZoomLimit.takeIf { owner != null })
     }
 
     var diagnosticsEnabled by mutableStateOf(false)
@@ -1950,6 +1962,7 @@ private fun SamplePhoto(
                 view.testProbe = toolbarState.testProbe.takeIf {
                     BuildConfig.ENABLE_STRESS_TOOLS && toolbarState.testProbeSessionId != 0L
                 }
+                view.updateZoomLimit(toolbarState.editorZoomLimit)
                 view.msdfTextRange = toolbarState.msdfTextRange
                 view.dimensionTextMode = toolbarState.dimensionTextMode
                 view.onDrawCounts = onDrawCounts

@@ -92,7 +92,7 @@ internal class EditorPerformanceProbe(private val now: () -> Long = System::nano
     private class Session(
         val id: Long, val scope: ProbeScope, val mode: DimensionTextMode?, val started: Long,
         val performance: Boolean, val memory: Boolean, val initialCount: Int,
-        val msdfRange: MsdfTextRange?,
+        val msdfRange: MsdfTextRange?, val zoomLimit: EditorZoomLimit?,
     ) {
         var ended: Long? = null
         var lastCount = initialCount
@@ -125,10 +125,10 @@ internal class EditorPerformanceProbe(private val now: () -> Long = System::nano
     val hasResults get() = sessions.isNotEmpty()
 
     fun start(scope: ProbeScope, mode: DimensionTextMode?, performance: Boolean, memory: Boolean, count: Int,
-              msdfRange: MsdfTextRange? = null): Long {
+              msdfRange: MsdfTextRange? = null, zoomLimit: EditorZoomLimit? = null): Long {
         stop()
         if (!performance && !memory) return 0L
-        val session = Session(++serial, scope, mode, now(), performance, memory, count, msdfRange)
+        val session = Session(++serial, scope, mode, now(), performance, memory, count, msdfRange, zoomLimit)
         if (sessions.size >= 32) {
             sessions.removeFirst()
             discarded++
@@ -218,7 +218,7 @@ internal class EditorPerformanceProbe(private val now: () -> Long = System::nano
         appendLine("Memory values are sampled estimates, not true peaks. PSS, heap and graphics figures may overlap and must not be added. PSS source=Debug.MemoryInfo.totalPss (Debug.getPss fallback). graphics_reported_kb=Android summary.graphics, potentially incomplete or zero on some devices; not dedicated VRAM or total GPU memory. Mesh charged bytes exclude temporary/native/GPU copies.")
         appendLine("Render details: per onDraw input phase, not FrameMetrics presentation; visible_committed counts main-view objects passing existing culling, not actual unoccluded pixels. Label candidates and MSDF outcomes include magnifier redraws; label_px is effective text size, not glyph bounds. Outcomes only for F, one per attempted text label; no content or coordinates. The 192 px histogram boundary remains fixed for comparison; SIZE_ABOVE uses the configured msdf_max_px.")
         for (s in sessions) {
-            appendLine("session=${s.id} scope=${s.scope.name} mode=${s.mode?.name ?: "NA"} performance=${s.performance} ram=${s.memory} duration_ms=${((s.ended ?: now()) - s.started).coerceAtLeast(0) / 1_000_000} count_initial=${s.initialCount} count_last=${s.lastCount} count_max=${s.maxCount} msdf_max_px=${s.msdfRange?.maxPx ?: "NA"}")
+            appendLine("session=${s.id} scope=${s.scope.name} mode=${s.mode?.name ?: "NA"} performance=${s.performance} ram=${s.memory} duration_ms=${((s.ended ?: now()) - s.started).coerceAtLeast(0) / 1_000_000} count_initial=${s.initialCount} count_last=${s.lastCount} count_max=${s.maxCount} msdf_max_px=${s.msdfRange?.maxPx ?: "NA"} zoom_limit=${s.zoomLimit?.maxRelative ?: "NA"}")
             if (s.performance) {
                 appendLine("window listener=${s.listener ?: "NA"} lost_callbacks=${s.lostCallbacks} ${s.windowAll.report()}")
                 s.stagesAll.appendReport(this, "ALL")

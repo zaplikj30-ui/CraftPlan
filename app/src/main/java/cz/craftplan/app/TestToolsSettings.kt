@@ -33,6 +33,8 @@ internal fun TestToolsSettings(state: PhotoEditorState) {
         stringResource(R.string.editor_settings_msdf_detail), state.testMsdfEnabled, state::updateTestMsdfEnabled)
     TestToolSwitch(stringResource(R.string.test_msdf_extended_title),
         stringResource(R.string.test_msdf_extended_detail), state.testExtendedMsdfRange, state::updateTestExtendedMsdfRange)
+    TestToolSwitch(stringResource(R.string.test_reduced_zoom_title),
+        stringResource(R.string.test_reduced_zoom_detail), state.testReducedZoom, state::updateTestReducedZoom)
     TestToolSwitch(stringResource(R.string.test_performance_title),
         stringResource(R.string.test_performance_detail), state.testPerformanceEnabled, state::updateTestPerformanceEnabled)
     TestToolSwitch(stringResource(R.string.test_ram_title),

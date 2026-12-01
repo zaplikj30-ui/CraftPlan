@@ -3,6 +3,9 @@ package cz.craftplan.app
 import kotlin.math.hypot
 import kotlin.math.log2
 
+/** Separate test cap; the approved visual scale curve is independent. */
+internal enum class EditorZoomLimit(val maxRelative: Float) { LEGACY(64f), REDUCED(24f) }
+
 /**
  * Maps image coordinates to the viewport for display. Lengths and document coordinates
  * are independent of this transform.
@@ -21,6 +24,17 @@ internal class PhotoViewport(private val imageWidth: Int, private val imageHeigh
     private var minV = 0f
     private var maxV = 1f
     private var handleMargin = 0f
+    var zoomLimit = EditorZoomLimit.LEGACY
+        private set
+
+    /** Keep the current center anchor when lowering the cap on an open photo. */
+    fun updateZoomLimit(limit: EditorZoomLimit) {
+        if (zoomLimit == limit) return
+        zoomLimit = limit
+        if (width > 0 && height > 0 && scale > photoFitScale * limit.maxRelative) {
+            transform(width / 2f, height / 2f, width / 2f, height / 2f)
+        }
+    }
 
     fun updateContentBounds(dimension: PhotoDimension?, handleMargin: Float) {
         updateContentBounds(listOfNotNull(dimension), handleMargin)
@@ -50,22 +64,22 @@ internal class PhotoViewport(private val imageWidth: Int, private val imageHeigh
         private set
 
     private val dimensionZoomProgress: Float
-        get() = log2((scale / photoFitScale).coerceIn(1f, MAX_ZOOM)) / log2(MAX_ZOOM)
+        get() = log2((scale / photoFitScale).coerceIn(1f, VISUAL_ZOOM_REFERENCE)) / log2(VISUAL_ZOOM_REFERENCE)
 
-    /** Visual stroke size only: at photo fit 0.8x, at maximum zoom the unchanged 2x. */
+    /** Visual stroke size only: 0.8x at fit, 2x at the original 64x reference. */
     val dimensionStrokeScale: Float
         get() = 0.8f + 1.2f * dimensionZoomProgress
 
-    /** Additional shortening of the end ticks at fit, disappearing at maximum zoom. */
+    /** Additional shortening of the end ticks at fit, disappearing at the original 64x reference. */
     val dimensionTickScale: Float
         get() = 0.8f + 0.2f * dimensionZoomProgress
 
-    /** Yellow stroke width relative to stroke density; unchanged at maximum zoom. */
+    /** Yellow stroke width relative to stroke density; unchanged at the same relative zoom. */
     val dimensionFillWidth: Float
         get() = 1.7f + 0.3f * dimensionZoomProgress
 
     /** Black under-stroke: at fit, 15% less yellow and 25% more border per side.
-     *  The total width stays almost unchanged (2.95 instead of 3), and is 4 at maximum zoom.
+     *  The total width stays almost unchanged (2.95 instead of 3), and is 4 at the 64x reference.
      */
     val dimensionOutlineWidth: Float
         get() = 2.95f + 1.05f * dimensionZoomProgress
@@ -148,7 +162,7 @@ internal class PhotoViewport(private val imageWidth: Int, private val imageHeigh
         // If an edit removes an overhang, keep a previously valid hand-set zoom
         // until the user zooms back into the new range.
         val minScale = minOf(scale, contentFitScale * MIN_ZOOM)
-        val nextScale = (scale * factor).coerceIn(minScale, photoFitScale * MAX_ZOOM)
+        val nextScale = (scale * factor).coerceIn(minScale, photoFitScale * zoomLimit.maxRelative)
         val ratio = nextScale.toDouble() / scale
         val requestedLeft = (toX - (fromX - left) * ratio).toFloat()
         val requestedTop = (toY - (fromY - top) * ratio).toFloat()
@@ -232,7 +246,7 @@ internal class PhotoViewport(private val imageWidth: Int, private val imageHeigh
 
     private companion object {
         const val MIN_ZOOM = 0.25f
-        const val MAX_ZOOM = 64f
+        const val VISUAL_ZOOM_REFERENCE = 64f
         const val WORKSPACE_RESERVE_SCREENS = 3.0
     }
 }

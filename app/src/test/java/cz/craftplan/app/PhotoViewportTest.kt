@@ -8,6 +8,72 @@ import org.junit.Test
 
 class PhotoViewportTest {
     @Test
+    fun reducedZoomKeepsTheOriginalVisualCurveAtEqualZoom() {
+        val legacy = PhotoViewport(4000, 3000)
+        val reduced = PhotoViewport(4000, 3000)
+        reduced.updateZoomLimit(EditorZoomLimit.REDUCED)
+        for (factor in listOf(1f, 2f, 8f, 16f, 24f)) {
+            for (viewport in listOf(legacy, reduced)) {
+                viewport.fit(1200, 900)
+                viewport.transform(600f, 450f, 600f, 450f, factor)
+            }
+            assertEquals(legacy.scale, reduced.scale, 0.00001f)
+            assertEquals(legacy.dimensionLabelScale, reduced.dimensionLabelScale, 0.00001f)
+            assertEquals(legacy.dimensionStrokeScale, reduced.dimensionStrokeScale, 0.00001f)
+            assertEquals(legacy.dimensionTickScale, reduced.dimensionTickScale, 0.00001f)
+            assertEquals(legacy.dimensionFillWidth, reduced.dimensionFillWidth, 0.00001f)
+            assertEquals(legacy.dimensionOutlineWidth, reduced.dimensionOutlineWidth, 0.00001f)
+        }
+    }
+
+    @Test
+    fun reducedZoomClampsAroundCenterAndSurvivesRotationAndToggle() {
+        val viewport = PhotoViewport(4000, 3000)
+        viewport.fit(1200, 900)
+        viewport.transform(750f, 300f, 600f, 450f, 100f)
+        val focus = requireNotNull(viewport.toPhotoAnchor(600f, 450f))
+        viewport.updateZoomLimit(EditorZoomLimit.REDUCED)
+        assertEquals(7.2f, viewport.scale, 0.00001f)
+        fun checkFocus(x: Float, y: Float) {
+            val actual = requireNotNull(viewport.toPhotoAnchor(x, y))
+            assertEquals(focus.u, actual.u, 0.00001f)
+            assertEquals(focus.v, actual.v, 0.00001f)
+        }
+        checkFocus(600f, 450f)
+        viewport.transform(600f, 450f, 600f, 450f, 100f)
+        assertEquals(7.2f, viewport.scale, 0.00001f)
+        checkFocus(600f, 450f)
+        viewport.resize(900, 1200)
+        assertEquals(5.4f, viewport.scale, 0.00001f)
+        checkFocus(450f, 600f)
+        viewport.updateZoomLimit(EditorZoomLimit.LEGACY)
+        assertEquals(5.4f, viewport.scale, 0.00001f)
+        checkFocus(450f, 600f)
+        viewport.transform(450f, 600f, 450f, 600f, 100f)
+        assertEquals(14.4f, viewport.scale, 0.00001f)
+        checkFocus(450f, 600f)
+        viewport.updateZoomLimit(EditorZoomLimit.REDUCED)
+        viewport.fit(900, 1200)
+        viewport.transform(450f, 600f, 450f, 600f, 0.0001f)
+        assertEquals(0.225f * 0.25f, viewport.scale, 0.00001f)
+    }
+
+    @Test
+    fun reducedZoomPreservesFitOfOutsideAnchors() {
+        val viewport = PhotoViewport(1000, 1000)
+        viewport.updateZoomLimit(EditorZoomLimit.REDUCED)
+        val dimension = PhotoDimension(UUID.randomUUID(), PhotoId.SYNTHETIC_WORKBENCH,
+            PhotoAnchor(-2f, 0.5f), PhotoAnchor(3f, 0.5f))
+        viewport.updateContentBounds(dimension, 24f)
+        viewport.fit(600, 600)
+        assertEquals(24f, viewport.screenX(dimension.start), 0.001f)
+        assertEquals(576f, viewport.screenX(dimension.end), 0.001f)
+        viewport.transform(300f, 300f, 300f, 300f, 1000f)
+        assertEquals(14.4f, viewport.scale, 0.00001f)
+        assertEquals(14.4f, viewport.dimensionLabelScale, 0.00001f)
+    }
+
+    @Test
     fun photoDestinationMatchesCanonicalAnchorsAtFitZoomAndReopen() {
         for (orientation in 1..8) {
             val (width, height) = photoDimensions(4001, 3001, orientation)
