@@ -185,6 +185,20 @@ jobs:
             if [[ -f "$report" ]]; then cp "$report" motion-recovered/; fi
           done
           cp "$source/SHA256SUMS" "$source"/label-parity-*.png motion-recovered/
+          tool="$RUNNER_TEMP/perfetto.zip"
+          curl --fail --location --silent --show-error --max-time 90 https://github.com/google/perfetto/releases/download/v59.1/linux-amd64.zip -o "$tool"
+          echo "7deb8c2572c6ae7ec80cd719d388041079827b0c44a1659694d5d88faa4f501e  $tool" | sha256sum -c -
+          unzip -q "$tool" linux-amd64/trace_processor_shell -d "$RUNNER_TEMP"
+          tp="$RUNNER_TEMP/linux-amd64/trace_processor_shell"
+          chmod +x "$tp"
+          raw="$source/craftplan-editor-qa.pftrace"
+          "$tp" query --format csv "$raw" "$(cat .github/scripts/m1-motion-slices.sql)" >motion-recovered/trace-slices.csv
+          "$tp" query --format csv "$raw" "SELECT name, idx, severity, source, value FROM stats WHERE value != 0 AND severity IN ('data_loss','error')" >motion-recovered/trace-health.csv
+          trace_status=0
+          python3 .github/scripts/check-m1-motion-trace.py "$tp" "$source" full I >motion-recovered/trace-validation.log 2>&1 || trace_status=$?
+          printf '%s\n' "$trace_status" >motion-recovered/trace-validation-status.txt
+          cp "$source/trace-markers.csv" motion-recovered/
+          (cd motion-recovered && sha256sum trace-slices.csv trace-health.csv trace-markers.csv trace-validation* >> SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
           name: CraftPlan-M1-recovered-glyph-timings
