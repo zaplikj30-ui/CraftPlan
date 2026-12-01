@@ -11,7 +11,7 @@ class EditorDiagnosticsTest {
     fun renderPassesAreIsolatedToTheSyntheticWorkbench() {
         val workbench = PhotoId.SYNTHETIC_WORKBENCH
         val otherPhoto = PhotoId("5d4f8ad7-a760-47d1-a0cf-30cecb13a0c0")
-        assertEquals(listOf(true to true, false to true, false to false, true to true, true to true),
+        assertEquals(listOf(true to true, false to true, false to false, true to true, true to true, true to true),
             DimensionTextMode.entries.map { it.drawOutline to it.drawFill })
         for (mode in DimensionTextMode.entries) {
             assertEquals(mode, mode.forPhoto(workbench, true))
@@ -95,6 +95,23 @@ class EditorDiagnosticsTest {
         assertTrue(report.contains("software_canvas=0 unsupported_scale=2 size_limit=1 cache_budget=0 frame_limit=0"))
         recorder.start()
         assertFalse(recorder.summary("local", null, "test", 36).contains("dimension_text_raster_details"))
+    }
+
+    @Test
+    fun vectorCacheReportsGestureHitsWithoutClaimingMemoryBytes() {
+        val recorder = EditorDiagnostics(now = { 0L })
+        recorder.start()
+        recorder.dimensionTextModeDrawn(DimensionTextMode.G, 20, 1f, 0f, 0f)
+        recorder.dimensionVectorFrame(2, 3, 2, 1, duringGesture = false)
+        recorder.dimensionVectorFrame(2, 5, 0, 4, duringGesture = true)
+        val report = recorder.export("local", null, "test", 35)
+        assertTrue(report.contains("dimension_text_paths draws=2 hits=8 builds=2 fallbacks=5 entries=2 gesture_hits=5"))
+        assertFalse(report.contains("charged_bytes="))
+
+        recorder.start()
+        recorder.dimensionTextModeDrawn(DimensionTextMode.G, 20, 1f, 0f, 0f)
+        recorder.dimensionVectorFrame(1, 3, 1, 0, duringGesture = false)
+        assertTrue(recorder.summary("local", null, "test", 35).contains("gesture_hits=0"))
     }
 
     @Test

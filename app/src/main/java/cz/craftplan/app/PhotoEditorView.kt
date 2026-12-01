@@ -84,6 +84,7 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
     private var dimensionTextCache: DimensionTextNodeCache? = null
     private var dimensionTextCacheSession: Any? = null
     private var dimensionTextRasterCache: DimensionTextRasterCache? = null
+    private var dimensionTextPathCache: DimensionTextPathCache? = null
     var dimensionTextMode = DimensionTextMode.A
         set(value) {
             val mode = value.forPhoto(photoId, BuildConfig.ENABLE_STRESS_TOOLS)
@@ -279,6 +280,7 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
         dimensionTextCache = null
         // HWUI may still hold references in a submitted display list. Never recycle drawn bitmaps.
         dimensionTextRasterCache = null
+        dimensionTextPathCache = null
         dimensionTextCacheSession = null
     }
 
@@ -294,7 +296,9 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
             dimensionTextMode, scene.dimensions.size, viewport.scale, viewport.left, viewport.top,
         )
         val started = if (recorder != null) System.nanoTime() else 0L
-        if (dimensionTextMode == DimensionTextMode.D || dimensionTextMode == DimensionTextMode.E) {
+        if (dimensionTextMode == DimensionTextMode.D || dimensionTextMode == DimensionTextMode.E ||
+            dimensionTextMode == DimensionTextMode.G
+        ) {
             val session = recorder?.recordingIdentity
             if (session != null && session !== dimensionTextCacheSession) {
                 // Start each measured run with an empty application cache.
@@ -304,9 +308,12 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
             if (dimensionTextMode == DimensionTextMode.D) {
                 val cache = dimensionTextCache ?: DimensionTextNodeCache().also { dimensionTextCache = it }
                 cache.beginFrame()
-            } else {
+            } else if (dimensionTextMode == DimensionTextMode.E) {
                 val cache = dimensionTextRasterCache ?: DimensionTextRasterCache().also { dimensionTextRasterCache = it }
                 cache.beginFrame(recorder?.rasterDetailsForRecording())
+            } else {
+                val cache = dimensionTextPathCache ?: DimensionTextPathCache().also { dimensionTextPathCache = it }
+                cache.beginFrame()
             }
         }
         // AndroidView can draw on the Compose canvas without a clip at the View bounds.
@@ -365,6 +372,9 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
             }
             dimensionTextRasterCache?.let { cache ->
                 it.dimensionTextCacheFrame(cache.entries, cache.bytes, cache.hits, cache.rasterizations, cache.fallbacks)
+            }
+            dimensionTextPathCache?.let { cache ->
+                it.dimensionVectorFrame(cache.entries, cache.hits, cache.builds, cache.fallbacks, touchInProgress)
             }
         }
     }
@@ -474,6 +484,8 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
                 DimensionTextMode.D -> dimensionTextCache?.draw(canvas, label, labelPaint, fill, outline, strokeWidth)
                 DimensionTextMode.E -> dimensionTextRasterCache?.draw(canvas, label, labelPaint, fill, outline,
                     strokeWidth, labelScale * if (inMagnifier) MAGNIFIER_ZOOM else 1f)
+                DimensionTextMode.G -> dimensionTextPathCache?.draw(canvas, label, labelPaint, fill, outline,
+                    strokeWidth, labelPaint.textSize * labelScale * if (inMagnifier) MAGNIFIER_ZOOM else 1f)
                 else -> false
             }
             if (cached != true) {

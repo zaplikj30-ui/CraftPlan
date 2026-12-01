@@ -3,6 +3,8 @@
 set -euo pipefail
 adb=$1
 report=$2
+candidate=${CRAFTPLAN_MOTION_CANDIDATE:-C}
+[[ "$candidate" == C || "$candidate" == G ]]
 [[ $("$adb" shell getprop ro.kernel.qemu | tr -d '\r') == 1 ]]
 tool_dir=$(mktemp -d)
 trap 'rm -rf "$tool_dir"' EXIT
@@ -32,9 +34,12 @@ run_scope() {
 buffers { size_kb: 65536 fill_policy: RING_BUFFER }
 duration_ms: $duration
 write_into_file: true
-file_write_period_ms: 1000
+file_write_period_ms: 500
+flush_period_ms: 1000
 max_file_size_bytes: 268435456
 data_sources { config { name: "linux.ftrace" ftrace_config {
+  buffer_size_kb: 4096
+  drain_period_ms: 100
   ftrace_events: "sched/sched_switch"
   ftrace_events: "sched/sched_waking"
   ftrace_events: "ftrace/print"
@@ -53,6 +58,7 @@ CONFIG
     -PcraftplanAndroidQa=true -Pandroid.enableAdditionalTestOutput=true \
     -Pandroid.testInstrumentationRunnerArguments.craftplanDisposableQa=true \
     "-Pandroid.testInstrumentationRunnerArguments.craftplanMotionScope=$scope" \
+    "-Pandroid.testInstrumentationRunnerArguments.craftplanMotionCandidate=$candidate" \
     "-Pandroid.testInstrumentationRunnerArguments.class=cz.craftplan.app.EditorRuntimeQaTest#referenceMotionMatrix" \
     :app:connectedDebugAndroidTest 2>&1 | tee "$out/android-test.log" || status=$?
   timeout 25 "$adb" shell perfetto --attach="$session" --stop 2>&1 | tee "$out/trace-stop.log" || stop_status=$?
@@ -68,10 +74,10 @@ CONFIG
     [[ ${#matches[@]} == 1 ]] || { echo "Missing/ambiguous $scope $file"; return 1; }
     cp -- "${matches[0]}" "$out/$file"
   done
-  python3 .github/scripts/check-m1-motion-results.py "$out" "$scope"
-  python3 .github/scripts/check-m1-motion-trace.py "$tp" "$out" "$scope"
-  (cd "$out" && sha256sum cases.csv frames.csv diagnostics.txt window-summary.json craftplan-editor-qa.pftrace trace-markers.csv > SHA256SUMS)
-  echo "PASS: $scope motion evidence"
+  python3 .github/scripts/check-m1-motion-results.py "$out" "$scope" "$candidate"
+  python3 .github/scripts/check-m1-motion-trace.py "$tp" "$out" "$scope" "$candidate"
+  (cd "$out" && sha256sum cases.csv frames.csv diagnostics.txt window-summary.json craftplan-editor-qa.pftrace trace-markers.csv trace-health.csv trace-health-status.txt > SHA256SUMS)
+  echo "PASS: $scope Window FrameMetrics and marker gates; Perfetto health $(cat "$out/trace-health-status.txt")"
 }
 run_scope smoke 180000
 # No second boot, no repeated regression suite; proceed only after all smoke gates.

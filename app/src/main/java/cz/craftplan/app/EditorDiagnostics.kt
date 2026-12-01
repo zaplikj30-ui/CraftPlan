@@ -7,7 +7,8 @@ internal enum class DimensionTextMode(val drawOutline: Boolean, val drawFill: Bo
     B(false, true),
     C(false, false),
     D(true, true),
-    E(true, true);
+    E(true, true),
+    G(true, true);
 
     fun forPhoto(photoId: PhotoId, stressToolsEnabled: Boolean): DimensionTextMode =
         if (stressToolsEnabled && photoId == PhotoId.SYNTHETIC_WORKBENCH) this else A
@@ -143,8 +144,10 @@ internal class EditorDiagnostics(
     }
 
     private var dimensionTextMode: DimensionTextMode? = null
+    val recordedDimensionTextMode: DimensionTextMode? get() = dimensionTextMode
     private var textCacheFrames = 0
     private var textCacheHits = 0L
+    private var vectorGestureHits = 0L
     private var textCacheRecords = 0L
     private var textCacheFallbacks = 0L
     private var textCacheEntries = 0
@@ -164,6 +167,12 @@ internal class EditorDiagnostics(
         textCacheEntries = entries
         textCacheBytes = bytes
         textCachePeakBytes = maxOf(textCachePeakBytes, bytes)
+    }
+
+    fun dimensionVectorFrame(entries: Int, hits: Int, builds: Int, fallbacks: Int, duringGesture: Boolean) {
+        if (recordingTime() == null) return
+        dimensionTextCacheFrame(entries, 0, hits, builds, fallbacks)
+        if (duringGesture) vectorGestureHits += hits
     }
 
     fun dimensionTextModeDrawn(mode: DimensionTextMode, count: Int, scale: Float, left: Float, top: Float) {
@@ -196,6 +205,7 @@ internal class EditorDiagnostics(
         dimensionTextMode = null
         textCacheFrames = 0
         textCacheHits = 0
+        vectorGestureHits = 0
         textCacheRecords = 0
         textCacheFallbacks = 0
         textCacheEntries = 0
@@ -540,7 +550,10 @@ internal class EditorDiagnostics(
         appendLine("scenario=synthetic_workbench device=$device android_api=$sdk elapsed_ms=${elapsedMs()}")
         appendLine(lastScene ?: "scene_sample=NA")
         dimensionTextMode?.let { appendLine("dimension_text_mode=${it.name}") }
-        if (textCacheFrames > 0) {
+        if (textCacheFrames > 0 && dimensionTextMode == DimensionTextMode.G) {
+            appendLine("dimension_text_paths draws=$textCacheFrames hits=$textCacheHits builds=$textCacheRecords" +
+                " fallbacks=$textCacheFallbacks entries=$textCacheEntries gesture_hits=$vectorGestureHits")
+        } else if (textCacheFrames > 0) {
             val builds = if (dimensionTextMode == DimensionTextMode.E) "rasterizations" else "records"
             appendLine("dimension_text_cache draws=$textCacheFrames hits=$textCacheHits $builds=$textCacheRecords" +
                 " fallbacks=$textCacheFallbacks entries=$textCacheEntries charged_bytes=$textCacheBytes" +

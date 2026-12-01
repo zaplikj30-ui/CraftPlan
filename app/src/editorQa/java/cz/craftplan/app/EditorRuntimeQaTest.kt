@@ -475,7 +475,13 @@ class EditorRuntimeQaTest {
      */
     @Test
     fun referenceMotionMatrix() {
-        val scope = InstrumentationRegistry.getArguments().getString("craftplanMotionScope")
+        val arguments = InstrumentationRegistry.getArguments()
+        val scope = arguments.getString("craftplanMotionScope")
+        val candidate = when (arguments.getString("craftplanMotionCandidate", "C")) {
+            "C" -> DimensionTextMode.C
+            "G" -> DimensionTextMode.G
+            else -> error("Invalid motion comparator")
+        }
         check(scope == "smoke" || scope == "full") { "Explicit motion scope required" }
         val additionalOutput = checkNotNull(InstrumentationRegistry.getArguments()
             .getString("additionalTestOutputDir")) { "AGP additional test output directory missing" }
@@ -505,9 +511,11 @@ class EditorRuntimeQaTest {
                 waitSaved()
                 assertEquals(count,expected.map { it.measurement }.distinct().size)
                 for(repeat in 1..(if (scope == "smoke") 1 else 3)) for(gesture in listOf("pan","zoom")) {
-                    val modes = if (scope == "smoke") listOf(DimensionTextMode.A)
-                                else if(repeat%2 == 1) listOf(DimensionTextMode.A,DimensionTextMode.C)
-                                else listOf(DimensionTextMode.C,DimensionTextMode.A)
+                    val modes = when {
+                        scope == "smoke" && candidate == DimensionTextMode.C -> listOf(DimensionTextMode.A)
+                        repeat % 2 == 1 -> listOf(DimensionTextMode.A, candidate)
+                        else -> listOf(candidate, DimensionTextMode.A)
+                    }
                     for(mode in modes) {
                         main {
                             state.chooseDimensionTextMode(mode)
@@ -527,6 +535,12 @@ class EditorRuntimeQaTest {
                         motion()
                         fit()
                         beginDiagnostics()
+                        if (candidate == DimensionTextMode.G) {
+                            main { editor().invalidate() }
+                            waitFor("initial renderer viewport at fit") {
+                                state.diagnostics.recordedDimensionTextMode == mode
+                            }
+                        }
                         val id = "CP_QA_"+count+"_"+mode.name+"_"+gesture+"_"+repeat
                         val markerPid = android.os.Process.myPid()
                         val markerTid = android.os.Process.myTid()

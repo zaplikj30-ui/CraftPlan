@@ -145,6 +145,33 @@ class MotionGate(unittest.TestCase):
         with self.assertRaises(ValueError):
             motion.check(self.root)
 
+    def test_vector_matrix_requires_gesture_reuse(self):
+        for row in self.cases + self.frames:
+            row["case_id"] = row["case_id"].replace("_C_", "_G_")
+        for row in self.cases:
+            if row["mode"] == "C":
+                row["mode"] = "G"
+        self.diag = []
+        for row in self.cases:
+            count, mode, key = row["count"], row["mode"], row["case_id"]
+            self.diag.append(f"===== {key} =====\n"
+                             f"0\tdimension_text mode={mode} count={count} scale=1 left_px=0 top_px=0\n")
+            if mode == "G":
+                self.diag.append("dimension_text_paths draws=5 hits=7 builds=4 fallbacks=0 entries=4 gesture_hits=3\n")
+        self.write()
+        self.assertEqual(48, motion.check(self.root, "full", "G"))
+        index = next(i for i, line in enumerate(self.diag) if "mode=G" in line)
+        original = self.diag[index]
+        self.diag[index] = original.replace("scale=1", "scale=2")
+        self.write()
+        with self.assertRaisesRegex(ValueError, "viewport differs"):
+            motion.check(self.root, "full", "G")
+        self.diag[index] = original
+        self.diag = [line.replace("gesture_hits=3", "gesture_hits=0") for line in self.diag]
+        self.write()
+        with self.assertRaisesRegex(ValueError, "reuse not demonstrated"):
+            motion.check(self.root, "full", "G")
+
     def test_missing_case(self):
         self.cases.pop()
         self.reject()
