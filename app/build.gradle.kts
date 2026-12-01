@@ -42,6 +42,8 @@ android {
         versionCode = 1
         versionName = "0.1.0-test"
         buildConfigField("boolean", "ENABLE_STRESS_TOOLS", "false")
+        // Debug QA keeps its A baseline; the signed M1 workbench defaults to F.
+        buildConfigField("boolean", "DEFAULT_MSDF_ENABLED", "false")
         buildConfigField("int", "M1_BUILD_NUMBER", "0")
     }
 
@@ -59,6 +61,7 @@ android {
         val debugBuildType = buildTypes.getByName("debug")
         buildTypes.create("m1") {
             initWith(debugBuildType)
+            buildConfigField("boolean", "DEFAULT_MSDF_ENABLED", "true")
             buildConfigField("int", "M1_BUILD_NUMBER", (verifiedBuildNumber ?: 0).toString())
             signingConfig = m1Signing
             matchingFallbacks += "debug"

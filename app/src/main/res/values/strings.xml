@@ -140,8 +140,8 @@
     <string name="editor_settings_help_section">Nápověda</string>
     <string name="editor_settings_toolbar_hints">Krátká nápověda ikon</string>
     <string name="editor_settings_toolbar_hints_detail">Zobrazovat popisky po stisknutí ikon nástrojových lišt.</string>
-    <string name="editor_settings_msdf">Testovat popisky MSDF</string>
-    <string name="editor_settings_msdf_detail">Vývojová volba se pamatuje do vypnutí. V syntetickém editoru ji lze dočasně přebít volbou režimu.</string>
+    <string name="editor_settings_msdf">Vykreslovat popisky MSDF</string>
+    <string name="editor_settings_msdf_detail">V M1 výchozí. Ruční vývojová volba pro srovnání s Canvasem se pamatuje; v syntetickém editoru ji lze dočasně přebít volbou režimu.</string>
     <string name="test_tools_section">Testovací nástroje</string>
     <string name="test_performance_title">Diagnostika plynulosti</string>
     <string name="test_performance_detail">Měří snímky, CPU kreslení a dostupné časy GPU a dalších fází, zvlášť posun a zoom. Nová relace při změně fotografie, režimu nebo testovací dávky.</string>

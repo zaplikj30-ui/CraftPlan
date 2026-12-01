@@ -1036,8 +1036,9 @@ internal class PhotoEditorState(application: Application) : AndroidViewModel(app
     var dimensionTextMode by mutableStateOf(DimensionTextMode.A)
         private set
 
-    // Persistent test preference; the legacy synthetic mode menu remains a per-session override.
-    var testMsdfEnabled by mutableStateOf(false)
+    // M1 defaults to MSDF independently of diagnostic recording. Explicit test overrides persist.
+    // The legacy synthetic mode menu remains a per-session override.
+    var testMsdfEnabled by mutableStateOf(BuildConfig.DEFAULT_MSDF_ENABLED)
         private set
 
     fun updateTestMsdfEnabled(enabled: Boolean) {
@@ -1328,7 +1329,7 @@ internal class PhotoEditorState(application: Application) : AndroidViewModel(app
             source.all["photo_camera_quality"] as? String, source.all["photo_import_quality"] as? String,
         )
         if (BuildConfig.ENABLE_STRESS_TOOLS) {
-            testMsdfEnabled = source.getBoolean("test_msdf_enabled", false)
+            testMsdfEnabled = source.getBoolean("test_msdf_enabled", BuildConfig.DEFAULT_MSDF_ENABLED)
             testPerformanceEnabled = source.getBoolean("test_performance_enabled", false)
             testRamEnabled = source.getBoolean("test_ram_enabled", false)
             refreshTestProbeSession()
