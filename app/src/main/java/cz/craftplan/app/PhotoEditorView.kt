@@ -94,7 +94,8 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
     private var atlasJob: Job? = null
     private var atlasLabels: Map<UUID, DimensionLabel>? = null
     private var atlasColor: DimensionColor? = null
-    private val msdfAtlas by lazy { MsdfDimensionAtlas.load(context.assets) }
+    private val msdfAtlasResource = lazy { MsdfDimensionAtlas.load(context.assets) }
+    private val msdfAtlas by msdfAtlasResource
     private val msdfPaint by lazy {
         msdfAtlas?.let { atlas -> TextPaint(labelPaint).apply { typeface = atlas.typeface } }
     }
@@ -110,6 +111,7 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
             val mode = value.forPhoto(photoId, BuildConfig.ENABLE_STRESS_TOOLS)
             if (field == mode) return
             val fontChanged = field.usesMsdfFont != mode.usesMsdfFont
+            if (field == DimensionTextMode.F && msdfAtlasResource.isInitialized()) msdfAtlas?.clearMeshes()
             field = mode
             clearDimensionTextCache()
             atlasHits = 0
@@ -317,6 +319,7 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
     }
 
     override fun onDetachedFromWindow() {
+        if (msdfAtlasResource.isInitialized()) msdfAtlas?.clearMeshes()
         clearDimensionTextCache()
         clearDimensionGesture()
         super.onDetachedFromWindow()
@@ -350,6 +353,7 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
         }
         if (dimensionTextMode.usesAtlas || dimensionTextMode == DimensionTextMode.F) {
             if (dimensionTextMode.usesAtlas && canvas.isHardwareAccelerated) prepareDimensionTextAtlas()
+            if (dimensionTextMode == DimensionTextMode.F && canvas.isHardwareAccelerated) msdfAtlas?.beginFrame()
             atlasHits = 0
             atlasFallbacks = 0
         }
@@ -423,6 +427,8 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
                     atlasHits, atlasFallbacks, touchInProgress)
             }
         }
+        if (dimensionTextMode == DimensionTextMode.F && canvas.isHardwareAccelerated &&
+            msdfAtlas?.needsAnotherFrame == true) postInvalidateOnAnimation()
     }
 
     private fun prepareDimensionTextAtlas() {

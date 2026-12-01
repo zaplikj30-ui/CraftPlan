@@ -56,9 +56,8 @@ internal class MsdfDimensionAtlas private constructor(
     val buildNs: Long,
 ) {
     private data class Mesh(val position: FloatArray, val texture: FloatArray)
-    private val meshes = HashMap<String, Mesh>()
+    private val meshes = MsdfMeshCache<Mesh>()
     private val paint = Paint()
-    private var meshBytes = 0
     private var shaderFailed = false
     private val shader by lazy {
         runCatching {
@@ -71,7 +70,12 @@ internal class MsdfDimensionAtlas private constructor(
     }
 
     val entries: Int get() = meshes.size
-    val bytes: Int get() = bitmap.allocationByteCount + meshBytes
+    val bytes: Int get() = bitmap.allocationByteCount + meshes.bytes
+    val needsAnotherFrame: Boolean get() = meshes.needsAnotherFrame
+
+    fun beginFrame() = meshes.beginFrame()
+
+    fun clearMeshes() = meshes.clear()
 
     fun supports(label: String): Boolean = supportsVectorDimensionText(label) && label.all(glyphs::containsKey)
 
@@ -79,9 +83,9 @@ internal class MsdfDimensionAtlas private constructor(
              fill: Int, outline: Int): Boolean {
         if (!canvas.isHardwareAccelerated || shaderFailed) return false
         val thresholds = msdfThresholds(textPx, effectivePx, strokeWidth) ?: return false
-        val mesh = meshes[label] ?: buildMesh(label, textPx) ?: return false
         val effect = shader ?: return false
         return try {
+            val mesh = meshes[label] ?: prepareMesh(label, textPx) ?: return false
             effect.setFloatUniform("smoothing", thresholds.smoothing)
             effect.setFloatUniform("outlineWidth", thresholds.outline)
             effect.setColorUniform("fillColor", fill)
@@ -92,12 +96,23 @@ internal class MsdfDimensionAtlas private constructor(
             true
         } catch (_: RuntimeException) {
             shaderFailed = true
+            clearMeshes()
+            false
+        } catch (_: OutOfMemoryError) {
+            shaderFailed = true
+            clearMeshes()
             false
         }
     }
 
+    private fun prepareMesh(label: String, textPx: Float): Mesh? {
+        // Two layers of six xy vertices per glyph, in separate position and texture arrays.
+        val meshBytes = label.count { it != ' ' } * 2 * 12 * 2 * Float.SIZE_BYTES
+        val weight = meshBytes + label.length * Char.SIZE_BYTES + 128 // arrays, entry, key and map overhead estimate
+        return meshes.getOrCreate(label, weight) { buildMesh(label, textPx) }
+    }
+
     private fun buildMesh(label: String, textPx: Float): Mesh? {
-        if (meshes.size >= 512) return null
         val quads = msdfGlyphQuads(label, glyphs) ?: return null
         if (quads.isEmpty()) return null
         // Submit all outline triangles before all fill triangles. Otherwise an
@@ -113,8 +128,7 @@ internal class MsdfDimensionAtlas private constructor(
             writeQuad(texture, layerSize + start, quad.texture, 1f)
             for (x in start until start + 12 step 2) texture[x] = -texture[x]
         }
-        meshBytes += (positions.size + texture.size) * Float.SIZE_BYTES
-        return Mesh(positions, texture).also { meshes[label] = it }
+        return Mesh(positions, texture)
     }
 
     companion object {
