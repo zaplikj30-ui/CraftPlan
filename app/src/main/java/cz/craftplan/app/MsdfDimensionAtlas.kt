@@ -35,19 +35,6 @@ internal fun msdfGlyphQuads(label: String, glyphs: Map<Char, MsdfGlyph>): List<M
     }
 }
 
-internal data class MsdfThresholds(val smoothing: Float, val outline: Float)
-
-internal fun msdfThresholds(textPx: Float, effectivePx: Float, strokeWidth: Float): MsdfThresholds? {
-    if (textPx <= 0f || effectivePx !in 12f..192f || strokeWidth <= 0f ||
-        !textPx.isFinite() || !strokeWidth.isFinite()
-    ) return null
-    val units = 64f / 20f
-    val edge = .5f * units / effectivePx
-    val outline = .5f * strokeWidth * units / textPx
-    // This atlas has a measured boundary median of at most 35/255.
-    return if (edge + outline < .35f) MsdfThresholds(edge, outline) else null
-}
-
 /** Opt-in access to the immutable RGB atlas and its bundled reference font. */
 internal class MsdfDimensionAtlas private constructor(
     private val bitmap: Bitmap,
@@ -82,11 +69,11 @@ internal class MsdfDimensionAtlas private constructor(
     fun supports(label: String): Boolean = supportsVectorDimensionText(label) && label.all(glyphs::containsKey)
 
     fun draw(canvas: Canvas, label: String, textPx: Float, effectivePx: Float, strokeWidth: Float,
-             fill: Int, outline: Int): MsdfDrawOutcome {
+             fill: Int, outline: Int, range: MsdfTextRange = MsdfTextRange.LEGACY): MsdfDrawOutcome {
         if (!canvas.isHardwareAccelerated) return MsdfDrawOutcome.NO_HARDWARE
         if (shaderFailed) return MsdfDrawOutcome.SHADER_DISABLED
-        val thresholds = msdfThresholds(textPx, effectivePx, strokeWidth)
-            ?: return msdfThresholdRejection(textPx, effectivePx, strokeWidth)
+        val thresholds = msdfThresholds(textPx, effectivePx, strokeWidth, range)
+            ?: return msdfThresholdRejection(textPx, effectivePx, strokeWidth, range)
         val effect = shader ?: return MsdfDrawOutcome.SHADER_UNAVAILABLE
         return try {
             val mesh = meshes[label] ?: prepareMesh(label, textPx)

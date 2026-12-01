@@ -107,6 +107,12 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
     private var canvasTextDraws = 0
     private val renderDetailsBuffer by lazy { EditorRenderDetails() }
     private var frameRenderDetails: EditorRenderDetails? = null
+    var msdfTextRange = MsdfTextRange.LEGACY
+        set(value) {
+            if (field == value) return
+            field = value
+            invalidate()
+        }
     private fun probePhase(): ProbePhase = when {
         !touchInProgress -> ProbePhase.IDLE
         touchStream.pinchOnly && pinchRecognized -> ProbePhase.ZOOM
@@ -621,7 +627,7 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
                     val result = if (decoration.usesMsdfFont) {
                         msdfAtlas?.draw(canvas, label, textPaint.textSize,
                             textPaint.textSize * labelScale * if (inMagnifier) MAGNIFIER_ZOOM else 1f,
-                            strokeWidth, fill, outline) ?: MsdfDrawOutcome.ATLAS_UNAVAILABLE
+                            strokeWidth, fill, outline, msdfTextRange) ?: MsdfDrawOutcome.ATLAS_UNAVAILABLE
                     } else if (frameRenderDetails != null &&
                         (!msdfAtlasResource.isInitialized() || msdfAtlas == null)
                     ) MsdfDrawOutcome.ATLAS_UNAVAILABLE else MsdfDrawOutcome.UNSUPPORTED_LABEL

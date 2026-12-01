@@ -337,4 +337,6 @@
     <string name="ink_retry">Zopakovat rozpoznání</string>
     <string name="ink_discard">Zahodit rukopis</string>
     <string name="ink_discard_question">Zahodit dosud nerozpoznané tahy? Již zadaný text zůstane zachován.</string>
+    <string name="test_msdf_extended_title">Rozšířený rozsah MSDF</string>
+    <string name="test_msdf_extended_detail">Zapnuto: do 2 048 px. Vypnuto: původních 192 px. Pouze srovnávací test; volba platí do restartu procesu.</string>
 </resources>

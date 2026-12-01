@@ -1041,6 +1041,18 @@ internal class PhotoEditorState(application: Application) : AndroidViewModel(app
     var testMsdfEnabled by mutableStateOf(BuildConfig.DEFAULT_MSDF_ENABLED)
         private set
 
+    // Independent, process-local test variant; signed M1 starts with the proposed range.
+    var testExtendedMsdfRange by mutableStateOf(BuildConfig.DEFAULT_EXTENDED_MSDF_RANGE)
+        private set
+    val msdfTextRange get() = if (testExtendedMsdfRange) MsdfTextRange.EXTENDED else MsdfTextRange.LEGACY
+
+    fun updateTestExtendedMsdfRange(enabled: Boolean) {
+        if (!BuildConfig.ENABLE_STRESS_TOOLS || testExtendedMsdfRange == enabled) return
+        if (diagnosticsRecording) stopDiagnostics()
+        testExtendedMsdfRange = enabled
+        refreshTestProbeSession()
+    }
+
     fun updateTestMsdfEnabled(enabled: Boolean) {
         if (!BuildConfig.ENABLE_STRESS_TOOLS) return
         if (diagnosticsRecording) stopDiagnostics()
@@ -1108,7 +1120,8 @@ internal class PhotoEditorState(application: Application) : AndroidViewModel(app
         }
         testProbeSessionId = testProbe.start(scope, dimensionTextMode.takeIf { owner != null },
             testPerformanceEnabled && owner != null, testRamEnabled,
-            if (owner == null) 0 else scene.dimensions.size + testOverlay.size)
+            if (owner == null) 0 else scene.dimensions.size + testOverlay.size,
+            msdfRange = msdfTextRange.takeIf { owner != null })
     }
 
     var diagnosticsEnabled by mutableStateOf(false)
@@ -1937,6 +1950,7 @@ private fun SamplePhoto(
                 view.testProbe = toolbarState.testProbe.takeIf {
                     BuildConfig.ENABLE_STRESS_TOOLS && toolbarState.testProbeSessionId != 0L
                 }
+                view.msdfTextRange = toolbarState.msdfTextRange
                 view.dimensionTextMode = toolbarState.dimensionTextMode
                 view.onDrawCounts = onDrawCounts
                 view.showNotes = showNotes

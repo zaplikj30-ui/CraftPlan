@@ -92,6 +92,7 @@ internal class EditorPerformanceProbe(private val now: () -> Long = System::nano
     private class Session(
         val id: Long, val scope: ProbeScope, val mode: DimensionTextMode?, val started: Long,
         val performance: Boolean, val memory: Boolean, val initialCount: Int,
+        val msdfRange: MsdfTextRange?,
     ) {
         var ended: Long? = null
         var lastCount = initialCount
@@ -123,10 +124,11 @@ internal class EditorPerformanceProbe(private val now: () -> Long = System::nano
     private var discarded = 0L
     val hasResults get() = sessions.isNotEmpty()
 
-    fun start(scope: ProbeScope, mode: DimensionTextMode?, performance: Boolean, memory: Boolean, count: Int): Long {
+    fun start(scope: ProbeScope, mode: DimensionTextMode?, performance: Boolean, memory: Boolean, count: Int,
+              msdfRange: MsdfTextRange? = null): Long {
         stop()
         if (!performance && !memory) return 0L
-        val session = Session(++serial, scope, mode, now(), performance, memory, count)
+        val session = Session(++serial, scope, mode, now(), performance, memory, count, msdfRange)
         if (sessions.size >= 32) {
             sessions.removeFirst()
             discarded++
@@ -209,14 +211,14 @@ internal class EditorPerformanceProbe(private val now: () -> Long = System::nano
     }
 
     fun export(): String = buildString {
-        appendLine("CraftPlan editor performance aggregates v3")
+        appendLine("CraftPlan editor performance aggregates v4")
         appendLine("discarded_old_sessions=$discarded max_retained_sessions=32")
         appendLine("CPU=onDraw elapsed; window=activity FrameMetrics, not presentation. Gesture attribution uses intended vsync and input phase; UNKNOWN when unavailable.")
         appendLine("Frame stages are Android FrameMetrics durations, may overlap, and must not be added. GPU duration is per activity frame, not GPU utilization or isolated shader time; -1 is unavailable, zero is reported as zero.")
         appendLine("Memory values are sampled estimates, not true peaks. PSS, heap and graphics figures may overlap and must not be added. PSS source=Debug.MemoryInfo.totalPss (Debug.getPss fallback). graphics_reported_kb=Android summary.graphics, potentially incomplete or zero on some devices; not dedicated VRAM or total GPU memory. Mesh charged bytes exclude temporary/native/GPU copies.")
-        appendLine("Render details: per onDraw input phase, not FrameMetrics presentation; visible_committed counts main-view objects passing existing culling, not actual unoccluded pixels. Label candidates and MSDF outcomes include magnifier redraws; label_px is effective text size, not glyph bounds. Outcomes only for F, one per attempted text label; no content or coordinates.")
+        appendLine("Render details: per onDraw input phase, not FrameMetrics presentation; visible_committed counts main-view objects passing existing culling, not actual unoccluded pixels. Label candidates and MSDF outcomes include magnifier redraws; label_px is effective text size, not glyph bounds. Outcomes only for F, one per attempted text label; no content or coordinates. The 192 px histogram boundary remains fixed for comparison; SIZE_ABOVE uses the configured msdf_max_px.")
         for (s in sessions) {
-            appendLine("session=${s.id} scope=${s.scope.name} mode=${s.mode?.name ?: "NA"} performance=${s.performance} ram=${s.memory} duration_ms=${((s.ended ?: now()) - s.started).coerceAtLeast(0) / 1_000_000} count_initial=${s.initialCount} count_last=${s.lastCount} count_max=${s.maxCount}")
+            appendLine("session=${s.id} scope=${s.scope.name} mode=${s.mode?.name ?: "NA"} performance=${s.performance} ram=${s.memory} duration_ms=${((s.ended ?: now()) - s.started).coerceAtLeast(0) / 1_000_000} count_initial=${s.initialCount} count_last=${s.lastCount} count_max=${s.maxCount} msdf_max_px=${s.msdfRange?.maxPx ?: "NA"}")
             if (s.performance) {
                 appendLine("window listener=${s.listener ?: "NA"} lost_callbacks=${s.lostCallbacks} ${s.windowAll.report()}")
                 s.stagesAll.appendReport(this, "ALL")

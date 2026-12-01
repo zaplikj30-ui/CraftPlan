@@ -125,6 +125,16 @@ class EditorPerformanceProbeTest {
     }
 
     @Test
+    fun recordsIndependentMsdfRangePerSession() {
+        val probe = EditorPerformanceProbe { 100L }
+        probe.start(ProbeScope.PHOTO, DimensionTextMode.F, true, true, 505, MsdfTextRange.LEGACY)
+        probe.start(ProbeScope.PHOTO, DimensionTextMode.F, true, true, 505, MsdfTextRange.EXTENDED)
+        val lines = probe.export().lineSequence().filter { it.startsWith("session=") }.toList()
+        assertTrue(lines[0].contains("msdf_max_px=192.0"))
+        assertTrue(lines[1].contains("msdf_max_px=2048.0"))
+    }
+
+    @Test
     fun boundsHistoryAndCanClearWhileMemoryEnabled() {
         var time = 1L
         val probe = EditorPerformanceProbe { time++ }

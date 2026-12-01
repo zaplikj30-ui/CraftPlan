@@ -56,6 +56,29 @@ class MsdfDimensionAtlasTest {
     }
 
     @Test
+    fun extendedRangeKeepsOriginalThresholdsAndRejectsAboveItsOwnLimit() {
+        val extended = MsdfTextRange.EXTENDED
+        for (size in listOf(12f, 20f, 192f)) {
+            assertEquals(msdfThresholds(30f, size, 2f),
+                msdfThresholds(30f, size, 2f, extended))
+        }
+        for (size in listOf(193f, 907.2f, 1814.4f, 2048f)) {
+            assertNull(msdfThresholds(30f, size, 2f))
+            val result = checkNotNull(msdfThresholds(30f, size, 2f, extended))
+            assertEquals(1.6f / size, result.smoothing, 0.000001f)
+        }
+        for (size in listOf(2048.01f, 2419.2f, Float.POSITIVE_INFINITY, Float.NaN)) {
+            assertNull(msdfThresholds(30f, size, 2f, extended))
+        }
+        assertEquals(MsdfDrawOutcome.SIZE_ABOVE,
+            msdfThresholdRejection(30f, 2048.01f, 2f, extended))
+        assertEquals(MsdfDrawOutcome.OUTLINE_THRESHOLD,
+            msdfThresholdRejection(12f, 2048f, 10f, extended))
+        assertNull(msdfThresholds(12f, 2048f, 10f, extended))
+        assertNull(msdfThresholds(30f, 11f, 2f, extended))
+    }
+
+    @Test
     fun onlyMsdfCanBeOptedInOnOrdinaryPhotosAndOnlyInTestBuilds() {
         for (mode in listOf(DimensionTextMode.F, DimensionTextMode.F_REFERENCE)) {
             assertTrue(mode.usesMsdfFont)
