@@ -1,0 +1,48 @@
+package cz.craftplan.app
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class EditorPerformanceProbeTest {
+    @Test
+    fun separatesModeAndRejectsLateSamples() {
+        var clock = 1_000_000L
+        val probe = EditorPerformanceProbe { clock }
+        val a = probe.start(ProbeScope.PHOTO, DimensionTextMode.A, true, true, 20)
+        clock += 100
+        probe.phase(a, ProbePhase.PAN)
+        probe.frame(a, 20_000_000, 10_000_000, 2, clock)
+        probe.draw(a, DimensionTextMode.A, ProbePhase.PAN, clock, 4_000_000, 20, 0, 20, 0, 0, 0)
+        probe.memory(a, 1000, 100, 200)
+        clock += 100
+        val f = probe.start(ProbeScope.PHOTO, DimensionTextMode.F, true, true, 20)
+        probe.memory(a, 999999, 999999, 999999)
+        probe.frame(f, 80_000_000, 10_000_000, 0, clock - 1)
+        probe.phase(f, ProbePhase.ZOOM)
+        probe.frame(f, 5_000_000, 10_000_000, 0, clock)
+        probe.draw(f, DimensionTextMode.F, ProbePhase.ZOOM, clock, 2_000_000, 20, 18, 2, 20, 800, 300)
+        val report = probe.export()
+        assertTrue(report.contains("scope=PHOTO mode=A"))
+        assertTrue(report.contains("scope=PHOTO mode=F"))
+        assertTrue(report.contains("window_PAN samples=1 mean_ms=20.0 max_ms=20.0 deadlines=1 misses=1"))
+        assertTrue(report.contains("window_ZOOM samples=1 mean_ms=5.0 max_ms=5.0 deadlines=1 misses=0"))
+        assertTrue(report.contains("text_draws msdf=18 canvas=2"))
+        assertFalse(report.contains("999999"))
+        assertFalse(report.contains("80.0"))
+    }
+
+    @Test
+    fun boundsHistoryAndCanClearWhileMemoryEnabled() {
+        var time = 1L
+        val probe = EditorPerformanceProbe { time++ }
+        repeat(40) {
+            val id = probe.start(ProbeScope.CLOSED, null, false, true, 0)
+            probe.memory(id, 100, 200, 300)
+        }
+        assertTrue(probe.export().contains("discarded_old_sessions=8"))
+        assertEquals(32, probe.export().lineSequence().count { it.startsWith("session=") })
+        probe.clear()
+        assertFalse(probe.hasResults)
+        assertEquals(0, probe.export().lineSequence().count { it.startsWith("session=") })
+    }
+}

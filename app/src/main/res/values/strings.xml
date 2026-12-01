@@ -143,6 +143,12 @@
     <string name="editor_settings_msdf">Testovat popisky MSDF</string>
     <string name="editor_settings_msdf_detail">Vývojová volba se pamatuje do vypnutí. V syntetickém editoru ji lze dočasně přebít volbou režimu.</string>
     <string name="test_tools_section">Testovací nástroje</string>
+    <string name="test_performance_title">Diagnostika plynulosti</string>
+    <string name="test_performance_detail">Měří snímky a CPU kreslení, zvlášť posun a zoom. Nová relace při změně fotografie, režimu nebo testovací dávky.</string>
+    <string name="test_ram_title">Měření spotřeby RAM</string>
+    <string name="test_ram_detail">Vzorky přibližně po 2 sekundách i po zavření editoru. Nejde o přesné maximum ani samostatnou paměť GPU.</string>
+    <string name="test_performance_export">Exportovat měření výkonu a RAM</string>
+    <string name="test_performance_clear">Vymazat měření výkonu a RAM</string>
     <string name="test_overlay_help">Pouze na nahraditelných fotografiích. Testovací kóty slouží k měření vykreslování, nelze je vybrat a neukládají se.</string>
     <string name="test_overlay_count">TEST · dočasné kóty: %1$d</string>
     <string name="test_overlay_custom">Vlastní počet (1–10 000)</string>

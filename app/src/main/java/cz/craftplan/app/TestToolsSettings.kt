@@ -31,6 +31,13 @@ internal fun TestToolsSettings(state: PhotoEditorState) {
         color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.titleSmall)
     TestToolSwitch(stringResource(R.string.editor_settings_msdf),
         stringResource(R.string.editor_settings_msdf_detail), state.testMsdfEnabled, state::updateTestMsdfEnabled)
+    TestToolSwitch(stringResource(R.string.test_performance_title),
+        stringResource(R.string.test_performance_detail), state.testPerformanceEnabled, state::updateTestPerformanceEnabled)
+    TestToolSwitch(stringResource(R.string.test_ram_title),
+        stringResource(R.string.test_ram_detail), state.testRamEnabled, state::updateTestRamEnabled)
+    val export = rememberPerformanceProbeExport(state)
+    TextButton(onClick = export) { Text(stringResource(R.string.test_performance_export)) }
+    TextButton(onClick = state::clearTestProbeResults) { Text(stringResource(R.string.test_performance_clear)) }
     if (state.currentPhoto == null) return
     Text(stringResource(R.string.test_overlay_help), style = MaterialTheme.typography.bodyMedium)
     Text(stringResource(R.string.test_overlay_count, state.testOverlay.size))

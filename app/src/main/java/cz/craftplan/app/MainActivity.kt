@@ -379,7 +379,7 @@ internal class PhotoEditorState(application: Application) : AndroidViewModel(app
     private fun enterEditor(document: OpenDocument, bitmap: Bitmap) {
         val snapshot = document.snapshot
         if (snapshot.photo.id != PhotoId.SYNTHETIC_WORKBENCH) stopDiagnostics()
-        clearTestOverlay()
+        resetTestOverlay()
         dimensionTextMode = if (BuildConfig.ENABLE_STRESS_TOOLS && testMsdfEnabled) DimensionTextMode.F else DimensionTextMode.A
         clearTestAppearances()
         currentPhoto = snapshot.photo
@@ -396,6 +396,7 @@ internal class PhotoEditorState(application: Application) : AndroidViewModel(app
             if (document.version.revisionId == null) queueCompletedChange()
         }
         photo = bitmap
+        refreshTestProbeSession()
     }
 
     fun refreshImports() {
@@ -943,7 +944,7 @@ internal class PhotoEditorState(application: Application) : AndroidViewModel(app
         clearToolbarHint()
         check(saveJob?.isActive != true)
         cancelStressGeneration()
-        clearTestOverlay()
+        resetTestOverlay()
         stopDiagnostics()
         diagnosticGripBounds = null
         diagnosticSharedGripBounds = null
@@ -957,6 +958,7 @@ internal class PhotoEditorState(application: Application) : AndroidViewModel(app
         clearTestAppearances()
         storageDiagnostic = null
         scene = DimensionScene()
+        refreshTestProbeSession()
     }
 
     fun editGesture(active: Boolean) {
@@ -1038,11 +1040,56 @@ internal class PhotoEditorState(application: Application) : AndroidViewModel(app
         testMsdfEnabled = enabled
         preferences?.edit()?.putBoolean("test_msdf_enabled", enabled)?.apply()
         dimensionTextMode = if (enabled) DimensionTextMode.F else DimensionTextMode.A
+        refreshTestProbeSession()
     }
 
     fun chooseDimensionTextMode(mode: DimensionTextMode) {
         if (diagnosticsRecording) return
-        dimensionTextMode = mode.forPhoto(scene.photoId, BuildConfig.ENABLE_STRESS_TOOLS)
+        val next = mode.forPhoto(scene.photoId, BuildConfig.ENABLE_STRESS_TOOLS)
+        if (dimensionTextMode == next) return
+        dimensionTextMode = next
+        refreshTestProbeSession()
+    }
+
+    var testPerformanceEnabled by mutableStateOf(false)
+        private set
+    var testRamEnabled by mutableStateOf(false)
+        private set
+    val testProbe = EditorPerformanceProbe()
+    var testProbeSessionId by mutableStateOf(0L)
+        private set
+    var pendingPerformanceExport: String? = null
+
+    fun updateTestPerformanceEnabled(enabled: Boolean) {
+        if (!BuildConfig.ENABLE_STRESS_TOOLS || testPerformanceEnabled == enabled) return
+        testPerformanceEnabled = enabled
+        preferences?.edit()?.putBoolean("test_performance_enabled", enabled)?.apply()
+        refreshTestProbeSession()
+    }
+
+    fun updateTestRamEnabled(enabled: Boolean) {
+        if (!BuildConfig.ENABLE_STRESS_TOOLS || testRamEnabled == enabled) return
+        testRamEnabled = enabled
+        preferences?.edit()?.putBoolean("test_ram_enabled", enabled)?.apply()
+        refreshTestProbeSession()
+    }
+
+    fun clearTestProbeResults() {
+        testProbe.clear()
+        refreshTestProbeSession()
+    }
+
+    private fun refreshTestProbeSession() {
+        if (!BuildConfig.ENABLE_STRESS_TOOLS) return
+        val owner = currentPhoto?.id?.takeIf { photo != null }
+        val scope = when (owner) {
+            null -> ProbeScope.CLOSED
+            PhotoId.SYNTHETIC_WORKBENCH -> ProbeScope.SYNTHETIC
+            else -> ProbeScope.PHOTO
+        }
+        testProbeSessionId = testProbe.start(scope, dimensionTextMode.takeIf { owner != null },
+            testPerformanceEnabled && owner != null, testRamEnabled,
+            if (owner == null) 0 else scene.dimensions.size + testOverlay.size)
     }
 
     var diagnosticsEnabled by mutableStateOf(false)
@@ -1153,7 +1200,10 @@ internal class PhotoEditorState(application: Application) : AndroidViewModel(app
                     SyntheticDimensions.generateTransient(owner, count) { context.ensureActive() }
                 }
                 if (epoch == testOverlayEpoch && currentPhoto?.id == owner && photo != null &&
-                    scene.photoId == owner) testOverlay = batch
+                    scene.photoId == owner) {
+                    testOverlay = batch
+                    refreshTestProbeSession()
+                }
             } catch (canceled: CancellationException) {
                 throw canceled
             } catch (_: RuntimeException) {
@@ -1170,6 +1220,12 @@ internal class PhotoEditorState(application: Application) : AndroidViewModel(app
     }
 
     fun clearTestOverlay() {
+        val hadOverlay = testOverlay.isNotEmpty()
+        resetTestOverlay()
+        if (hadOverlay) refreshTestProbeSession()
+    }
+
+    private fun resetTestOverlay() {
         testOverlayEpoch++
         testOverlayJob?.cancel()
         testOverlayJob = null
@@ -1248,6 +1304,9 @@ internal class PhotoEditorState(application: Application) : AndroidViewModel(app
         )
         if (BuildConfig.ENABLE_STRESS_TOOLS) {
             testMsdfEnabled = source.getBoolean("test_msdf_enabled", false)
+            testPerformanceEnabled = source.getBoolean("test_performance_enabled", false)
+            testRamEnabled = source.getBoolean("test_ram_enabled", false)
+            refreshTestProbeSession()
             diagnosticsColdStartArmed = source.getBoolean(COLD_START_DIAGNOSTICS_KEY, false)
             if (consumeColdStartDiagnosticRequest(diagnosticsColdStartArmed) {
                     source.edit().remove(COLD_START_DIAGNOSTICS_KEY).commit()
@@ -1570,7 +1629,10 @@ private fun CraftPlan(
     val photoOpen = photo != null
     LaunchedEffect(photoOpen) { if (!photoOpen) editorState.refreshImports() }
     var confirmLeave by remember { mutableStateOf(false) }
-    if (BuildConfig.ENABLE_STRESS_TOOLS) DiagnosticsRecordingEffects(editorState, window)
+    if (BuildConfig.ENABLE_STRESS_TOOLS) {
+        DiagnosticsRecordingEffects(editorState, window)
+        EditorPerformanceProbeEffects(editorState, window)
+    }
     PrepareDimensionDialog(editorState.diagnostics.takeIf { BuildConfig.ENABLE_STRESS_TOOLS && editorState.diagnosticsRecording })
     BackHandler(enabled = photoOpen && editorState.valueDraft == null) {
         if (editorState.hasUnsavedChanges) confirmLeave = true else editorState.closePhoto()
@@ -1845,6 +1907,10 @@ private fun SamplePhoto(
                 view.onEditValue = onEditValue
                 view.onGestureEditing = onGestureEditing
                 view.editable = editable
+                view.testProbeSessionId = toolbarState.testProbeSessionId
+                view.testProbe = toolbarState.testProbe.takeIf {
+                    BuildConfig.ENABLE_STRESS_TOOLS && (toolbarState.testPerformanceEnabled || toolbarState.testRamEnabled)
+                }
                 view.dimensionTextMode = toolbarState.dimensionTextMode
                 view.onDrawCounts = onDrawCounts
                 view.showNotes = showNotes

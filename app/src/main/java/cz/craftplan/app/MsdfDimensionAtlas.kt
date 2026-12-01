@@ -70,7 +70,9 @@ internal class MsdfDimensionAtlas private constructor(
     }
 
     val entries: Int get() = meshes.size
-    val bytes: Int get() = bitmap.allocationByteCount + meshes.bytes
+    val meshChargedBytes: Int get() = meshes.bytes
+    val atlasBytes: Int get() = bitmap.allocationByteCount
+    val bytes: Int get() = atlasBytes + meshChargedBytes
     val needsAnotherFrame: Boolean get() = meshes.needsAnotherFrame
 
     fun beginFrame() = meshes.beginFrame()

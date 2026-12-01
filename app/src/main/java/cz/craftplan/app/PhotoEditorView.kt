@@ -102,6 +102,15 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
     internal val msdfLastFrameHits: Int get() = if (dimensionTextMode == DimensionTextMode.F) atlasHits else 0
     private var atlasHits = 0
     private var atlasFallbacks = 0
+    var testProbe: EditorPerformanceProbe? = null
+    var testProbeSessionId = 0L
+    private var canvasTextDraws = 0
+    private fun probePhase(): ProbePhase = when {
+        !touchInProgress -> ProbePhase.IDLE
+        touchStream.pinchOnly && pinchRecognized -> ProbePhase.ZOOM
+        !touchStream.pinchOnly && !ownsDimensionStream && dragging -> ProbePhase.PAN
+        else -> ProbePhase.OTHER
+    }
     internal val dimensionTextAtlasReady: Boolean get() = dimensionTextAtlas != null
     internal val dimensionTextAtlasLastFrameHits: Int get() = atlasHits
     internal fun motionTestViewport(): Triple<Float, Float, Float> =
@@ -301,6 +310,7 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
     override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
         super.onWindowFocusChanged(hasWindowFocus)
         if (!hasWindowFocus) {
+            testProbe?.phase(testProbeSessionId, ProbePhase.IDLE)
             if (touchInProgress) recordGestureCancellation()
             touchInProgress = false
             clearDimensionGesture()
@@ -330,6 +340,7 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
     }
 
     override fun onDetachedFromWindow() {
+        testProbe?.phase(testProbeSessionId, ProbePhase.IDLE)
         if (msdfAtlasResource.isInitialized()) msdfAtlas?.clearMeshes()
         clearDimensionTextCache()
         clearDimensionGesture()
@@ -341,7 +352,11 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
         recorder?.dimensionTextModeDrawn(
             dimensionTextMode, scene.dimensions.size, viewport.scale, viewport.left, viewport.top,
         )
-        val started = if (recorder != null) System.nanoTime() else 0L
+        val probe = testProbe
+        val probeId = testProbeSessionId
+        val started = if (recorder != null || probe != null) System.nanoTime() else 0L
+        val phase = if (probe != null) probePhase() else ProbePhase.UNKNOWN
+        canvasTextDraws = 0
         if (dimensionTextMode == DimensionTextMode.D || dimensionTextMode == DimensionTextMode.E ||
             dimensionTextMode == DimensionTextMode.G
         ) {
@@ -417,6 +432,12 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
             drawMagnifier(canvas, viewport.screenPoint(target), lensStart, drag?.end ?: edited?.end, edited?.id)
         }
         canvas.restoreToCount(saveCount)
+        if (probe != null) {
+            val atlas = if (dimensionTextMode == DimensionTextMode.F && msdfAtlasResource.isInitialized()) msdfAtlas else null
+            probe.draw(probeId, dimensionTextMode, phase, started, System.nanoTime() - started,
+                scene.dimensions.size + testOverlay.size, if (dimensionTextMode == DimensionTextMode.F) atlasHits else 0,
+                canvasTextDraws, atlas?.entries ?: 0, atlas?.meshChargedBytes ?: 0, atlas?.atlasBytes ?: 0)
+        }
         recorder?.let {
             val finished = System.nanoTime()
             onDrawCounts(rendered, visibleCommitted)
@@ -599,6 +620,7 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
                 else -> false
             }
             if (cached != true) {
+                if (testProbe != null) canvasTextDraws++
                 drawDimensionText(canvas, label, textPaint, fill, outline, strokeWidth, dimensionTextMode)
             }
             canvas.restore()
@@ -815,7 +837,13 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
         return !overlaps(target) && !overlaps(contact)
     }
 
-    override fun onTouchEvent(event: MotionEvent): Boolean {
+    override fun onTouchEvent(event: MotionEvent): Boolean = try {
+        handleEditorTouchEvent(event)
+    } finally {
+        testProbe?.phase(testProbeSessionId, probePhase())
+    }
+
+    private fun handleEditorTouchEvent(event: MotionEvent): Boolean {
         activeDiagnostics?.let { recordTouch(it, event) }
         if (event.actionMasked == MotionEvent.ACTION_DOWN) {
             activeDiagnostics?.metrics?.beginGesture()
