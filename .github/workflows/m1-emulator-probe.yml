@@ -30,6 +30,13 @@ jobs:
           sdkmanager --install emulator 'system-images;android-35;google_apis;x86_64' 2>&1 | tee emulator-report/sdk.log
           test -x "$ANDROID_HOME/emulator/emulator"
           test -f "$ANDROID_HOME/system-images/android-35/google_apis/x86_64/package.xml"
+      - name: Install emulator host runtime
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libpulse0
+          ldconfig -p > emulator-report/host-libraries.txt
+          grep -F 'libpulse.so.0 ' emulator-report/host-libraries.txt
       - name: Probe emulator
         run: bash .github/scripts/probe-m1-emulator.sh
       - name: Upload diagnostics
