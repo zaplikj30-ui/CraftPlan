@@ -1,0 +1,53 @@
+package cz.craftplan.app
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class MsdfDimensionAtlasTest {
+    private val plane = MsdfBox(0f, -.75f, .5f, .25f)
+    private val texture = MsdfBox(1f, 2f, 20f, 24f)
+    private val glyphs = mapOf(
+        '1' to MsdfGlyph(.5f, plane, texture),
+        '2' to MsdfGlyph(.5f, plane, texture),
+        ' ' to MsdfGlyph(.25f, null, null),
+        'm' to MsdfGlyph(.75f, plane, texture),
+    )
+
+    @Test
+    fun glyphRunCentersAdvanceAndKeepsSpaceAndBaseline() {
+        val run = checkNotNull(msdfGlyphQuads("12 m", glyphs))
+        assertEquals(3, run.size)
+        assertEquals(listOf(-1f, -.5f, .25f), run.map { it.plane.left })
+        assertTrue(run.all { it.plane.top == -.75f && it.texture == texture })
+    }
+
+    @Test
+    fun unsupportedLabelFallsBackAsAWhole() {
+        for (text in listOf("13", "12 mm room", "≈12", "12\u00a0m", "1".repeat(33))) {
+            assertNull(msdfGlyphQuads(text, glyphs))
+        }
+    }
+
+    @Test
+    fun outlineStaysInEmUnitsAndSmoothingUsesScreenSize() {
+        val normal = checkNotNull(msdfThresholds(30f, 20f, 4f))
+        val zoom = checkNotNull(msdfThresholds(30f, 40f, 4f))
+        assertEquals(normal.outline, zoom.outline)
+        assertEquals(normal.smoothing / 2f, zoom.smoothing)
+        assertNull(msdfThresholds(30f, 11f, 4f))
+        assertNull(msdfThresholds(30f, 193f, 4f))
+        assertNull(msdfThresholds(12f, 12f, 10f))
+        assertNull(msdfThresholds(Float.NaN, 20f, 4f))
+    }
+
+    @Test
+    fun pairedFontAndRendererAreRestrictedToSyntheticWorkbench() {
+        for (mode in listOf(DimensionTextMode.F, DimensionTextMode.F_REFERENCE)) {
+            assertTrue(mode.usesMsdfFont)
+            assertEquals(mode, mode.forPhoto(PhotoId.SYNTHETIC_WORKBENCH, true))
+            assertEquals(DimensionTextMode.A, mode.forPhoto(PhotoId.SYNTHETIC_WORKBENCH, false))
+            assertEquals(DimensionTextMode.A,
+                mode.forPhoto(PhotoId("5d4f8ad7-a760-47d1-a0cf-30cecb13a0c0"), true))
+        }
+    }
+}

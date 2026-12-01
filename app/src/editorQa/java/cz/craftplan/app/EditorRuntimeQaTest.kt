@@ -476,6 +476,56 @@ class EditorRuntimeQaTest {
         }
     }
 
+    @Test
+    fun msdfActivatesOnHardwareForSupportedSyntheticLabels() {
+        val dimension = fixture(PhotoAnchor(.3f, .4f), PhotoAnchor(.7f, .62f), "120.5 mm")
+        install(listOf(dimension))
+        val color = DimensionColor.PINK
+        main { state.updateTestAppearance(dimension.id, state.dimensionAppearance.copy(labelColor = color)) }
+
+        fun capture(mode: DimensionTextMode): Set<Int> {
+            main { state.chooseDimensionTextMode(mode) }
+            waitFor("renderer frame $mode") {
+                editor().dimensionTextMode == mode &&
+                    (mode != DimensionTextMode.F || (editor().isHardwareAccelerated && editor().msdfLastFrameHits > 0))
+            }
+            instrumentation.waitForIdleSync()
+            SystemClock.sleep(350)
+            val bounds = bounds()
+            val image = checkNotNull(instrumentation.uiAutomation.takeScreenshot())
+            try {
+                val pixels = IntArray(bounds.width * bounds.height)
+                image.getPixels(pixels, 0, bounds.width, bounds.left, bounds.top, bounds.width, bounds.height)
+                fun close(actual: Int, expected: Int) = kotlin.math.abs(actual - expected) <= 28
+                return pixels.indices.filterTo(mutableSetOf()) { index ->
+                    val pixel = pixels[index]
+                    close(Color.red(pixel), Color.red(color.argb)) &&
+                        close(Color.green(pixel), Color.green(color.argb)) &&
+                        close(Color.blue(pixel), Color.blue(color.argb))
+                }
+            } finally { image.recycle() }
+        }
+
+        fit()
+        val referenceViewport = main { editor().motionTestViewport() }
+        val reference = capture(DimensionTextMode.F_REFERENCE)
+        val actual = capture(DimensionTextMode.F)
+        assertTrue("Reference label foreground missing", reference.size >= 24)
+        assertTrue("MSDF label foreground differs from the matched reference",
+            actual.intersect(reference).size >= reference.size * .5)
+        beginDiagnostics()
+        main { editor().invalidate() }
+        waitFor("recorded MSDF frame") {
+            state.diagnostics.recordedDimensionTextMode == DimensionTextMode.F && editor().msdfLastFrameHits > 0
+        }
+        val report = endDiagnostics()
+        assertTrue(report.lineSequence().any {
+            it.startsWith("dimension_text_msdf ") && " fallbacks=0 " in it &&
+                Regex(""" hits=[1-9]\d* """).containsMatchIn(it)
+        })
+        assertEquals(referenceViewport, main { editor().motionTestViewport() })
+    }
+
     private fun pssKb(): Int = Debug.MemoryInfo().also { Debug.getMemoryInfo(it) }.totalPss
 
     private fun captureLabelParity(output: File, bounds: ViewBounds, pose: String, modeUnderTest: DimensionTextMode) {

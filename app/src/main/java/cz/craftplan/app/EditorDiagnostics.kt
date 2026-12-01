@@ -8,9 +8,13 @@ internal enum class DimensionTextMode(val drawOutline: Boolean, val drawFill: Bo
     C(false, false),
     D(true, true),
     E(true, true),
+    F(true, true),
+    F_REFERENCE(true, true),
     G(true, true),
     H(true, true),
     I(true, true);
+
+    val usesMsdfFont: Boolean get() = this == F || this == F_REFERENCE
 
     val usesAtlas: Boolean get() = this == H || this == I
 
@@ -566,8 +570,10 @@ internal class EditorDiagnostics(
         if (textCacheFrames > 0 && dimensionTextMode == DimensionTextMode.G) {
             appendLine("dimension_text_paths draws=$textCacheFrames hits=$textCacheHits builds=$textCacheRecords" +
                 " fallbacks=$textCacheFallbacks entries=$textCacheEntries gesture_hits=$vectorGestureHits")
-        } else if (textCacheFrames > 0 && dimensionTextMode?.usesAtlas == true) {
-            appendLine("dimension_text_atlas draws=$textCacheFrames hits=$textCacheHits fallbacks=$textCacheFallbacks" +
+        } else if (textCacheFrames > 0 &&
+            (dimensionTextMode?.usesAtlas == true || dimensionTextMode == DimensionTextMode.F)) {
+            val path = if (dimensionTextMode == DimensionTextMode.F) "msdf" else "atlas"
+            appendLine("dimension_text_${path} draws=$textCacheFrames hits=$textCacheHits fallbacks=$textCacheFallbacks" +
                 " entries=$textCacheEntries bytes=$textCachePeakBytes prepare_ns=$atlasBuildNs gesture_hits=$vectorGestureHits")
         } else if (textCacheFrames > 0) {
             val builds = if (dimensionTextMode == DimensionTextMode.E) "rasterizations" else "records"

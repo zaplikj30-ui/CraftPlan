@@ -46,6 +46,7 @@ android {
     }
 
     buildTypes.getByName("debug").buildConfigField("boolean", "ENABLE_STRESS_TOOLS", "true")
+    sourceSets.getByName("debug").assets.srcDir("src/stress/assets")
 
     if (verifiedM1VersionCode != null) {
         val m1Signing = signingConfigs.create("m1") {
@@ -62,6 +63,7 @@ android {
             signingConfig = m1Signing
             matchingFallbacks += "debug"
         }
+        sourceSets.getByName("m1").assets.srcDir("src/stress/assets")
     }
 
     // Configure debug after the signed M1 build type copies its defaults.

@@ -94,6 +94,11 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
     private var atlasJob: Job? = null
     private var atlasLabels: Map<UUID, DimensionLabel>? = null
     private var atlasColor: DimensionColor? = null
+    private val msdfAtlas by lazy { MsdfDimensionAtlas.load(context.assets) }
+    private val msdfPaint by lazy {
+        msdfAtlas?.let { atlas -> TextPaint(labelPaint).apply { typeface = atlas.typeface } }
+    }
+    internal val msdfLastFrameHits: Int get() = if (dimensionTextMode == DimensionTextMode.F) atlasHits else 0
     private var atlasHits = 0
     private var atlasFallbacks = 0
     internal val dimensionTextAtlasReady: Boolean get() = dimensionTextAtlas != null
@@ -104,8 +109,15 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
         set(value) {
             val mode = value.forPhoto(photoId, BuildConfig.ENABLE_STRESS_TOOLS)
             if (field == mode) return
+            val fontChanged = field.usesMsdfFont != mode.usesMsdfFont
             field = mode
             clearDimensionTextCache()
+            atlasHits = 0
+            atlasFallbacks = 0
+            if (fontChanged) {
+                clearDimensionGesture()
+                updateDimensionLabels()
+            }
             invalidate()
         }
     var diagnostics: EditorDiagnostics? = null
@@ -126,6 +138,7 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
     private data class DimensionLabel(
         val text: String?,
         val geometry: DimensionLabelGeometry,
+        val usesMsdfFont: Boolean = false,
     )
     private val labelHeight = labelPaint.descent() - labelPaint.ascent()
     private val emptyAboveLabel = DimensionLabel(null, dimensionLabelGeometry(density, null, labelHeight, false, false))
@@ -335,8 +348,8 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
                 cache.beginFrame()
             }
         }
-        if (dimensionTextMode.usesAtlas) {
-            if (canvas.isHardwareAccelerated) prepareDimensionTextAtlas()
+        if (dimensionTextMode.usesAtlas || dimensionTextMode == DimensionTextMode.F) {
+            if (dimensionTextMode.usesAtlas && canvas.isHardwareAccelerated) prepareDimensionTextAtlas()
             atlasHits = 0
             atlasFallbacks = 0
         }
@@ -400,7 +413,11 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
             dimensionTextPathCache?.let { cache ->
                 it.dimensionVectorFrame(cache.entries, cache.hits, cache.builds, cache.fallbacks, touchInProgress)
             }
-            if (dimensionTextMode.usesAtlas) {
+            if (dimensionTextMode == DimensionTextMode.F) {
+                val atlas = msdfAtlas
+                it.dimensionAtlasFrame(atlas?.entries ?: 0, atlas?.bytes ?: 0, atlas?.buildNs ?: 0L,
+                    atlasHits, atlasFallbacks, touchInProgress)
+            } else if (dimensionTextMode.usesAtlas) {
                 val atlas = dimensionTextAtlas
                 it.dimensionAtlasFrame(atlas?.size ?: 0, atlas?.bytes ?: 0, atlas?.buildNs ?: 0L,
                     atlasHits, atlasFallbacks, touchInProgress)
@@ -529,7 +546,8 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
                 canvas.drawRoundRect(textBounds.left, textBounds.top, textBounds.right, textBounds.bottom,
                     3f * density, 3f * density, overlayPaint)
             }
-            val baseline = textBounds.bottom - labelPaint.descent() - 2f * density
+            val textPaint = if (decoration.usesMsdfFont) msdfPaint ?: labelPaint else labelPaint
+            val baseline = textBounds.bottom - textPaint.descent() - 2f * density
             canvas.save()
             canvas.translate(textBounds.centerX, baseline)
             val fill = style.labelColor.argb
@@ -541,6 +559,13 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
                     strokeWidth, labelScale * if (inMagnifier) MAGNIFIER_ZOOM else 1f)
                 DimensionTextMode.G -> dimensionTextPathCache?.draw(canvas, label, labelPaint, fill, outline,
                     strokeWidth, labelPaint.textSize * labelScale * if (inMagnifier) MAGNIFIER_ZOOM else 1f)
+                DimensionTextMode.F -> {
+                    val drawn = decoration.usesMsdfFont && msdfAtlas?.draw(canvas, label, textPaint.textSize,
+                        textPaint.textSize * labelScale * if (inMagnifier) MAGNIFIER_ZOOM else 1f,
+                        strokeWidth, fill, outline) == true
+                    if (drawn) atlasHits++ else atlasFallbacks++
+                    drawn
+                }
                 DimensionTextMode.H, DimensionTextMode.I -> {
                     val drawn = dimensionTextAtlas?.draw(canvas, label, fill, outline,
                         labelScale * if (inMagnifier) MAGNIFIER_ZOOM else 1f) == true
@@ -550,7 +575,7 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
                 else -> false
             }
             if (cached != true) {
-                drawDimensionText(canvas, label, labelPaint, fill, outline, strokeWidth, dimensionTextMode)
+                drawDimensionText(canvas, label, textPaint, fill, outline, strokeWidth, dimensionTextMode)
             }
             canvas.restore()
         }
@@ -596,10 +621,12 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
         val text = listOfNotNull(base, displayNote).joinToString(" ").ifEmpty { null }
         val besideRuler = base == null && displayNote != null
         val notebook = dimension.note.isNotBlank() && displayNote == null
-        val textWidth = text?.let(labelPaint::measureText) ?: 0f
-        val geometry = dimensionLabelGeometry(density, text?.let { textWidth },
-            labelHeight, besideRuler, notebook)
-        return DimensionLabel(text, if (appearanceFor(dimension).inline) geometry.centeredOnLine() else geometry)
+        val useMsdfFont = dimensionTextMode.usesMsdfFont && text != null && msdfAtlas?.supports(text) == true
+        val textPaint = if (useMsdfFont) msdfPaint ?: labelPaint else labelPaint
+        val textWidth = text?.let(textPaint::measureText) ?: 0f
+        val height = if (useMsdfFont) textPaint.descent() - textPaint.ascent() else labelHeight
+        val geometry = dimensionLabelGeometry(density, text?.let { textWidth }, height, besideRuler, notebook)
+        return DimensionLabel(text, if (appearanceFor(dimension).inline) geometry.centeredOnLine() else geometry, useMsdfFont)
     }
 
     private fun drawDimensionLine(

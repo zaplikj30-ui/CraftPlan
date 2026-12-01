@@ -839,6 +839,8 @@ private fun StressToolbarMenu(state: PhotoEditorState) {
                     DimensionTextMode.C -> R.string.diagnostic_dimension_text_c
                     DimensionTextMode.D -> R.string.diagnostic_dimension_text_d
                     DimensionTextMode.E -> R.string.diagnostic_dimension_text_e
+                    DimensionTextMode.F -> R.string.diagnostic_dimension_text_f
+                    DimensionTextMode.F_REFERENCE -> R.string.diagnostic_dimension_text_f_reference
                     DimensionTextMode.G -> R.string.diagnostic_dimension_text_g
                     DimensionTextMode.H -> R.string.diagnostic_dimension_text_h
                     DimensionTextMode.I -> R.string.diagnostic_dimension_text_i
