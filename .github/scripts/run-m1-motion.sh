@@ -6,6 +6,7 @@ report=$2
 candidate=${CRAFTPLAN_MOTION_CANDIDATE:-C}
 [[ "$candidate" == C || "$candidate" == G || "$candidate" == H || "$candidate" == I ]]
 run_atlas_full=${CRAFTPLAN_MOTION_ATLAS_FULL:-false}
+run_gestures=${CRAFTPLAN_MOTION_GESTURES:-false}
 [[ $("$adb" shell getprop ro.kernel.qemu | tr -d '\r') == 1 ]]
 tool_dir=$(mktemp -d)
 trap 'rm -rf "$tool_dir"' EXIT
@@ -31,6 +32,10 @@ run_scope() {
   mkdir -p "$out"
   test ! -e "$additional" || rm -rf -- "$additional"
   test ! -e "$xml" || rm -rf -- "$xml"
+  local scheduler_events=''
+  if [[ "$scope" != gestures ]]; then
+    scheduler_events=$'  ftrace_events: "sched/sched_switch"\n  ftrace_events: "sched/sched_waking"'
+  fi
   cat >"$out/trace-config.txt" <<CONFIG
 buffers { size_kb: 65536 fill_policy: RING_BUFFER }
 duration_ms: $duration
@@ -41,8 +46,7 @@ max_file_size_bytes: 268435456
 data_sources { config { name: "linux.ftrace" ftrace_config {
   buffer_size_kb: 4096
   drain_period_ms: 100
-  ftrace_events: "sched/sched_switch"
-  ftrace_events: "sched/sched_waking"
+$scheduler_events
   ftrace_events: "ftrace/print"
   atrace_categories: "gfx"
   atrace_categories: "view"
@@ -81,7 +85,10 @@ CONFIG
   if [[ "$candidate" == I ]]; then (cd "$out" && sha256sum trace-slices.csv >> SHA256SUMS); fi
   echo "PASS: $scope Window FrameMetrics and marker gates; Perfetto health $(cat "$out/trace-health-status.txt")"
 }
-if [[ "$candidate" == H || "$candidate" == I ]]; then
+if [[ "$run_gestures" == true ]]; then
+  [[ "$candidate" == I ]]
+  run_scope gestures 420000
+elif [[ "$candidate" == H || "$candidate" == I ]]; then
   if [[ "$run_atlas_full" == true ]]; then
     run_scope full 600000
   else

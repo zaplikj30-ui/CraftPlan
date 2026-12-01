@@ -19,7 +19,7 @@ def percentile(values, p):
 
 
 def expected_cases(scope, candidate):
-    if scope not in ("smoke", "screen", "full") or candidate not in ("C", "G", "H", "I"):
+    if scope not in ("smoke", "screen", "full", "gestures") or candidate not in ("C", "G", "H", "I"):
         raise ValueError("Invalid motion scope or candidate")
     counts, modes, repeats = (20, 50, 100, 500), ("A", candidate), (1, 2, 3)
     if scope == "smoke":
@@ -30,10 +30,16 @@ def expected_cases(scope, candidate):
         if candidate not in ("H", "I"):
             raise ValueError("Short screening requires an atlas candidate")
         counts, repeats = (20, 500), (1, 2)
+    gestures = ("pan", "zoom")
+    if scope == "gestures":
+        if candidate != "I":
+            raise ValueError("Isolated gestures require I")
+        counts, repeats = (50, 500), (1, 2)
+        gestures = ("fitpan", "zoompan", "zoomin", "zoomout")
     return {
         f"CP_QA_{count}_{mode}_{gesture}_{rep}"
         for count in counts for mode in modes
-        for gesture in ("pan", "zoom") for rep in repeats
+        for gesture in gestures for rep in repeats
     }
 
 
@@ -83,6 +89,16 @@ def check(directory, scope="full", candidate="C"):
             "dropped_callbacks": dropped,
             "pss_kb": int(case["pss_kb"]),
         })
+        if scope == "gestures":
+            phases = {}
+            for phase in ("draw", "command_issue", "swap", "gpu"):
+                values = [int(f[f"{phase}_ns"]) for f in samples]
+                if any(value < -1 for value in values):
+                    raise ValueError(f"{key}: invalid frame phase")
+                available = [value for value in values if value >= 0]
+                phases[phase] = dict(samples=len(available),
+                                     p95_ms=percentile(available, .95) if available else None)
+            report[-1]["frame_phases"] = phases
     if len(profiles) != 1:
         raise ValueError("Device/view profile changed during matrix")
     diag = (root / "diagnostics.txt").read_text()
@@ -134,6 +150,34 @@ def check(directory, scope="full", candidate="C"):
             report_by_id[key]["initial_viewport"] = viewport
         if any(pair["A"] != pair[candidate] for pair in viewports.values()):
             raise ValueError(f"Initial viewport differs within A/{candidate} pair")
+    if scope == "gestures":
+        endpoints = {}
+        for case in cases:
+            key, gesture = case["case_id"], case["gesture"]
+            before = report_by_id[key]["initial_viewport"]
+            fit, scale, left, top = (float(case[field]) for field in
+                                     ("fit_scale", "end_scale", "end_left_px", "end_top_px"))
+            if not all(map(math.isfinite, (fit, scale, left, top))) or min(fit, scale) <= 0:
+                raise ValueError(f"{key}: invalid gesture viewport")
+            if gesture in ("zoompan", "zoomout") and before[0] < fit * 1.65:
+                raise ValueError(f"{key}: missing magnified start")
+            if gesture in ("fitpan", "zoomin") and not math.isclose(before[0], fit, rel_tol=1e-5):
+                raise ValueError(f"{key}: missing fit start")
+            if gesture.endswith("pan") and (scale != before[0] or math.hypot(left-before[1], top-before[2]) < 1):
+                raise ValueError(f"{key}: missing translation at constant scale")
+            if gesture == "zoomin" and scale < before[0] * 1.65:
+                raise ValueError(f"{key}: missing zoom-in")
+            if gesture == "zoomout" and scale > before[0] / 1.65:
+                raise ValueError(f"{key}: missing zoom-out")
+            reported = report_by_id[key]
+            reported["fit_scale"] = fit
+            reported["end_viewport"] = (scale, left, top)
+            pair = endpoints.setdefault((case["count"], gesture, case["repeat"]), {})
+            pair[case["mode"]] = (fit, scale, left, top)
+        for pair in endpoints.values():
+            if any(not math.isclose(a, i, rel_tol=1e-5, abs_tol=.1 if index >= 2 else 1e-6)
+                   for index, (a, i) in enumerate(zip(pair["A"], pair["I"]))):
+                raise ValueError("End viewports differ within gesture pair")
     result = {
         "scope": "window FrameMetrics, not presentation/GPU; trace validation is independent",
         "device_profile": list(next(iter(profiles))),
@@ -146,7 +190,7 @@ def check(directory, scope="full", candidate="C"):
 if __name__ == "__main__":
     try:
         if len(sys.argv) not in (2, 3, 4):
-            raise ValueError("Provide motion report directory [smoke|screen|full] [C|G|H|I]")
+            raise ValueError("Provide motion report directory [smoke|screen|full|gestures] [C|G|H|I]")
         print(f"PASS: {check(*sys.argv[1:])} complete motion cases; trace verified separately")
     except (OSError, KeyError, ValueError, ZeroDivisionError) as error:
         print(f"FAIL: {error}", file=sys.stderr)

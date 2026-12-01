@@ -218,11 +218,11 @@ class EditorRuntimeQaTest {
         inject(down, MotionEvent.ACTION_UP, listOf(point))
     }
 
-    private fun pinch(b: ViewBounds, steps: Int = 16) {
+    private fun pinch(b: ViewBounds, steps: Int = 16, outward: Boolean = true) {
         val center = b.point(.5f, .52f)
         fun points(radius: Float) = listOf(Point(center.x-radius, center.y), Point(center.x+radius, center.y))
-        val r0 = b.width * .14f
-        val r1 = b.width * .30f
+        val r0 = b.width * if (outward) .14f else .30f
+        val r1 = b.width * if (outward) .30f else .14f
         val down = SystemClock.uptimeMillis()
         inject(down, MotionEvent.ACTION_DOWN, points(r0).take(1))
         inject(down, MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), points(r0))
@@ -450,13 +450,24 @@ class EditorRuntimeQaTest {
         }
     }
 
-    private data class Frame(val vsync: Long, val duration: Long, val deadline: Long, val first: Long, val dropped: Int)
-    private class FrameCollector {
+    private data class Frame(
+        val vsync: Long, val duration: Long, val deadline: Long, val first: Long, val dropped: Int,
+        val phases: List<Long>,
+    )
+
+    private class FrameCollector(private val phaseMetrics: Boolean) {
         private val frames = mutableListOf<Frame>()
         fun listener(): Window.OnFrameMetricsAvailableListener = Window.OnFrameMetricsAvailableListener { _, data, dropped ->
             val sample = Frame(data.getMetric(FrameMetrics.INTENDED_VSYNC_TIMESTAMP),
                 data.getMetric(FrameMetrics.TOTAL_DURATION), data.getMetric(FrameMetrics.DEADLINE),
-                data.getMetric(FrameMetrics.FIRST_DRAW_FRAME), dropped)
+                data.getMetric(FrameMetrics.FIRST_DRAW_FRAME), dropped,
+                if (phaseMetrics) listOf(
+                    data.getMetric(FrameMetrics.DRAW_DURATION),
+                    data.getMetric(FrameMetrics.COMMAND_ISSUE_DURATION),
+                    data.getMetric(FrameMetrics.SWAP_BUFFERS_DURATION),
+                    data.getMetric(FrameMetrics.GPU_DURATION),
+                ) else emptyList(),
+            )
             synchronized(frames) { frames.add(sample) }
         }
         fun reset() = synchronized(frames) { frames.clear() }
@@ -529,7 +540,8 @@ class EditorRuntimeQaTest {
             "I" -> DimensionTextMode.I
             else -> error("Invalid motion comparator")
         }
-        check(scope == "smoke" || scope == "full" || (scope == "screen" && candidate.usesAtlas)) {
+        val byGesture = scope == "gestures" && candidate == DimensionTextMode.I
+        check(scope == "smoke" || scope == "full" || (scope == "screen" && candidate.usesAtlas) || byGesture) {
             "Explicit motion scope required"
         }
         val additionalOutput = checkNotNull(InstrumentationRegistry.getArguments()
@@ -540,11 +552,13 @@ class EditorRuntimeQaTest {
         val frames = File(output,"frames.csv")
         val diagnostics = File(output,"diagnostics.txt")
         check(!cases.exists() && !frames.exists() && !diagnostics.exists()) { "Refusing stale benchmark output" }
-        cases.writeText("case_id,count,mode,gesture,repeat,start_ns,end_ns,frames,known_deadlines,misses,dropped_callbacks,pss_kb,width,height,density_dpi,refresh_hz,marker_pid,marker_tid,trace_start_ns,trace_end_ns\n")
-        frames.writeText("case_id,vsync_ns,duration_ns,deadline_ns,dropped_callbacks\n")
+        val caseHeader = "case_id,count,mode,gesture,repeat,start_ns,end_ns,frames,known_deadlines,misses,dropped_callbacks,pss_kb,width,height,density_dpi,refresh_hz,marker_pid,marker_tid,trace_start_ns,trace_end_ns"
+        val frameHeader = "case_id,vsync_ns,duration_ns,deadline_ns,dropped_callbacks"
+        cases.writeText(caseHeader + (if (byGesture) ",fit_scale,end_scale,end_left_px,end_top_px" else "") + "\n")
+        frames.writeText(frameHeader + (if (byGesture) ",draw_ns,command_issue_ns,swap_ns,gpu_ns" else "") + "\n")
         diagnostics.writeText("")
         val thread = HandlerThread("CraftPlanQaFrameMetrics").apply { start() }
-        val collector = FrameCollector()
+        val collector = FrameCollector(byGesture)
         val listener = collector.listener()
         var listenerInstalled = false
         try {
@@ -553,13 +567,15 @@ class EditorRuntimeQaTest {
             val counts = when (scope) {
                 "smoke" -> listOf(20)
                 "screen" -> listOf(20, 500)
+                "gestures" -> listOf(50, 500)
                 else -> listOf(20, 50, 100, 500)
             }
             val repetitions = when (scope) {
                 "smoke" -> 1
-                "screen" -> 2
+                "screen", "gestures" -> 2
                 else -> 3
             }
+            val gestures = if (byGesture) listOf("fitpan", "zoompan", "zoomin", "zoomout") else listOf("pan", "zoom")
             for(count in counts) {
                 main { state.generateStressBatch(PhotoId.SYNTHETIC_WORKBENCH,count,varied=true) }
                 val expected = SyntheticDimensions.generate(PhotoId.SYNTHETIC_WORKBENCH,count,varied=true)
@@ -580,7 +596,7 @@ class EditorRuntimeQaTest {
                     pinch(bounds())
                     captureLabelParity(output, bounds(), "zoom$suffix", candidate)
                 }
-                for(repeat in 1..repetitions) for(gesture in listOf("pan","zoom")) {
+                for(repeat in 1..repetitions) for(gesture in gestures) {
                     val modes = when {
                         scope == "smoke" && candidate == DimensionTextMode.C -> listOf(DimensionTextMode.A)
                         repeat % 2 == 1 -> listOf(DimensionTextMode.A, candidate)
@@ -596,19 +612,29 @@ class EditorRuntimeQaTest {
                                 editor().scene.tool == DimensionTool.SELECT &&
                                 (!mode.usesAtlas || editor().dimensionTextAtlasReady)
                         }
-                        fit()
                         val b = bounds()
-                        fun motion() {
-                            if(gesture == "pan") drag(b.point(.28f,.58f),b.point(.54f,.58f),steps=24)
-                            else pinch(b,steps=24)
+                        val isPan = gesture in listOf("pan", "fitpan", "zoompan")
+                        val startMagnified = gesture in listOf("zoompan", "zoomout")
+                        fun prepare(): Float {
+                            fit()
+                            val fitScale = if (byGesture) main { editor().motionTestViewport().first } else 0f
+                            if (startMagnified) {
+                                pinch(b, steps = 24)
+                                instrumentation.waitForIdleSync()
+                            }
+                            return fitScale
                         }
-                        // Same warm-up and fit reset before every measured case.
+                        fun motion() {
+                            if (isPan) drag(b.point(.28f,.58f),b.point(.54f,.58f),steps=24)
+                            else pinch(b,steps=24,outward=gesture != "zoomout")
+                        }
+                        prepare()
                         motion()
-                        fit()
+                        val fitScale = prepare()
                         beginDiagnostics()
                         if (candidate == DimensionTextMode.G || candidate.usesAtlas) {
                             main { editor().invalidate() }
-                            waitFor("initial renderer viewport at fit") {
+                            waitFor("recorded initial renderer viewport") {
                                 state.diagnostics.recordedDimensionTextMode == mode
                             }
                         }
@@ -625,9 +651,13 @@ class EditorRuntimeQaTest {
                         val ended = System.nanoTime()
                         SystemClock.sleep(350)
                         val report = endDiagnostics()
-                        assertAction(report,if(gesture=="pan") "PAN" else "PINCH")
+                        assertAction(report, if (isPan) "PAN" else "PINCH")
                         assertTrue(report.contains("dimension_text mode="+mode.name+" count="+count+" "))
-                        main { assertEquals(expected,state.scene.dimensions) }
+                        val endViewport = main {
+                            assertEquals(expected, state.scene.dimensions)
+                            if (byGesture) editor().motionTestViewport() else null
+                        }
+                        val viewportColumns = endViewport?.let { listOf(fitScale, it.first, it.second, it.third) }.orEmpty()
                         val samples = collector.between(started,ended)
                         assertTrue("No measured window frames for $id",samples.isNotEmpty())
                         val known = samples.count { it.deadline > 0 }
@@ -637,11 +667,11 @@ class EditorRuntimeQaTest {
                             val v=editor()
                             v.resources.displayMetrics.densityDpi to checkNotNull(v.display).refreshRate
                         }
-                        cases.appendText(listOf(id,count,mode.name,gesture,repeat,started,ended,samples.size,known,misses,
+                        cases.appendText((listOf(id,count,mode.name,gesture,repeat,started,ended,samples.size,known,misses,
                             samples.sumOf{it.dropped},pssKb(),b.width,b.height,display.first,display.second,
-                            markerPid,markerTid,traceStarted,traceEnded).joinToString(",")+"\n")
+                            markerPid,markerTid,traceStarted,traceEnded) + viewportColumns).joinToString(",")+"\n")
                         frames.appendText(samples.joinToString("") {
-                            listOf(id,it.vsync,it.duration,it.deadline,it.dropped).joinToString(",")+"\n"
+                            (listOf(id,it.vsync,it.duration,it.deadline,it.dropped) + it.phases).joinToString(",")+"\n"
                         })
                         diagnostics.appendText("\n===== $id =====\n$report\n")
                     }

@@ -1,6 +1,7 @@
 """Host-side regression tests for the fail-closed QA report gates (synthetic only)."""
 import csv
 import importlib.util
+import json
 import pathlib
 import tempfile
 import unittest
@@ -237,6 +238,45 @@ class MotionGate(unittest.TestCase):
         self.write()
         with self.assertRaisesRegex(ValueError, "viewport differs"):
             motion.check(self.root, "screen", "I")
+
+    def isolated_gesture_fixture(self):
+        case, frame = self.cases[0], self.frames[0]
+        self.cases, self.frames, self.diag = [], [], []
+        for key in sorted(motion.expected_cases("gestures", "I")):
+            count, mode, gesture, repeat = key.removeprefix("CP_QA_").split("_")
+            start = 2 if gesture in ("zoompan", "zoomout") else 1
+            end = {"zoomout": 1, "zoomin": 2}.get(gesture, start)
+            self.cases.append(dict(case, case_id=key, count=count, mode=mode, gesture=gesture,
+                                   repeat=repeat, frames=1, known_deadlines=1, misses=0,
+                                   fit_scale=1, end_scale=end, end_left_px=15, end_top_px=0))
+            self.frames.append(dict(frame, case_id=key, draw_ns=1_000_000, command_issue_ns=2_000_000,
+                                    swap_ns=300_000, gpu_ns=-1))
+            self.diag.append(f"===== {key} =====\n"
+                             f"0\tdimension_text mode={mode} count={count} scale={start} left_px=0 top_px=0\n")
+            if mode == "I":
+                self.diag.append("dimension_text_atlas draws=5 hits=7 fallbacks=1 entries=4"
+                                 " bytes=10240 prepare_ns=35 gesture_hits=3\n")
+
+    def test_isolated_gesture_phases_and_unavailable_gpu(self):
+        self.isolated_gesture_fixture()
+        self.write()
+        self.assertEqual(32, motion.check(self.root, "gestures", "I"))
+        cases = json.loads((self.root / "window-summary.json").read_text())["cases"]
+        self.assertEqual({"samples": 1, "p95_ms": 2}, cases[0]["frame_phases"]["command_issue"])
+        self.assertEqual({"samples": 0, "p95_ms": None}, cases[0]["frame_phases"]["gpu"])
+
+    def test_isolated_gesture_rejects_wrong_direction_or_different_end(self):
+        self.isolated_gesture_fixture()
+        item = next(row for row in self.cases if row["gesture"] == "zoomout")
+        item["end_scale"] = 2
+        self.write()
+        with self.assertRaisesRegex(ValueError, "missing zoom-out"):
+            motion.check(self.root, "gestures", "I")
+        item["end_scale"] = 1
+        item["end_left_px"] = 17
+        self.write()
+        with self.assertRaisesRegex(ValueError, "End viewports differ"):
+            motion.check(self.root, "gestures", "I")
 
     def test_missing_case(self):
         self.cases.pop()

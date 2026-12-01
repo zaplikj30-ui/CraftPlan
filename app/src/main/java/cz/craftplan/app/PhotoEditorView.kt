@@ -98,6 +98,8 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
     private var atlasFallbacks = 0
     internal val dimensionTextAtlasReady: Boolean get() = dimensionTextAtlas != null
     internal val dimensionTextAtlasLastFrameHits: Int get() = atlasHits
+    internal fun motionTestViewport(): Triple<Float, Float, Float> =
+        Triple(viewport.scale, viewport.left, viewport.top)
     var dimensionTextMode = DimensionTextMode.A
         set(value) {
             val mode = value.forPhoto(photoId, BuildConfig.ENABLE_STRESS_TOOLS)
