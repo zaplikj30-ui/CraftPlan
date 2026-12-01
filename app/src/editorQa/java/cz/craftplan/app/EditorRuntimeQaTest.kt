@@ -485,7 +485,7 @@ class EditorRuntimeQaTest {
         val frames = File(output,"frames.csv")
         val diagnostics = File(output,"diagnostics.txt")
         check(!cases.exists() && !frames.exists() && !diagnostics.exists()) { "Refusing stale benchmark output" }
-        cases.writeText("case_id,count,mode,gesture,repeat,start_ns,end_ns,frames,known_deadlines,misses,dropped_callbacks,pss_kb,width,height,density_dpi,refresh_hz\n")
+        cases.writeText("case_id,count,mode,gesture,repeat,start_ns,end_ns,frames,known_deadlines,misses,dropped_callbacks,pss_kb,width,height,density_dpi,refresh_hz,marker_pid,marker_tid,trace_start_ns,trace_end_ns\n")
         frames.writeText("case_id,vsync_ns,duration_ns,deadline_ns,dropped_callbacks\n")
         diagnostics.writeText("")
         val thread = HandlerThread("CraftPlanQaFrameMetrics").apply { start() }
@@ -528,10 +528,15 @@ class EditorRuntimeQaTest {
                         fit()
                         beginDiagnostics()
                         val id = "CP_QA_"+count+"_"+mode.name+"_"+gesture+"_"+repeat
+                        val markerPid = android.os.Process.myPid()
+                        val markerTid = android.os.Process.myTid()
                         collector.reset()
+                        // FrameMetrics uses nanoTime; Perfetto uses Android BOOTTIME.
                         val started = System.nanoTime()
+                        val traceStarted = SystemClock.elapsedRealtimeNanos()
                         Trace.beginSection(id)
                         try { motion() } finally { Trace.endSection() }
+                        val traceEnded = SystemClock.elapsedRealtimeNanos()
                         val ended = System.nanoTime()
                         SystemClock.sleep(350)
                         val report = endDiagnostics()
@@ -548,7 +553,8 @@ class EditorRuntimeQaTest {
                             v.resources.displayMetrics.densityDpi to checkNotNull(v.display).refreshRate
                         }
                         cases.appendText(listOf(id,count,mode.name,gesture,repeat,started,ended,samples.size,known,misses,
-                            samples.sumOf{it.dropped},pssKb(),b.width,b.height,display.first,display.second).joinToString(",")+"\n")
+                            samples.sumOf{it.dropped},pssKb(),b.width,b.height,display.first,display.second,
+                            markerPid,markerTid,traceStarted,traceEnded).joinToString(",")+"\n")
                         frames.appendText(samples.joinToString("") {
                             listOf(id,it.vsync,it.duration,it.deadline,it.dropped).joinToString(",")+"\n"
                         })

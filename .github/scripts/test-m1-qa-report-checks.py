@@ -17,6 +17,7 @@ def module(filename):
 
 junit = module("check-m1-qa-results.py")
 motion = module("check-m1-motion-results.py")
+trace = module("check-m1-motion-trace.py")
 
 
 class JunitGate(unittest.TestCase):
@@ -179,6 +180,86 @@ class MotionGate(unittest.TestCase):
     def test_empty_trace(self):
         (self.root / "craftplan-editor-qa.pftrace").write_bytes(b"")
         self.reject()
+
+class TraceGate(unittest.TestCase):
+    def setUp(self):
+        self.cases = []
+        self.rows = []
+        for i, gesture in enumerate(("pan", "zoom")):
+            name = f"CP_QA_20_A_{gesture}_1"
+            start = 10_000_000 + i * 100_000_000
+            self.cases.append(dict(case_id=name, marker_pid=3481, marker_tid=3594,
+                                   trace_start_ns=start, trace_end_ns=start + 50_000_000))
+            self.rows.append(dict(name=name, pid=3481, tid=3594, upid=347, utid=600,
+                                  ts=start + 10_000, dur=49_000_000, process_name="zygote64",
+                                  boottime_snapshots=9, bad_clock_snapshots=0))
+
+    def reject(self):
+        with self.assertRaises((ValueError, KeyError, TypeError)):
+            trace.validate(self.cases, self.rows, "smoke")
+
+    def test_stale_process_name(self):
+        self.assertEqual(2, trace.validate(self.cases, self.rows, "smoke"))
+        self.rows[0]["process_name"] = "cz.craftplan.app"
+        self.assertEqual(2, trace.validate(self.cases, self.rows, "smoke"))
+
+    def test_empty_missing_duplicate_and_unexpected(self):
+        original = self.rows
+        for rows in ([], original[:1], [original[0]] * 2,
+                     original + [dict(original[0], name="CP_QA_extra")]):
+            with self.subTest(rows=rows):
+                self.rows = rows
+                self.reject()
+
+    def test_wrong_identity(self):
+        original = self.rows[0].copy()
+        for field in ("pid", "tid", "upid", "utid"):
+            with self.subTest(field=field):
+                self.rows[0] = dict(original, **{field: 9999})
+                self.reject()
+        self.rows[0] = dict(original, pid="[NULL]")
+        self.reject()
+
+    def test_nonpositive_duration(self):
+        for duration in (0, -1):
+            self.rows[0]["dur"] = duration
+            self.reject()
+
+    def test_wrong_time(self):
+        original = self.rows[0].copy()
+        for fields in (dict(ts=1), dict(ts=100_000_000), dict(dur=99_000_000)):
+            self.rows[0] = dict(original, **fields)
+            self.reject()
+
+    def test_wrong_clock(self):
+        self.rows[0]["boottime_snapshots"] = 0
+        self.reject()
+        self.rows[0]["boottime_snapshots"] = 9
+        self.rows[0]["bad_clock_snapshots"] = 1
+        self.reject()
+
+    def test_missing_identity_report(self):
+        del self.cases[0]["marker_pid"]
+        self.reject()
+
+    def test_duplicate_case(self):
+        self.cases[1] = self.cases[0].copy()
+        self.reject()
+
+    def test_full_scope(self):
+        cases, rows = [], []
+        for count in (20, 50, 100, 500):
+            for mode in ("A", "C"):
+                for gesture in ("pan", "zoom"):
+                    for rep in (1, 2, 3):
+                        name = f"CP_QA_{count}_{mode}_{gesture}_{rep}"
+                        start = 10_000_000 + len(cases) * 100_000_000
+                        cases.append(dict(self.cases[0], case_id=name,
+                                          trace_start_ns=start, trace_end_ns=start + 50_000_000))
+                        rows.append(dict(self.rows[0], name=name, ts=start + 10_000))
+        self.assertEqual(48, trace.validate(cases, rows, "full"))
+        with self.assertRaises(ValueError):
+            trace.validate(cases[:-1], rows[:-1], "full")
 
 
 if __name__ == "__main__":
