@@ -16,11 +16,20 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Install Android emulator and system image
+      - name: Initialize report
         run: |
           mkdir -p emulator-report
           printf '%s\n' "$GITHUB_SHA" > emulator-report/revision.txt
-          sdkmanager --install emulator platform-tools 'system-images;android-35;google_apis;x86_64' 2>&1 | tee emulator-report/sdk.log
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: platform-tools
+      - name: Install Android emulator and system image
+        shell: bash
+        run: |
+          sdkmanager --install emulator 'system-images;android-35;google_apis;x86_64' 2>&1 | tee emulator-report/sdk.log
+          test -x "$ANDROID_HOME/emulator/emulator"
+          test -f "$ANDROID_HOME/system-images/android-35/google_apis/x86_64/package.xml"
       - name: Probe emulator
         run: bash .github/scripts/probe-m1-emulator.sh
       - name: Upload diagnostics
