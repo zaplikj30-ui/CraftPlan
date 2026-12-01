@@ -1,0 +1,33 @@
+name: M1 emulator probe
+
+on:
+  push:
+    branches: [m1/first-dimension]
+
+permissions:
+  contents: read
+
+jobs:
+  emulator:
+    if: github.event.head_commit.message == '[probe m1 emulator]' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install Android emulator and system image
+        run: |
+          mkdir -p emulator-report
+          printf '%s\n' "$GITHUB_SHA" > emulator-report/revision.txt
+          sdkmanager --install emulator platform-tools 'system-images;android-35;google_apis;x86_64' 2>&1 | tee emulator-report/sdk.log
+      - name: Probe emulator
+        run: bash .github/scripts/probe-m1-emulator.sh
+      - name: Upload diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: CraftPlan-emulator-probe-${{ github.sha }}
+          path: emulator-report/
+          if-no-files-found: error
+          retention-days: 7
