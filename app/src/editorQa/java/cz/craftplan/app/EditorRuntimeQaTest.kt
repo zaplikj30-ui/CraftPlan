@@ -467,12 +467,12 @@ class EditorRuntimeQaTest {
 
     private fun pssKb(): Int = Debug.MemoryInfo().also { Debug.getMemoryInfo(it) }.totalPss
 
-    private fun captureLabelParity(output: File, bounds: ViewBounds, pose: String) {
+    private fun captureLabelParity(output: File, bounds: ViewBounds, pose: String, modeUnderTest: DimensionTextMode) {
         fun capture(mode: DimensionTextMode): IntArray {
             main { state.chooseDimensionTextMode(mode) }
             waitFor("visual sample $mode ready") {
                 editor().dimensionTextMode == mode &&
-                    (mode != DimensionTextMode.H || editor().dimensionTextAtlasReady)
+                    (!mode.usesAtlas || editor().dimensionTextAtlasReady)
             }
             // Let the changed AndroidView frame reach the display before taking the screenshot.
             instrumentation.waitForIdleSync()
@@ -493,7 +493,7 @@ class EditorRuntimeQaTest {
 
         val noText = capture(DimensionTextMode.C)
         val reference = capture(DimensionTextMode.A)
-        val candidate = capture(DimensionTextMode.H)
+        val candidate = capture(modeUnderTest)
         var ink = 0L
         var error = 0L
         val shifts = intArrayOf(0, 8, 16)
@@ -524,9 +524,10 @@ class EditorRuntimeQaTest {
             "C" -> DimensionTextMode.C
             "G" -> DimensionTextMode.G
             "H" -> DimensionTextMode.H
+            "I" -> DimensionTextMode.I
             else -> error("Invalid motion comparator")
         }
-        check(scope == "smoke" || scope == "full" || (scope == "screen" && candidate == DimensionTextMode.H)) {
+        check(scope == "smoke" || scope == "full" || (scope == "screen" && candidate.usesAtlas)) {
             "Explicit motion scope required"
         }
         val additionalOutput = checkNotNull(InstrumentationRegistry.getArguments()
@@ -568,9 +569,9 @@ class EditorRuntimeQaTest {
                 if (scope == "screen" && count == 20) {
                     File(output, "label-parity.csv").writeText("pose,reference_ink,candidate_error\n")
                     fit()
-                    captureLabelParity(output, bounds(), "fit")
+                    captureLabelParity(output, bounds(), "fit", candidate)
                     pinch(bounds())
-                    captureLabelParity(output, bounds(), "zoom")
+                    captureLabelParity(output, bounds(), "zoom", candidate)
                 }
                 for(repeat in 1..repetitions) for(gesture in listOf("pan","zoom")) {
                     val modes = when {
@@ -586,7 +587,7 @@ class EditorRuntimeQaTest {
                         waitFor("renderer mode and selection") {
                             editor().dimensionTextMode == mode && editor().scene.selectedId == null &&
                                 editor().scene.tool == DimensionTool.SELECT &&
-                                (mode != DimensionTextMode.H || editor().dimensionTextAtlasReady)
+                                (!mode.usesAtlas || editor().dimensionTextAtlasReady)
                         }
                         fit()
                         val b = bounds()
@@ -598,7 +599,7 @@ class EditorRuntimeQaTest {
                         motion()
                         fit()
                         beginDiagnostics()
-                        if (candidate == DimensionTextMode.G || candidate == DimensionTextMode.H) {
+                        if (candidate == DimensionTextMode.G || candidate.usesAtlas) {
                             main { editor().invalidate() }
                             waitFor("initial renderer viewport at fit") {
                                 state.diagnostics.recordedDimensionTextMode == mode

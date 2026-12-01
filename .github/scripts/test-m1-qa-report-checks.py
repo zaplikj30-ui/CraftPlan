@@ -222,11 +222,23 @@ class MotionGate(unittest.TestCase):
                                  " bytes=10240 prepare_ns=35 gesture_hits=3\n")
         self.write()
         self.assertEqual(16, motion.check(self.root, "screen", "H"))
-        index = next(i for i, line in enumerate(self.diag) if "mode=H" in line)
+        for row in self.cases + self.frames:
+            row["case_id"] = row["case_id"].replace("_H_", "_I_")
+            if row.get("mode") == "H":
+                row["mode"] = "I"
+        self.diag = [line.replace("_H_", "_I_").replace("mode=H", "mode=I") for line in self.diag]
+        self.write()
+        self.assertEqual(16, motion.check(self.root, "screen", "I"))
+        self.diag = [line.replace("bytes=10240", "bytes=5000000") for line in self.diag]
+        self.write()
+        with self.assertRaisesRegex(ValueError, "budget not demonstrated"):
+            motion.check(self.root, "screen", "I")
+        self.diag = [line.replace("bytes=5000000", "bytes=10240") for line in self.diag]
+        index = next(i for i, line in enumerate(self.diag) if "mode=I" in line)
         self.diag[index] = self.diag[index].replace("scale=1", "scale=2")
         self.write()
         with self.assertRaisesRegex(ValueError, "viewport differs"):
-            motion.check(self.root, "screen", "H")
+            motion.check(self.root, "screen", "I")
 
     def test_missing_case(self):
         self.cases.pop()

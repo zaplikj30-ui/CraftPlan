@@ -10,6 +10,13 @@ import kotlin.math.floor
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
+internal interface DimensionLabelTexture {
+    val size: Int
+    val bytes: Int
+    val buildNs: Long
+    fun draw(canvas: Canvas, text: String, fill: Int, outline: Int, scale: Float): Boolean
+}
+
 /**
  * One immutable texture for the synthetic document's labels. Text shaping and
  * the stroke/fill composition run once on a worker, using the original Paint.
@@ -19,14 +26,14 @@ internal class DimensionTextAtlas private constructor(
     private val entries: Map<String, Entry>,
     private val fill: Int,
     private val outline: Int,
-    val buildNs: Long,
-) {
+    override val buildNs: Long,
+) : DimensionLabelTexture {
     private class Entry(val source: Rect, val target: RectF)
     private val imagePaint = Paint(Paint.FILTER_BITMAP_FLAG)
-    val size: Int get() = entries.size
-    val bytes: Int get() = page.allocationByteCount
+    override val size: Int get() = entries.size
+    override val bytes: Int get() = page.allocationByteCount
 
-    fun draw(canvas: Canvas, text: String, fill: Int, outline: Int, scale: Float): Boolean {
+    override fun draw(canvas: Canvas, text: String, fill: Int, outline: Int, scale: Float): Boolean {
         if (!canvas.isHardwareAccelerated || this.fill != fill || this.outline != outline ||
             !dimensionAtlasScaleSupported(scale)
         ) return false

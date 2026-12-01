@@ -4,7 +4,7 @@ set -euo pipefail
 adb=$1
 report=$2
 candidate=${CRAFTPLAN_MOTION_CANDIDATE:-C}
-[[ "$candidate" == C || "$candidate" == G || "$candidate" == H ]]
+[[ "$candidate" == C || "$candidate" == G || "$candidate" == H || "$candidate" == I ]]
 run_atlas_full=${CRAFTPLAN_MOTION_ATLAS_FULL:-false}
 [[ $("$adb" shell getprop ro.kernel.qemu | tr -d '\r') == 1 ]]
 tool_dir=$(mktemp -d)
@@ -76,7 +76,7 @@ CONFIG
     cp -- "${matches[0]}" "$out/$file"
   done
   if [[ "$scope" == screen ]]; then
-    for file in label-parity.csv label-parity-{fit,zoom}-{A,H}.png; do
+    for file in label-parity.csv label-parity-{fit,zoom}-{A,"$candidate"}.png; do
       mapfile -d '' -t matches < <(find "$out/additional-output" -type f -path "*/craftplan-motion-$scope/$file" -print0)
       [[ ${#matches[@]} == 1 ]] || { echo "Missing/ambiguous $scope $file"; return 1; }
       cp -- "${matches[0]}" "$out/$file"
@@ -84,16 +84,21 @@ CONFIG
   fi
   python3 .github/scripts/check-m1-motion-results.py "$out" "$scope" "$candidate"
   python3 .github/scripts/check-m1-motion-trace.py "$tp" "$out" "$scope" "$candidate"
+  if [[ "$candidate" == I ]]; then
+    "$tp" query "$out/craftplan-editor-qa.pftrace" "$(cat .github/scripts/m1-motion-slices.sql)" \
+      >"$out/trace-slices.csv" 2>"$out/trace-slices.log"
+  fi
   (cd "$out" && sha256sum cases.csv frames.csv diagnostics.txt window-summary.json craftplan-editor-qa.pftrace trace-markers.csv trace-health.csv trace-health-status.txt > SHA256SUMS)
+  if [[ "$candidate" == I ]]; then (cd "$out" && sha256sum trace-slices.csv >> SHA256SUMS); fi
   echo "PASS: $scope Window FrameMetrics and marker gates; Perfetto health $(cat "$out/trace-health-status.txt")"
 }
-if [[ "$candidate" == H ]]; then
+if [[ "$candidate" == H || "$candidate" == I ]]; then
   if [[ "$run_atlas_full" == true ]]; then
     run_scope full 600000
   else
     run_scope screen 240000
     out="$report/motion-screen"
-    python3 .github/scripts/check-m1-atlas-screen.py "$out" | tee "$out/atlas-screen.json"
+    python3 .github/scripts/check-m1-atlas-screen.py "$out" "$candidate" | tee "$out/atlas-screen.json"
     (cd "$out" && sha256sum label-parity.csv label-parity-*.png atlas-screen.json >> SHA256SUMS)
   fi
 else

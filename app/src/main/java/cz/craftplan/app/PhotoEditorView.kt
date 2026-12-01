@@ -90,7 +90,7 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
     private var dimensionTextCacheSession: Any? = null
     private var dimensionTextRasterCache: DimensionTextRasterCache? = null
     private var dimensionTextPathCache: DimensionTextPathCache? = null
-    private var dimensionTextAtlas: DimensionTextAtlas? = null
+    private var dimensionTextAtlas: DimensionLabelTexture? = null
     private var atlasJob: Job? = null
     private var atlasLabels: Map<UUID, DimensionLabel>? = null
     private var atlasColor: DimensionColor? = null
@@ -332,7 +332,7 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
                 cache.beginFrame()
             }
         }
-        if (dimensionTextMode == DimensionTextMode.H) {
+        if (dimensionTextMode.usesAtlas) {
             if (canvas.isHardwareAccelerated) prepareDimensionTextAtlas()
             atlasHits = 0
             atlasFallbacks = 0
@@ -397,7 +397,7 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
             dimensionTextPathCache?.let { cache ->
                 it.dimensionVectorFrame(cache.entries, cache.hits, cache.builds, cache.fallbacks, touchInProgress)
             }
-            if (dimensionTextMode == DimensionTextMode.H) {
+            if (dimensionTextMode.usesAtlas) {
                 val atlas = dimensionTextAtlas
                 it.dimensionAtlasFrame(atlas?.size ?: 0, atlas?.bytes ?: 0, atlas?.buildNs ?: 0L,
                     atlasHits, atlasFallbacks, touchInProgress)
@@ -416,11 +416,16 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
         atlasColor = color
         if (current.isEmpty()) return
         val font = Paint(labelPaint)
+        val mode = dimensionTextMode
         atlasJob = CoroutineScope(Dispatchers.Main.immediate).launch {
             previous?.join()
             dimensionTextAtlas = withContext(Dispatchers.Default) {
-                DimensionTextAtlas.build(current.values.asSequence().mapNotNull { it.text },
-                    font, color.argb, color.contrastArgb, 2f * density)
+                val text = current.values.asSequence().mapNotNull { it.text }
+                if (mode == DimensionTextMode.I) {
+                    DimensionGlyphAtlas.build(text, font, color.argb, color.contrastArgb, 2f * density)
+                } else {
+                    DimensionTextAtlas.build(text, font, color.argb, color.contrastArgb, 2f * density)
+                }
             }
             invalidate()
         }
@@ -533,7 +538,7 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
                     strokeWidth, labelScale * if (inMagnifier) MAGNIFIER_ZOOM else 1f)
                 DimensionTextMode.G -> dimensionTextPathCache?.draw(canvas, label, labelPaint, fill, outline,
                     strokeWidth, labelPaint.textSize * labelScale * if (inMagnifier) MAGNIFIER_ZOOM else 1f)
-                DimensionTextMode.H -> {
+                DimensionTextMode.H, DimensionTextMode.I -> {
                     val drawn = dimensionTextAtlas?.draw(canvas, label, fill, outline,
                         labelScale * if (inMagnifier) MAGNIFIER_ZOOM else 1f) == true
                     if (drawn) atlasHits++ else atlasFallbacks++

@@ -232,6 +232,7 @@
     <string name="stress_profile_varied">Dávka: různé hodnoty</string>
     <string name="diagnostic_dimension_text_g">G – Vektorové číselné popisky</string>
     <string name="diagnostic_dimension_text_h">H – sdílený atlas popisků</string>
+    <string name="diagnostic_dimension_text_i">I – sdílený atlas glyfů</string>
     <string name="diagnostic_menu">Diagnostika</string>
     <string name="diagnostic_enable">Zapnout diagnostiku</string>
     <string name="diagnostic_disable">Vypnout diagnostiku</string>

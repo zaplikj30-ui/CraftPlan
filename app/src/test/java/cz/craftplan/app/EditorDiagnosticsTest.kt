@@ -11,7 +11,7 @@ class EditorDiagnosticsTest {
     fun renderPassesAreIsolatedToTheSyntheticWorkbench() {
         val workbench = PhotoId.SYNTHETIC_WORKBENCH
         val otherPhoto = PhotoId("5d4f8ad7-a760-47d1-a0cf-30cecb13a0c0")
-        assertEquals(listOf(true to true, false to true, false to false, true to true, true to true, true to true, true to true),
+        assertEquals(listOf(true to true, false to true, false to false, true to true, true to true, true to true, true to true, true to true),
             DimensionTextMode.entries.map { it.drawOutline to it.drawFill })
         for (mode in DimensionTextMode.entries) {
             assertEquals(mode, mode.forPhoto(workbench, true))

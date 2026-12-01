@@ -19,7 +19,7 @@ def percentile(values, p):
 
 
 def expected_cases(scope, candidate):
-    if scope not in ("smoke", "screen", "full") or candidate not in ("C", "G", "H"):
+    if scope not in ("smoke", "screen", "full") or candidate not in ("C", "G", "H", "I"):
         raise ValueError("Invalid motion scope or candidate")
     counts, modes, repeats = (20, 50, 100, 500), ("A", candidate), (1, 2, 3)
     if scope == "smoke":
@@ -27,8 +27,8 @@ def expected_cases(scope, candidate):
         if candidate == "C":
             modes = ("A",)
     if scope == "screen":
-        if candidate != "H":
-            raise ValueError("Short screening requires H")
+        if candidate not in ("H", "I"):
+            raise ValueError("Short screening requires an atlas candidate")
         counts, repeats = (20, 500), (1, 2)
     return {
         f"CP_QA_{count}_{mode}_{gesture}_{rep}"
@@ -103,7 +103,7 @@ def check(directory, scope="full", candidate="C"):
         report_by_id[key]["vector_paths"] = dict(draws=draws, hits=hits, builds=builds,
                                                 fallbacks=fallbacks, entries=entries, gesture_hits=gesture_hits)
     for key, body in zip(sections[1::2], sections[2::2]):
-        if "_H_" not in key:
+        if "_H_" not in key and "_I_" not in key:
             continue
         evidence = re.search(
             r"^dimension_text_atlas draws=(\d+) hits=(\d+) fallbacks=(\d+) entries=(\d+)"
@@ -112,12 +112,13 @@ def check(directory, scope="full", candidate="C"):
         if evidence is None:
             raise ValueError(f"{key}: atlas use not demonstrated")
         draws, hits, fallbacks, entries, size, prepare_ns, gesture_hits = map(int, evidence.groups())
+        page_budget = (4 if "_I_" in key else 16) * 1024 * 1024
         if not (draws > 0 and 0 < gesture_hits <= hits and 0 < entries <= 512
-                and 0 < size <= 16 * 1024 * 1024 and prepare_ns > 0):
+                and 0 < size <= page_budget and prepare_ns > 0):
             raise ValueError(f"{key}: atlas use or budget not demonstrated")
         report_by_id[key]["atlas"] = dict(draws=draws, hits=hits, fallbacks=fallbacks, entries=entries,
                                          bytes=size, prepare_ns=prepare_ns, gesture_hits=gesture_hits)
-    if candidate in ("G", "H"):
+    if candidate in ("G", "H", "I"):
         viewports = {}
         for key, body in zip(sections[1::2], sections[2::2]):
             count, mode, gesture, rep = key.removeprefix("CP_QA_").split("_")
@@ -147,7 +148,7 @@ def check(directory, scope="full", candidate="C"):
 if __name__ == "__main__":
     try:
         if len(sys.argv) not in (2, 3, 4):
-            raise ValueError("Provide motion report directory [smoke|screen|full] [C|G|H]")
+            raise ValueError("Provide motion report directory [smoke|screen|full] [C|G|H|I]")
         print(f"PASS: {check(*sys.argv[1:])} complete motion cases; trace verified separately")
     except (OSError, KeyError, ValueError, ZeroDivisionError) as error:
         print(f"FAIL: {error}", file=sys.stderr)

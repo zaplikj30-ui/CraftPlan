@@ -9,7 +9,10 @@ internal enum class DimensionTextMode(val drawOutline: Boolean, val drawFill: Bo
     D(true, true),
     E(true, true),
     G(true, true),
-    H(true, true);
+    H(true, true),
+    I(true, true);
+
+    val usesAtlas: Boolean get() = this == H || this == I
 
     fun forPhoto(photoId: PhotoId, stressToolsEnabled: Boolean): DimensionTextMode =
         if (stressToolsEnabled && photoId == PhotoId.SYNTHETIC_WORKBENCH) this else A
@@ -563,7 +566,7 @@ internal class EditorDiagnostics(
         if (textCacheFrames > 0 && dimensionTextMode == DimensionTextMode.G) {
             appendLine("dimension_text_paths draws=$textCacheFrames hits=$textCacheHits builds=$textCacheRecords" +
                 " fallbacks=$textCacheFallbacks entries=$textCacheEntries gesture_hits=$vectorGestureHits")
-        } else if (textCacheFrames > 0 && dimensionTextMode == DimensionTextMode.H) {
+        } else if (textCacheFrames > 0 && dimensionTextMode?.usesAtlas == true) {
             appendLine("dimension_text_atlas draws=$textCacheFrames hits=$textCacheHits fallbacks=$textCacheFallbacks" +
                 " entries=$textCacheEntries bytes=$textCachePeakBytes prepare_ns=$atlasBuildNs gesture_hits=$vectorGestureHits")
         } else if (textCacheFrames > 0) {
