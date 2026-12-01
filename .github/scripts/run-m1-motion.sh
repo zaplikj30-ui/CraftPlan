@@ -75,8 +75,13 @@ CONFIG
     [[ ${#matches[@]} == 1 ]] || { echo "Missing/ambiguous $scope $file"; return 1; }
     cp -- "${matches[0]}" "$out/$file"
   done
-  if [[ "$scope" == screen ]]; then
-    for file in label-parity.csv label-parity-{fit,zoom}-{A,"$candidate"}.png; do
+  local visual_files=()
+  if [[ "$scope" == screen || ("$scope" == full && "$candidate" == I) ]]; then
+    visual_files=(label-parity.csv label-parity-{fit,zoom}-{A,"$candidate"}.png)
+    if [[ "$scope" == full ]]; then
+      visual_files+=(label-parity-{fit,zoom}-500-{A,"$candidate"}.png)
+    fi
+    for file in "${visual_files[@]}"; do
       mapfile -d '' -t matches < <(find "$out/additional-output" -type f -path "*/craftplan-motion-$scope/$file" -print0)
       [[ ${#matches[@]} == 1 ]] || { echo "Missing/ambiguous $scope $file"; return 1; }
       cp -- "${matches[0]}" "$out/$file"
@@ -90,6 +95,7 @@ CONFIG
   fi
   (cd "$out" && sha256sum cases.csv frames.csv diagnostics.txt window-summary.json craftplan-editor-qa.pftrace trace-markers.csv trace-health.csv trace-health-status.txt > SHA256SUMS)
   if [[ "$candidate" == I ]]; then (cd "$out" && sha256sum trace-slices.csv >> SHA256SUMS); fi
+  if (( ${#visual_files[@]} )); then (cd "$out" && sha256sum "${visual_files[@]}" >> SHA256SUMS); fi
   echo "PASS: $scope Window FrameMetrics and marker gates; Perfetto health $(cat "$out/trace-health-status.txt")"
 }
 if [[ "$candidate" == H || "$candidate" == I ]]; then
@@ -99,7 +105,7 @@ if [[ "$candidate" == H || "$candidate" == I ]]; then
     run_scope screen 240000
     out="$report/motion-screen"
     python3 .github/scripts/check-m1-atlas-screen.py "$out" "$candidate" | tee "$out/atlas-screen.json"
-    (cd "$out" && sha256sum label-parity.csv label-parity-*.png atlas-screen.json >> SHA256SUMS)
+    (cd "$out" && sha256sum atlas-screen.json >> SHA256SUMS)
   fi
 else
   run_scope smoke 180000

@@ -472,7 +472,7 @@ class EditorRuntimeQaTest {
             main { state.chooseDimensionTextMode(mode) }
             waitFor("visual sample $mode ready") {
                 editor().dimensionTextMode == mode &&
-                    (!mode.usesAtlas || editor().dimensionTextAtlasReady)
+                    (!mode.usesAtlas || (editor().dimensionTextAtlasReady && editor().dimensionTextAtlasLastFrameHits > 0))
             }
             // Let the changed AndroidView frame reach the display before taking the screenshot.
             instrumentation.waitForIdleSync()
@@ -507,7 +507,9 @@ class EditorRuntimeQaTest {
             }
         }
         check(ink > 0) { "Visual reference has no text ink" }
-        File(output, "label-parity.csv").appendText("$pose,$ink,$error\n")
+        val atlasHits = main { editor().dimensionTextAtlasLastFrameHits }
+        check(atlasHits > 0) { "Visual candidate did not render atlas labels" }
+        File(output, "label-parity.csv").appendText("$pose,$ink,$error,$atlasHits\n")
     }
 
     /**
@@ -566,12 +568,17 @@ class EditorRuntimeQaTest {
                 }
                 waitSaved()
                 assertEquals(count,expected.map { it.measurement }.distinct().size)
-                if (scope == "screen" && count == 20) {
-                    File(output, "label-parity.csv").writeText("pose,reference_ink,candidate_error\n")
+                if ((scope == "screen" && count == 20) ||
+                    (scope == "full" && candidate == DimensionTextMode.I && count in listOf(20, 500))
+                ) {
+                    if (count == 20) {
+                        File(output, "label-parity.csv").writeText("pose,reference_ink,candidate_error,atlas_hits\n")
+                    }
+                    val suffix = if (count == 20) "" else "-$count"
                     fit()
-                    captureLabelParity(output, bounds(), "fit", candidate)
+                    captureLabelParity(output, bounds(), "fit$suffix", candidate)
                     pinch(bounds())
-                    captureLabelParity(output, bounds(), "zoom", candidate)
+                    captureLabelParity(output, bounds(), "zoom$suffix", candidate)
                 }
                 for(repeat in 1..repetitions) for(gesture in listOf("pan","zoom")) {
                     val modes = when {
