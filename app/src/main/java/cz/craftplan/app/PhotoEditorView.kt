@@ -18,10 +18,7 @@ import android.view.ScaleGestureDetector
 import android.view.View
 import android.view.ViewConfiguration
 import java.util.UUID
-import kotlin.math.atan2
-import kotlin.math.cos
 import kotlin.math.hypot
-import kotlin.math.sin
 
 internal class PhotoEditorView(context: Context, private val photo: Bitmap, media: StoredPhoto) : View(context) {
     private val photoId = media.id
@@ -420,22 +417,19 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
         val dy = y2 - y1
         val length = hypot(dx, dy)
         val labelScale = dimensionLabelScale(style)
-        val labelPadding = maxOf(24f * density, decoration.geometry.cullingRadius + labelPaint.textSize) *
-            decoration.geometry.cullingScale(labelScale)
+        val labelPadding = dimensionLabelPadding(decoration.geometry, labelScale, labelPaint.textSize, density)
         val strokeDensity = density * dimensionStrokeScale(style)
         val handlePadding = anchorRadius(style) + 0.7f * density * geometrySizeFactor(style)
         // Reject distant objects before constructing inline spans; the outside
         // label can extend by at most half the line plus its full group width.
-        val broadPadding = if (style.inline)
-            length * 0.46f + 3f * labelPadding + handlePadding + 14f * strokeDensity + 2f * density
-            else maxOf(labelPadding, handlePadding, 14f * strokeDensity)
+        val broadPadding = dimensionBroadPadding(style.inline, length, labelPadding, handlePadding, strokeDensity, density)
         if (!dimensionBoundsVisible(canvas, x1, y1, x2, y2, broadPadding, inMagnifier)) return false
-        val angle = Math.toDegrees(atan2(dy.toDouble(), dx.toDouble())).toFloat()
+        val angle = screenDimensionAngle(dx, dy)
         val placement = labelPlacement(decoration.geometry, length, angle, labelT, style)
-        val fraction = if (length > 0f) placement.distance / length else 0.5f
+        val fraction = dimensionLabelFraction(placement, length)
         val labelX = x1 + dx * fraction
         val labelY = y1 + dy * fraction
-        val extension = placement.bodySpans?.maxOfOrNull { maxOf(-it.start, it.end - length, 0f) } ?: 0f
+        val extension = dimensionBodyExtension(placement, length)
         val showStroke = dimensionBoundsVisible(canvas, x1, y1, x2, y2,
             14f * strokeDensity + extension, inMagnifier)
         val showStart = selected && dimensionBoundsVisible(canvas, x1, y1, x1, y1, handlePadding, inMagnifier)
@@ -505,49 +499,13 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
         return true
     }
 
-    private data class LabelCandidate(val hit: LabelHitDistance, val notebook: Boolean)
-
     private fun labelPlacement(
         geometry: DimensionLabelGeometry, length: Float, angle: Float, labelT: Float,
         style: DimensionAppearance,
-    ): DimensionLabelPlacement {
-        val strokeDensity = density * dimensionStrokeScale(style)
-        // Protect the full existing selected handle and the inward arrowheads,
-        // accounting for square caps and the selected-body highlight as well.
-        val halfStroke = maxOf(viewport.dimensionOutlineWidth, 5f) * strokeDensity / 2f
-        val clearance = maxOf(anchorRadius(style), minOf(9f * strokeDensity, length / 4f) + halfStroke)
-        return placeDimensionLabel(geometry, length, labelT, dimensionLabelScale(style),
-            angle > 90f || angle <= -90f, style.inline, clearance, halfStroke + 2f * density)
-    }
-
-    private fun labelHitDistances(
-        point: EditorPoint, start: EditorPoint, end: EditorPoint, decoration: DimensionLabel,
-        placement: DimensionLabelPlacement, style: DimensionAppearance,
-    ): List<LabelCandidate> {
-        val axis = end - start
-        val length = hypot(axis.x, axis.y)
-        val fraction = if (length > 0f) placement.distance / length else 0.5f
-        val x = point.x - (start.x + axis.x * fraction)
-        val y = point.y - (start.y + axis.y * fraction)
-        val angle = Math.toRadians(readableAngle(axis).toDouble())
-        val along = (x * cos(angle) + y * sin(angle)).toFloat()
-        val across = (-x * sin(angle) + y * cos(angle)).toFloat()
-        val labelScale = dimensionLabelScale(style)
-        val geometry = decoration.geometry
-        val candidates = mutableListOf<LabelCandidate>()
-        val neighborOffset = geometry.rulerNeighborOffset(labelScale)
-        fun candidate(bounds: LabelRect?, touch: LabelRect?, scale: Float, offset: Float,
-            notebook: Boolean = false) {
-            if (bounds == null || touch == null) return
-            bounds.hit(along - offset, across, scale, touch)?.let {
-                candidates += LabelCandidate(it, notebook)
-            }
-        }
-        candidate(geometry.ruler, geometry.rulerTouch, geometry.rulerScale(labelScale), 0f)
-        candidate(geometry.text, geometry.textTouch, labelScale, neighborOffset)
-        candidate(geometry.notebook, geometry.notebookTouch, labelScale, neighborOffset, notebook = true)
-        return candidates
-    }
+    ): DimensionLabelPlacement = screenDimensionLabelPlacement(
+        geometry, length, angle, labelT, style.inline, dimensionLabelScale(style),
+        density * dimensionStrokeScale(style), viewport.dimensionOutlineWidth, anchorRadius(style), density,
+    )
 
     private fun updateDimensionLabels() {
         labels = scene.dimensions.associate { it.id to dimensionLabel(it) }
@@ -578,7 +536,7 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
         val y1 = viewport.screenY(start)
         val dx = viewport.screenX(end) - x1
         val dy = viewport.screenY(end) - y1
-        val angle = Math.toDegrees(atan2(dy.toDouble(), dx.toDouble())).toFloat()
+        val angle = screenDimensionAngle(dx, dy)
         drawScreenDimensionLine(canvas, x1, y1, hypot(dx, dy), angle, selected,
             density * dimensionStrokeScale(style), style.geometryColor)
     }
@@ -941,11 +899,12 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
             val end = viewport.screenPoint(dimension.end)
             val decoration = labels.getValue(dimension.id)
             val axis = end - start
-            val angle = Math.toDegrees(atan2(axis.y.toDouble(), axis.x.toDouble())).toFloat()
+            val angle = screenDimensionAngle(axis.x, axis.y)
             val placement = labelPlacement(decoration.geometry, hypot(axis.x, axis.y), angle, dimension.labelT, style)
             val stroke = dimensionStrokeTargets(point, start, end, profile.hitDensity, strokeScale, tickScale,
                 placement.bodySpans)
-            val labelsAtPoint = labelHitDistances(point, start, end, decoration, placement, style)
+            val labelsAtPoint = dimensionLabelHitDistances(point, start, end, decoration.geometry, placement,
+                dimensionLabelScale(style))
             stroke.map {
                 DimensionTarget(dimension, it.hit, false, it.distance, it.centerDistance, it.direct, gripCore = it.gripCore)
             } + labelsAtPoint.map {
@@ -1081,7 +1040,7 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
         val axis = viewport.screenPoint(original.end) - viewport.screenPoint(original.start)
         if (!draft.appearance.inline) return original.shiftLabel(axis, delta, labelsLocked)
         val length = hypot(axis.x, axis.y)
-        val angle = Math.toDegrees(atan2(axis.y.toDouble(), axis.x.toDouble())).toFloat()
+        val angle = screenDimensionAngle(axis.x, axis.y)
         val placement = labelPlacement(labels.getValue(original.id).geometry, length, angle, original.labelT, draft.appearance)
         return original.shiftPlacedLabel(axis, delta, labelsLocked, placement)
     }
