@@ -21,8 +21,36 @@ exec > >(tee "$report/probe.log") 2>&1
   done
   if command -v vulkaninfo >/dev/null; then timeout 15 vulkaninfo --summary || true; fi
 } >"$report/host.txt"
-test -c /dev/kvm
-sudo chmod a+rw /dev/kvm
+{
+  free -m
+  df -h "$HOME" "$ANDROID_HOME" /tmp
+  mem_kib=$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)
+  disk_kib=$(df --output=avail -k "$HOME" | awk 'END {print $1}')
+  if (( mem_kib < 6 * 1024 * 1024 || disk_kib < 8 * 1024 * 1024 )); then
+    echo "Expected at least 6 GiB available memory and 8 GiB free AVD disk"
+    exit 1
+  fi
+  test -x "$emulator"
+  test -x "$adb"
+  command -v avdmanager
+  "$adb" version
+  test -s "$ANDROID_HOME/system-images/android-35/google_apis/x86_64/system.img"
+  test -c /dev/kvm
+  sudo chmod a+rw /dev/kvm
+  test -r /dev/kvm && test -w /dev/kvm
+} 2>&1 | tee "$report/preflight.txt"
+
+emulator_dir="$ANDROID_HOME/emulator"
+runtime="$emulator_dir/lib64:$emulator_dir/lib64/qt/lib:$emulator_dir/lib64/gles_swiftshader"
+for exe in "$emulator" "$emulator_dir/qemu/linux-x86_64/qemu-system-x86_64"; do
+  test -x "$exe"
+  LD_LIBRARY_PATH="$runtime" ldd "$exe" | tee -a "$report/ldd.txt"
+done
+if grep -q 'not found' "$report/ldd.txt"; then
+  echo 'Missing emulator runtime libraries; see ldd.txt'
+  exit 1
+fi
+
 "$emulator" -version >"$report/emulator-version.txt" 2>&1
 "$emulator" -help-gpu >"$report/gpu-help.txt" 2>&1 || true
 "$emulator" -accel-check | tee "$report/kvm.txt"
@@ -30,12 +58,11 @@ echo 'KVM PASS'
 
 avdmanager create avd --name craftplan-probe --package 'system-images;android-35;google_apis;x86_64' --force <<<no
 "$emulator" -avd craftplan-probe -no-window -no-audio -no-snapshot -no-boot-anim \
-  -accel on -gpu swiftshader >"$report/emulator.log" 2>&1 &
+  -accel on -memory 4096 -gpu swiftshader >"$report/emulator.log" 2>&1 &
 emulator_pid=$!
 trap 'kill "$emulator_pid" 2>/dev/null || true' EXIT
 
-timeout 360 "$adb" wait-for-device
-deadline=$((SECONDS + 180))
+deadline=$((SECONDS + 360))
 until [[ $(timeout 10 "$adb" shell getprop sys.boot_completed | tr -d '\r') == 1 ]]; do
   kill -0 "$emulator_pid"
   if (( SECONDS >= deadline )); then echo 'Android boot timed out'; exit 1; fi
