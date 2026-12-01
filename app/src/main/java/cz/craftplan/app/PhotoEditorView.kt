@@ -19,6 +19,11 @@ import android.view.View
 import android.view.ViewConfiguration
 import java.util.UUID
 import kotlin.math.hypot
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 internal class PhotoEditorView(context: Context, private val photo: Bitmap, media: StoredPhoto) : View(context) {
     private val photoId = media.id
@@ -85,6 +90,13 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
     private var dimensionTextCacheSession: Any? = null
     private var dimensionTextRasterCache: DimensionTextRasterCache? = null
     private var dimensionTextPathCache: DimensionTextPathCache? = null
+    private var dimensionTextAtlas: DimensionTextAtlas? = null
+    private var atlasJob: Job? = null
+    private var atlasLabels: Map<UUID, DimensionLabel>? = null
+    private var atlasColor: DimensionColor? = null
+    private var atlasHits = 0
+    private var atlasFallbacks = 0
+    internal val dimensionTextAtlasReady: Boolean get() = dimensionTextAtlas != null
     var dimensionTextMode = DimensionTextMode.A
         set(value) {
             val mode = value.forPhoto(photoId, BuildConfig.ENABLE_STRESS_TOOLS)
@@ -281,6 +293,10 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
         // HWUI may still hold references in a submitted display list. Never recycle drawn bitmaps.
         dimensionTextRasterCache = null
         dimensionTextPathCache = null
+        atlasJob?.cancel()
+        atlasLabels = null
+        atlasColor = null
+        dimensionTextAtlas = null
         dimensionTextCacheSession = null
     }
 
@@ -315,6 +331,11 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
                 val cache = dimensionTextPathCache ?: DimensionTextPathCache().also { dimensionTextPathCache = it }
                 cache.beginFrame()
             }
+        }
+        if (dimensionTextMode == DimensionTextMode.H) {
+            if (canvas.isHardwareAccelerated) prepareDimensionTextAtlas()
+            atlasHits = 0
+            atlasFallbacks = 0
         }
         // AndroidView can draw on the Compose canvas without a clip at the View bounds.
         val saveCount = canvas.save()
@@ -376,6 +397,32 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
             dimensionTextPathCache?.let { cache ->
                 it.dimensionVectorFrame(cache.entries, cache.hits, cache.builds, cache.fallbacks, touchInProgress)
             }
+            if (dimensionTextMode == DimensionTextMode.H) {
+                val atlas = dimensionTextAtlas
+                it.dimensionAtlasFrame(atlas?.size ?: 0, atlas?.bytes ?: 0, atlas?.buildNs ?: 0L,
+                    atlasHits, atlasFallbacks, touchInProgress)
+            }
+        }
+    }
+
+    private fun prepareDimensionTextAtlas() {
+        val color = appearance.labelColor
+        val current = labels
+        if (atlasLabels === current && atlasColor == color) return
+        val previous = atlasJob
+        previous?.cancel()
+        dimensionTextAtlas = null
+        atlasLabels = current
+        atlasColor = color
+        if (current.isEmpty()) return
+        val font = Paint(labelPaint)
+        atlasJob = CoroutineScope(Dispatchers.Main.immediate).launch {
+            previous?.join()
+            dimensionTextAtlas = withContext(Dispatchers.Default) {
+                DimensionTextAtlas.build(current.values.asSequence().mapNotNull { it.text },
+                    font, color.argb, color.contrastArgb, 2f * density)
+            }
+            invalidate()
         }
     }
 
@@ -486,6 +533,12 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
                     strokeWidth, labelScale * if (inMagnifier) MAGNIFIER_ZOOM else 1f)
                 DimensionTextMode.G -> dimensionTextPathCache?.draw(canvas, label, labelPaint, fill, outline,
                     strokeWidth, labelPaint.textSize * labelScale * if (inMagnifier) MAGNIFIER_ZOOM else 1f)
+                DimensionTextMode.H -> {
+                    val drawn = dimensionTextAtlas?.draw(canvas, label, fill, outline,
+                        labelScale * if (inMagnifier) MAGNIFIER_ZOOM else 1f) == true
+                    if (drawn) atlasHits++ else atlasFallbacks++
+                    drawn
+                }
                 else -> false
             }
             if (cached != true) {

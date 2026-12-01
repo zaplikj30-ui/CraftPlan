@@ -4,7 +4,8 @@ set -euo pipefail
 adb=$1
 report=$2
 candidate=${CRAFTPLAN_MOTION_CANDIDATE:-C}
-[[ "$candidate" == C || "$candidate" == G ]]
+[[ "$candidate" == C || "$candidate" == G || "$candidate" == H ]]
+run_atlas_full=${CRAFTPLAN_MOTION_ATLAS_FULL:-false}
 [[ $("$adb" shell getprop ro.kernel.qemu | tr -d '\r') == 1 ]]
 tool_dir=$(mktemp -d)
 trap 'rm -rf "$tool_dir"' EXIT
@@ -74,11 +75,29 @@ CONFIG
     [[ ${#matches[@]} == 1 ]] || { echo "Missing/ambiguous $scope $file"; return 1; }
     cp -- "${matches[0]}" "$out/$file"
   done
+  if [[ "$scope" == screen ]]; then
+    for file in label-parity.csv label-parity-{fit,zoom}-{A,H}.png; do
+      mapfile -d '' -t matches < <(find "$out/additional-output" -type f -path "*/craftplan-motion-$scope/$file" -print0)
+      [[ ${#matches[@]} == 1 ]] || { echo "Missing/ambiguous $scope $file"; return 1; }
+      cp -- "${matches[0]}" "$out/$file"
+    done
+  fi
   python3 .github/scripts/check-m1-motion-results.py "$out" "$scope" "$candidate"
   python3 .github/scripts/check-m1-motion-trace.py "$tp" "$out" "$scope" "$candidate"
   (cd "$out" && sha256sum cases.csv frames.csv diagnostics.txt window-summary.json craftplan-editor-qa.pftrace trace-markers.csv trace-health.csv trace-health-status.txt > SHA256SUMS)
   echo "PASS: $scope Window FrameMetrics and marker gates; Perfetto health $(cat "$out/trace-health-status.txt")"
 }
-run_scope smoke 180000
-# No second boot, no repeated regression suite; proceed only after all smoke gates.
-run_scope full 600000
+if [[ "$candidate" == H ]]; then
+  if [[ "$run_atlas_full" == true ]]; then
+    run_scope full 600000
+  else
+    run_scope screen 240000
+    out="$report/motion-screen"
+    python3 .github/scripts/check-m1-atlas-screen.py "$out" | tee "$out/atlas-screen.json"
+    (cd "$out" && sha256sum label-parity.csv label-parity-*.png atlas-screen.json >> SHA256SUMS)
+  fi
+else
+  run_scope smoke 180000
+  # No second boot, no repeated regression suite; proceed only after all smoke gates.
+  run_scope full 600000
+fi

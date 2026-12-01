@@ -1,5 +1,6 @@
 """Verify parsed motion markers against the instrumented test's identity and BOOTTIME."""
 import csv
+import importlib.util
 import pathlib
 import subprocess
 import sys
@@ -19,18 +20,16 @@ WHERE s.name GLOB 'CP_QA_*'"""
 # Allow small cross-clock sampling/rounding error, not a different gesture window.
 CLOCK_TOLERANCE_NS = 1_000_000
 
+_result_spec = importlib.util.spec_from_file_location(
+    "motion_results", pathlib.Path(__file__).with_name("check-m1-motion-results.py"),
+)
+_results = importlib.util.module_from_spec(_result_spec)
+_result_spec.loader.exec_module(_results)
+expected_cases = _results.expected_cases
+
 
 def validate(cases, rows, scope, candidate="C"):
-    expected = {
-        f"CP_QA_{count}_{mode}_{gesture}_{rep}"
-        for count in (20, 50, 100, 500) for mode in ("A", candidate)
-        for gesture in ("pan", "zoom") for rep in (1, 2, 3)
-    }
-    if scope == "smoke":
-        expected = {key for key in expected if key.startswith("CP_QA_20_") and key.endswith("_1")
-                    and (candidate == "G" or key.startswith("CP_QA_20_A_"))}
-    if scope not in ("smoke", "full") or candidate not in ("C", "G"):
-        raise ValueError("Invalid motion scope")
+    expected = expected_cases(scope, candidate)
     if len(cases) != len(expected) or {c["case_id"] for c in cases} != expected:
         raise ValueError("Missing, duplicate or incorrect motion cases")
     if len(rows) != len(expected) or {r["name"] for r in rows} != expected:

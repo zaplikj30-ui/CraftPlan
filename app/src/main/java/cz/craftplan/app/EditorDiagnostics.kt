@@ -8,7 +8,8 @@ internal enum class DimensionTextMode(val drawOutline: Boolean, val drawFill: Bo
     C(false, false),
     D(true, true),
     E(true, true),
-    G(true, true);
+    G(true, true),
+    H(true, true);
 
     fun forPhoto(photoId: PhotoId, stressToolsEnabled: Boolean): DimensionTextMode =
         if (stressToolsEnabled && photoId == PhotoId.SYNTHETIC_WORKBENCH) this else A
@@ -148,6 +149,7 @@ internal class EditorDiagnostics(
     private var textCacheFrames = 0
     private var textCacheHits = 0L
     private var vectorGestureHits = 0L
+    private var atlasBuildNs = 0L
     private var textCacheRecords = 0L
     private var textCacheFallbacks = 0L
     private var textCacheEntries = 0
@@ -172,6 +174,13 @@ internal class EditorDiagnostics(
     fun dimensionVectorFrame(entries: Int, hits: Int, builds: Int, fallbacks: Int, duringGesture: Boolean) {
         if (recordingTime() == null) return
         dimensionTextCacheFrame(entries, 0, hits, builds, fallbacks)
+        if (duringGesture) vectorGestureHits += hits
+    }
+
+    fun dimensionAtlasFrame(entries: Int, bytes: Int, buildNs: Long, hits: Int, fallbacks: Int, duringGesture: Boolean) {
+        if (recordingTime() == null) return
+        dimensionTextCacheFrame(entries, bytes, hits, 0, fallbacks)
+        atlasBuildNs = maxOf(atlasBuildNs, buildNs)
         if (duringGesture) vectorGestureHits += hits
     }
 
@@ -206,6 +215,7 @@ internal class EditorDiagnostics(
         textCacheFrames = 0
         textCacheHits = 0
         vectorGestureHits = 0
+        atlasBuildNs = 0
         textCacheRecords = 0
         textCacheFallbacks = 0
         textCacheEntries = 0
@@ -553,6 +563,9 @@ internal class EditorDiagnostics(
         if (textCacheFrames > 0 && dimensionTextMode == DimensionTextMode.G) {
             appendLine("dimension_text_paths draws=$textCacheFrames hits=$textCacheHits builds=$textCacheRecords" +
                 " fallbacks=$textCacheFallbacks entries=$textCacheEntries gesture_hits=$vectorGestureHits")
+        } else if (textCacheFrames > 0 && dimensionTextMode == DimensionTextMode.H) {
+            appendLine("dimension_text_atlas draws=$textCacheFrames hits=$textCacheHits fallbacks=$textCacheFallbacks" +
+                " entries=$textCacheEntries bytes=$textCachePeakBytes prepare_ns=$atlasBuildNs gesture_hits=$vectorGestureHits")
         } else if (textCacheFrames > 0) {
             val builds = if (dimensionTextMode == DimensionTextMode.E) "rasterizations" else "records"
             appendLine("dimension_text_cache draws=$textCacheFrames hits=$textCacheHits $builds=$textCacheRecords" +

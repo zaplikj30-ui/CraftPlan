@@ -18,6 +18,38 @@ def module(filename):
 junit = module("check-m1-qa-results.py")
 motion = module("check-m1-motion-results.py")
 trace = module("check-m1-motion-trace.py")
+atlas_screen = module("check-m1-atlas-screen.py")
+
+
+class AtlasScreenGate(unittest.TestCase):
+    def setUp(self):
+        self.summary = {"cases": [
+            dict(case_id=case, dropped_callbacks=0, window_p95_ms=80 if "_H_" in case else 100)
+            for case in sorted(motion.expected_cases("screen", "H"))
+        ]}
+        self.parity = [
+            dict(pose=pose, reference_ink="100", candidate_error="25")
+            for pose in ("fit", "zoom")
+        ]
+
+    def test_paired_gain_and_visual_gate(self):
+        self.assertEqual("PASS", atlas_screen.assess(self.summary, self.parity)["decision"])
+        self.parity[0]["candidate_error"] = "36"
+        self.assertEqual("FAIL", atlas_screen.assess(self.summary, self.parity)["decision"])
+
+    def test_do_not_continue_without_high_load_improvement(self):
+        for case in self.summary["cases"]:
+            if case["case_id"] == "CP_QA_500_H_zoom_2":
+                case["window_p95_ms"] = 86
+        self.assertEqual("FAIL", atlas_screen.assess(self.summary, self.parity)["decision"])
+
+    def test_ordinary_load_regression_requires_two_pairs(self):
+        cases = [case for case in self.summary["cases"] if "20_H_pan" in case["case_id"]]
+        cases[0]["window_p95_ms"] = 120
+        self.assertEqual("PASS", atlas_screen.assess(self.summary, self.parity)["decision"])
+        cases[1]["window_p95_ms"] = 120
+        self.assertEqual("FAIL", atlas_screen.assess(self.summary, self.parity)["decision"])
+
 
 
 class JunitGate(unittest.TestCase):
@@ -171,6 +203,30 @@ class MotionGate(unittest.TestCase):
         self.write()
         with self.assertRaisesRegex(ValueError, "reuse not demonstrated"):
             motion.check(self.root, "full", "G")
+
+    def test_atlas_screen_requires_matching_fit_and_real_atlas_use(self):
+        for row in self.cases + self.frames:
+            row["case_id"] = row["case_id"].replace("_C_", "_H_")
+        keys = motion.expected_cases("screen", "H")
+        self.cases = [row for row in self.cases if row["case_id"] in keys]
+        self.frames = [row for row in self.frames if row["case_id"] in keys]
+        self.diag = []
+        for row in self.cases:
+            if row["mode"] == "C":
+                row["mode"] = "H"
+            count, mode, key = row["count"], row["mode"], row["case_id"]
+            self.diag.append(f"===== {key} =====\n"
+                             f"0\tdimension_text mode={mode} count={count} scale=1 left_px=0 top_px=0\n")
+            if mode == "H":
+                self.diag.append("dimension_text_atlas draws=5 hits=7 fallbacks=1 entries=4"
+                                 " bytes=10240 prepare_ns=35 gesture_hits=3\n")
+        self.write()
+        self.assertEqual(16, motion.check(self.root, "screen", "H"))
+        index = next(i for i, line in enumerate(self.diag) if "mode=H" in line)
+        self.diag[index] = self.diag[index].replace("scale=1", "scale=2")
+        self.write()
+        with self.assertRaisesRegex(ValueError, "viewport differs"):
+            motion.check(self.root, "screen", "H")
 
     def test_missing_case(self):
         self.cases.pop()

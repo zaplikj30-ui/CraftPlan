@@ -467,6 +467,49 @@ class EditorRuntimeQaTest {
 
     private fun pssKb(): Int = Debug.MemoryInfo().also { Debug.getMemoryInfo(it) }.totalPss
 
+    private fun captureLabelParity(output: File, bounds: ViewBounds, pose: String) {
+        fun capture(mode: DimensionTextMode): IntArray {
+            main { state.chooseDimensionTextMode(mode) }
+            waitFor("visual sample $mode ready") {
+                editor().dimensionTextMode == mode &&
+                    (mode != DimensionTextMode.H || editor().dimensionTextAtlasReady)
+            }
+            // Let the changed AndroidView frame reach the display before taking the screenshot.
+            instrumentation.waitForIdleSync()
+            SystemClock.sleep(350)
+            val bitmap = checkNotNull(instrumentation.uiAutomation.takeScreenshot())
+            val crop = Bitmap.createBitmap(bitmap, bounds.left, bounds.top, bounds.width, bounds.height)
+            val pixels = IntArray(bounds.width * bounds.height)
+            crop.getPixels(pixels, 0, bounds.width, 0, 0, bounds.width, bounds.height)
+            if (mode != DimensionTextMode.C) {
+                File(output, "label-parity-$pose-${mode.name}.png").outputStream().use {
+                    check(crop.compress(Bitmap.CompressFormat.PNG, 100, it))
+                }
+            }
+            if (crop !== bitmap) crop.recycle()
+            bitmap.recycle()
+            return pixels
+        }
+
+        val noText = capture(DimensionTextMode.C)
+        val reference = capture(DimensionTextMode.A)
+        val candidate = capture(DimensionTextMode.H)
+        var ink = 0L
+        var error = 0L
+        val shifts = intArrayOf(0, 8, 16)
+        for (index in reference.indices) {
+            for (shift in shifts) {
+                val a = (reference[index] ushr shift) and 255
+                val c = (noText[index] ushr shift) and 255
+                val h = (candidate[index] ushr shift) and 255
+                ink += kotlin.math.abs(a - c)
+                error += kotlin.math.abs(a - h)
+            }
+        }
+        check(ink > 0) { "Visual reference has no text ink" }
+        File(output, "label-parity.csv").appendText("$pose,$ink,$error\n")
+    }
+
     /**
      * One deterministic input matrix, 48 measured cases (4 sizes × 2 modes ×
      * 2 gestures × 3 repetitions), alternating A/C order. FrameMetrics is
@@ -480,9 +523,12 @@ class EditorRuntimeQaTest {
         val candidate = when (arguments.getString("craftplanMotionCandidate", "C")) {
             "C" -> DimensionTextMode.C
             "G" -> DimensionTextMode.G
+            "H" -> DimensionTextMode.H
             else -> error("Invalid motion comparator")
         }
-        check(scope == "smoke" || scope == "full") { "Explicit motion scope required" }
+        check(scope == "smoke" || scope == "full" || (scope == "screen" && candidate == DimensionTextMode.H)) {
+            "Explicit motion scope required"
+        }
         val additionalOutput = checkNotNull(InstrumentationRegistry.getArguments()
             .getString("additionalTestOutputDir")) { "AGP additional test output directory missing" }
         val output = File(additionalOutput, "craftplan-motion-$scope")
@@ -501,7 +547,16 @@ class EditorRuntimeQaTest {
         try {
             main { activity.window.addOnFrameMetricsAvailableListener(listener,Handler(thread.looper)) }
             listenerInstalled = true
-            val counts = if (scope == "smoke") listOf(20) else listOf(20,50,100,500)
+            val counts = when (scope) {
+                "smoke" -> listOf(20)
+                "screen" -> listOf(20, 500)
+                else -> listOf(20, 50, 100, 500)
+            }
+            val repetitions = when (scope) {
+                "smoke" -> 1
+                "screen" -> 2
+                else -> 3
+            }
             for(count in counts) {
                 main { state.generateStressBatch(PhotoId.SYNTHETIC_WORKBENCH,count,varied=true) }
                 val expected = SyntheticDimensions.generate(PhotoId.SYNTHETIC_WORKBENCH,count,varied=true)
@@ -510,7 +565,14 @@ class EditorRuntimeQaTest {
                 }
                 waitSaved()
                 assertEquals(count,expected.map { it.measurement }.distinct().size)
-                for(repeat in 1..(if (scope == "smoke") 1 else 3)) for(gesture in listOf("pan","zoom")) {
+                if (scope == "screen" && count == 20) {
+                    File(output, "label-parity.csv").writeText("pose,reference_ink,candidate_error\n")
+                    fit()
+                    captureLabelParity(output, bounds(), "fit")
+                    pinch(bounds())
+                    captureLabelParity(output, bounds(), "zoom")
+                }
+                for(repeat in 1..repetitions) for(gesture in listOf("pan","zoom")) {
                     val modes = when {
                         scope == "smoke" && candidate == DimensionTextMode.C -> listOf(DimensionTextMode.A)
                         repeat % 2 == 1 -> listOf(DimensionTextMode.A, candidate)
@@ -523,7 +585,8 @@ class EditorRuntimeQaTest {
                         }
                         waitFor("renderer mode and selection") {
                             editor().dimensionTextMode == mode && editor().scene.selectedId == null &&
-                                editor().scene.tool == DimensionTool.SELECT
+                                editor().scene.tool == DimensionTool.SELECT &&
+                                (mode != DimensionTextMode.H || editor().dimensionTextAtlasReady)
                         }
                         fit()
                         val b = bounds()
@@ -535,7 +598,7 @@ class EditorRuntimeQaTest {
                         motion()
                         fit()
                         beginDiagnostics()
-                        if (candidate == DimensionTextMode.G) {
+                        if (candidate == DimensionTextMode.G || candidate == DimensionTextMode.H) {
                             main { editor().invalidate() }
                             waitFor("initial renderer viewport at fit") {
                                 state.diagnostics.recordedDimensionTextMode == mode

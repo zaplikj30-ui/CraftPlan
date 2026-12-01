@@ -18,20 +18,28 @@ def percentile(values, p):
     return values[math.ceil(len(values) * p) - 1] / 1e6
 
 
-def check(directory, scope="full", candidate="C"):
-    if scope not in ("smoke", "full") or candidate not in ("C", "G"):
-        raise ValueError("Invalid motion scope")
-    root = pathlib.Path(directory)
-    expected = {
-        f"CP_QA_{count}_{mode}_{gesture}_{rep}"
-        for count in (20, 50, 100, 500)
-        for mode in ("A", candidate)
-        for gesture in ("pan", "zoom")
-        for rep in (1, 2, 3)
-    }
+def expected_cases(scope, candidate):
+    if scope not in ("smoke", "screen", "full") or candidate not in ("C", "G", "H"):
+        raise ValueError("Invalid motion scope or candidate")
+    counts, modes, repeats = (20, 50, 100, 500), ("A", candidate), (1, 2, 3)
     if scope == "smoke":
-        expected = {key for key in expected if key.startswith("CP_QA_20_") and key.endswith("_1")
-                    and (candidate == "G" or key.startswith("CP_QA_20_A_"))}
+        counts, repeats = (20,), (1,)
+        if candidate == "C":
+            modes = ("A",)
+    if scope == "screen":
+        if candidate != "H":
+            raise ValueError("Short screening requires H")
+        counts, repeats = (20, 500), (1, 2)
+    return {
+        f"CP_QA_{count}_{mode}_{gesture}_{rep}"
+        for count in counts for mode in modes
+        for gesture in ("pan", "zoom") for rep in repeats
+    }
+
+
+def check(directory, scope="full", candidate="C"):
+    expected = expected_cases(scope, candidate)
+    root = pathlib.Path(directory)
     cases = load(root / "cases.csv")
     if len(cases) != len(expected) or {r["case_id"] for r in cases} != expected:
         raise ValueError("Incomplete/duplicate reference cases")
@@ -94,7 +102,22 @@ def check(directory, scope="full", candidate="C"):
             raise ValueError(f"{key}: vector path reuse not demonstrated")
         report_by_id[key]["vector_paths"] = dict(draws=draws, hits=hits, builds=builds,
                                                 fallbacks=fallbacks, entries=entries, gesture_hits=gesture_hits)
-    if candidate == "G":
+    for key, body in zip(sections[1::2], sections[2::2]):
+        if "_H_" not in key:
+            continue
+        evidence = re.search(
+            r"^dimension_text_atlas draws=(\d+) hits=(\d+) fallbacks=(\d+) entries=(\d+)"
+            r" bytes=(\d+) prepare_ns=(\d+) gesture_hits=(\d+)$", body, re.MULTILINE,
+        )
+        if evidence is None:
+            raise ValueError(f"{key}: atlas use not demonstrated")
+        draws, hits, fallbacks, entries, size, prepare_ns, gesture_hits = map(int, evidence.groups())
+        if not (draws > 0 and 0 < gesture_hits <= hits and 0 < entries <= 512
+                and 0 < size <= 16 * 1024 * 1024 and prepare_ns > 0):
+            raise ValueError(f"{key}: atlas use or budget not demonstrated")
+        report_by_id[key]["atlas"] = dict(draws=draws, hits=hits, fallbacks=fallbacks, entries=entries,
+                                         bytes=size, prepare_ns=prepare_ns, gesture_hits=gesture_hits)
+    if candidate in ("G", "H"):
         viewports = {}
         for key, body in zip(sections[1::2], sections[2::2]):
             count, mode, gesture, rep = key.removeprefix("CP_QA_").split("_")
@@ -108,8 +131,8 @@ def check(directory, scope="full", candidate="C"):
             pair = viewports.setdefault((count, gesture, rep), {})
             pair[mode] = viewport
             report_by_id[key]["initial_viewport"] = viewport
-        if any(pair["A"] != pair["G"] for pair in viewports.values()):
-            raise ValueError("Initial viewport differs within A/G pair")
+        if any(pair["A"] != pair[candidate] for pair in viewports.values()):
+            raise ValueError(f"Initial viewport differs within A/{candidate} pair")
     if (root / "craftplan-editor-qa.pftrace").stat().st_size <= 0:
         raise ValueError("Missing or empty Perfetto trace")
     result = {
@@ -124,7 +147,7 @@ def check(directory, scope="full", candidate="C"):
 if __name__ == "__main__":
     try:
         if len(sys.argv) not in (2, 3, 4):
-            raise ValueError("Provide motion report directory [smoke|full] [C|G]")
+            raise ValueError("Provide motion report directory [smoke|screen|full] [C|G|H]")
         print(f"PASS: {check(*sys.argv[1:])} complete motion cases; trace verified separately")
     except (OSError, KeyError, ValueError, ZeroDivisionError) as error:
         print(f"FAIL: {error}", file=sys.stderr)
