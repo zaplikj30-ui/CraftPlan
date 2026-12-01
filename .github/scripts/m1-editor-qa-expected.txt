@@ -6,3 +6,4 @@ cz.craftplan.app.EditorRuntimeQaTest#pinchDuringDrawingDoesNotCreateDimension
 cz.craftplan.app.EditorRuntimeQaTest#exactValueUndoPanRedoAndDurableReopen
 cz.craftplan.app.EditorRuntimeQaTest#realZeroIsNotUnmeasured
 cz.craftplan.app.EditorRuntimeQaTest#magnifierRendersAndCancelRestoresCanvas
+cz.craftplan.app.EditorRuntimeQaTest#msdfActivatesOnHardwareForSupportedSyntheticLabels
