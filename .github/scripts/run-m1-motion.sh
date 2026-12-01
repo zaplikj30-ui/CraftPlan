@@ -32,9 +32,11 @@ run_scope() {
   mkdir -p "$out"
   test ! -e "$additional" || rm -rf -- "$additional"
   test ! -e "$xml" || rm -rf -- "$xml"
-  local scheduler_events=''
+  # The detailed HWUI stream hit the file limit even without scheduler events.
+  # Keep app markers in the isolated matrix. Capture detailed traces in short sessions.
+  local detailed_events=''
   if [[ "$scope" != gestures ]]; then
-    scheduler_events=$'  ftrace_events: "sched/sched_switch"\n  ftrace_events: "sched/sched_waking"'
+    detailed_events=$'  ftrace_events: "sched/sched_switch"\n  ftrace_events: "sched/sched_waking"\n  atrace_categories: "gfx"\n  atrace_categories: "view"'
   fi
   cat >"$out/trace-config.txt" <<CONFIG
 buffers { size_kb: 65536 fill_policy: RING_BUFFER }
@@ -46,10 +48,8 @@ max_file_size_bytes: 268435456
 data_sources { config { name: "linux.ftrace" ftrace_config {
   buffer_size_kb: 4096
   drain_period_ms: 100
-$scheduler_events
+$detailed_events
   ftrace_events: "ftrace/print"
-  atrace_categories: "gfx"
-  atrace_categories: "view"
   atrace_apps: "cz.craftplan.app"
 } } }
 data_sources { config { name: "linux.process_stats" process_stats_config { scan_all_processes_on_start: true } } }
@@ -77,12 +77,12 @@ CONFIG
   (cd "$out" && sha256sum trace-stop-status.txt >> SHA256SUMS)
   (( stop_status == 0 )) || return "$stop_status"
   python3 .github/scripts/check-m1-motion-trace.py "$tp" "$out" "$scope" "$candidate"
-  if [[ "$candidate" == I ]]; then
+  if [[ "$candidate" == I && "$scope" != gestures ]]; then
     "$tp" query "$out/craftplan-editor-qa.pftrace" "$(cat .github/scripts/m1-motion-slices.sql)" \
       >"$out/trace-slices.csv" 2>"$out/trace-slices.log"
   fi
   (cd "$out" && sha256sum craftplan-editor-qa.pftrace trace-markers.csv trace-health.csv trace-health-status.txt >> SHA256SUMS)
-  if [[ "$candidate" == I ]]; then (cd "$out" && sha256sum trace-slices.csv >> SHA256SUMS); fi
+  if [[ "$candidate" == I && "$scope" != gestures ]]; then (cd "$out" && sha256sum trace-slices.csv >> SHA256SUMS); fi
   echo "PASS: $scope Window FrameMetrics and marker gates; Perfetto health $(cat "$out/trace-health-status.txt")"
 }
 if [[ "$run_gestures" == true ]]; then
