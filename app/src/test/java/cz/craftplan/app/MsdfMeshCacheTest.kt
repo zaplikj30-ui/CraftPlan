@@ -5,6 +5,29 @@ import org.junit.Test
 
 class MsdfMeshCacheTest {
     @Test
+    fun distinguishesMeshRejectionReasonsWithoutChangingCachePolicy() {
+        val cache = MsdfMeshCache<String>(byteLimit = 10, creationsPerFrame = 1)
+        cache.beginFrame()
+        assertNull(cache.getOrCreate("oversized", 11) { error("Too large") })
+        assertEquals(MsdfDrawOutcome.MESH_TOO_LARGE, cache.lastRejection)
+        assertEquals("hot", cache.getOrCreate("hot", 10) { "hot" })
+        assertNull(cache.lastRejection)
+        assertNull(cache.getOrCreate("overflow", 1) { error("Hot set") })
+        assertEquals(MsdfDrawOutcome.MESH_HOT_SET, cache.lastRejection)
+        cache.beginFrame()
+        assertNull(cache.getOrCreate("next", 10) { error("Cooldown") })
+        assertEquals(MsdfDrawOutcome.MESH_COOLDOWN, cache.lastRejection)
+        cache.beginFrame()
+        assertNull(cache.getOrCreate("next", 1) { null })
+        assertEquals(MsdfDrawOutcome.MESH_BUILD_UNAVAILABLE, cache.lastRejection)
+        assertNull(cache.getOrCreate("next", 1) { error("Frame limit") })
+        assertEquals(MsdfDrawOutcome.MESH_FRAME_LIMIT, cache.lastRejection)
+        assertEquals(10, cache.bytes)
+        cache.clear()
+        assertNull(cache.lastRejection)
+    }
+
+    @Test
     fun accountsForMixedWeightsAndEvictsLeastRecentlyUsed() {
         val cache = MsdfMeshCache<String>(byteLimit = 12)
         cache.beginFrame()

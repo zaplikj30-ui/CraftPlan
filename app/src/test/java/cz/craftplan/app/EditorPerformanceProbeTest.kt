@@ -84,6 +84,47 @@ class EditorPerformanceProbeTest {
     }
 
     @Test
+    fun separatesRenderDetailsByGestureAndIgnoresStaleOrRamOnlyFrames() {
+        var clock = 100L
+        val probe = EditorPerformanceProbe { clock }
+        val id = probe.start(ProbeScope.PHOTO, DimensionTextMode.F, true, true, 505)
+        assertTrue(probe.renderDetailsEnabled(id, DimensionTextMode.F))
+        assertFalse(probe.renderDetailsEnabled(id, DimensionTextMode.A))
+        val frame = EditorRenderDetails()
+        frame.beginFrame(2f)
+        frame.label(12f, false)
+        frame.outcome(MsdfDrawOutcome.DRAWN)
+        frame.label(193f, true)
+        frame.outcome(MsdfDrawOutcome.SIZE_ABOVE)
+        frame.finishFrame(100)
+        probe.draw(id, DimensionTextMode.F, ProbePhase.ZOOM, clock, 10, 505, 1, 1, 1, 100, 200, frame)
+        frame.beginFrame(1f)
+        frame.label(11f, false)
+        frame.outcome(MsdfDrawOutcome.SIZE_BELOW)
+        frame.label(Float.NaN, false)
+        frame.outcome(MsdfDrawOutcome.INVALID_SIZE)
+        frame.label(192f, false)
+        frame.outcome(MsdfDrawOutcome.MESH_FRAME_LIMIT)
+        frame.finishFrame(50)
+        probe.draw(id, DimensionTextMode.F, ProbePhase.PAN, clock, 10, 505, 0, 3, 1, 100, 200, frame)
+        clock++
+        val ram = probe.start(ProbeScope.PHOTO, DimensionTextMode.F, false, true, 505)
+        assertFalse(probe.renderDetailsEnabled(id, DimensionTextMode.F))
+        assertFalse(probe.renderDetailsEnabled(ram, DimensionTextMode.F))
+        probe.draw(id, DimensionTextMode.F, ProbePhase.PAN, clock, 10, 505, 0, 3, 1, 100, 200, frame)
+        probe.draw(ram, DimensionTextMode.F, ProbePhase.PAN, clock, 10, 505, 0, 3, 1, 100, 200, frame)
+        val report = probe.export()
+        assertTrue(report.contains("render_detail_ALL frames=2 visible_committed_mean=75.0 visible_committed_max=100 main_labels=4 magnifier_labels=1"))
+        assertTrue(report.contains("label_px_ALL min=11.0 max=193.0 below12=1 in12to192=2 above192=1 invalid=1 viewport_scale_min=1.0 viewport_scale_max=2.0"))
+        assertTrue(report.contains("label_px_ZOOM min=12.0 max=193.0 below12=0 in12to192=1 above192=1 invalid=0"))
+        assertTrue(report.contains("render_detail_PAN frames=1 visible_committed_mean=50.0"))
+        assertTrue(report.lineSequence().single { it.startsWith("msdf_outcomes_ZOOM ") }.contains("SIZE_ABOVE=1"))
+        assertTrue(report.lineSequence().single { it.startsWith("msdf_outcomes_PAN ") }.contains("SIZE_ABOVE=0"))
+        assertTrue(report.lineSequence().single { it.startsWith("msdf_outcomes_PAN ") }.contains("MESH_FRAME_LIMIT=1"))
+        assertFalse(report.substringAfter("session=$ram ").contains("render_detail_"))
+    }
+
+    @Test
     fun boundsHistoryAndCanClearWhileMemoryEnabled() {
         var time = 1L
         val probe = EditorPerformanceProbe { time++ }

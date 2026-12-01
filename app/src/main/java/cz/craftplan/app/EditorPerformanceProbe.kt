@@ -102,6 +102,8 @@ internal class EditorPerformanceProbe(private val now: () -> Long = System::nano
         val windowAll = Timing()
         val stages = ProbePhase.entries.associateWith { FrameStages() }
         val stagesAll = FrameStages()
+        val renderAll = if (performance) EditorRenderDetails() else null
+        val renderByPhase = if (performance) ProbePhase.entries.associateWith { EditorRenderDetails() } else null
         var listener: Boolean? = null
         var lostCallbacks = 0L
         var msdf = 0L
@@ -154,8 +156,12 @@ internal class EditorPerformanceProbe(private val now: () -> Long = System::nano
         session.markers.addLast(Marker(time, phase))
     }
 
+    fun renderDetailsEnabled(id: Long, mode: DimensionTextMode): Boolean =
+        active(id)?.let { it.performance && it.mode == mode } == true
+
     fun draw(id: Long, mode: DimensionTextMode, phase: ProbePhase, start: Long, duration: Long,
-             count: Int, hits: Int, canvasDraws: Int, entries: Int, meshBytes: Int, atlasBytes: Int) {
+             count: Int, hits: Int, canvasDraws: Int, entries: Int, meshBytes: Int, atlasBytes: Int,
+             details: EditorRenderDetails? = null) {
         val session = active(id) ?: return
         if (session.mode != mode || start < session.started) return
         session.lastCount = count
@@ -167,6 +173,10 @@ internal class EditorPerformanceProbe(private val now: () -> Long = System::nano
         session.cpu.getValue(phase).add(duration)
         session.msdf += hits
         session.canvas += canvasDraws
+        if (details != null) {
+            session.renderAll?.add(details)
+            session.renderByPhase?.getValue(phase)?.add(details)
+        }
     }
 
     fun listener(id: Long, available: Boolean) { active(id)?.listener = available }
@@ -199,11 +209,12 @@ internal class EditorPerformanceProbe(private val now: () -> Long = System::nano
     }
 
     fun export(): String = buildString {
-        appendLine("CraftPlan editor performance aggregates v2")
+        appendLine("CraftPlan editor performance aggregates v3")
         appendLine("discarded_old_sessions=$discarded max_retained_sessions=32")
         appendLine("CPU=onDraw elapsed; window=activity FrameMetrics, not presentation. Gesture attribution uses intended vsync and input phase; UNKNOWN when unavailable.")
         appendLine("Frame stages are Android FrameMetrics durations, may overlap, and must not be added. GPU duration is per activity frame, not GPU utilization or isolated shader time; -1 is unavailable, zero is reported as zero.")
         appendLine("Memory values are sampled estimates, not true peaks. PSS, heap and graphics figures may overlap and must not be added. PSS source=Debug.MemoryInfo.totalPss (Debug.getPss fallback). graphics_reported_kb=Android summary.graphics, potentially incomplete or zero on some devices; not dedicated VRAM or total GPU memory. Mesh charged bytes exclude temporary/native/GPU copies.")
+        appendLine("Render details: per onDraw input phase, not FrameMetrics presentation; visible_committed counts main-view objects passing existing culling, not actual unoccluded pixels. Label candidates and MSDF outcomes include magnifier redraws; label_px is effective text size, not glyph bounds. Outcomes only for F, one per attempted text label; no content or coordinates.")
         for (s in sessions) {
             appendLine("session=${s.id} scope=${s.scope.name} mode=${s.mode?.name ?: "NA"} performance=${s.performance} ram=${s.memory} duration_ms=${((s.ended ?: now()) - s.started).coerceAtLeast(0) / 1_000_000} count_initial=${s.initialCount} count_last=${s.lastCount} count_max=${s.maxCount}")
             if (s.performance) {
@@ -215,6 +226,8 @@ internal class EditorPerformanceProbe(private val now: () -> Long = System::nano
                     s.stages.getValue(p).appendReport(this, p.name)
                 }
                 appendLine("text_draws msdf=${s.msdf} canvas=${s.canvas}")
+                s.renderAll?.appendReport(this, "ALL")
+                for (p in ProbePhase.entries) s.renderByPhase?.getValue(p)?.appendReport(this, p.name)
             }
             appendLine("cache_entries_max=${s.maxEntries} mesh_charged_bytes ${s.meshes.report()} atlas_bytes ${s.atlas.report()}")
             appendLine("pss_kb ${s.pss.report()}")

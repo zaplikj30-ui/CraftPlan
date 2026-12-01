@@ -16,6 +16,8 @@ internal class MsdfMeshCache<T>(
         private set
     private var frameBudgetReached = false
     private var deferredWeight = Int.MAX_VALUE
+    var lastRejection: MsdfDrawOutcome? = null
+        private set
 
     val needsAnotherFrame: Boolean
         get() {
@@ -44,8 +46,12 @@ internal class MsdfMeshCache<T>(
     }
 
     fun getOrCreate(key: String, weight: Int, create: () -> T?): T? {
+        lastRejection = null
         get(key)?.let { return it }
-        if (weight !in 1..byteLimit) return null
+        if (weight !in 1..byteLimit) {
+            lastRejection = MsdfDrawOutcome.MESH_TOO_LARGE
+            return null
+        }
 
         val required = weight - (byteLimit - bytes)
         if (required > 0) {
@@ -60,16 +66,23 @@ internal class MsdfMeshCache<T>(
             if (available < required) {
                 // A stable working set larger than the budget keeps its hot entries
                 // and draws overflow via Canvas without requesting endless redraws.
-                if (availableAfterCooldown >= required) deferredWeight = minOf(deferredWeight, weight)
+                if (availableAfterCooldown >= required) {
+                    deferredWeight = minOf(deferredWeight, weight)
+                    lastRejection = MsdfDrawOutcome.MESH_COOLDOWN
+                } else lastRejection = MsdfDrawOutcome.MESH_HOT_SET
                 return null
             }
         }
         if (creations >= creationsPerFrame) {
             frameBudgetReached = true
+            lastRejection = MsdfDrawOutcome.MESH_FRAME_LIMIT
             return null
         }
         creations++
-        val value = create() ?: return null
+        val value = create() ?: run {
+            lastRejection = MsdfDrawOutcome.MESH_BUILD_UNAVAILABLE
+            return null
+        }
 
         val cache = entries ?: LinkedHashMap<String, Entry<T>>(16, .75f, true).also { entries = it }
         val iterator = cache.values.iterator()
@@ -84,6 +97,7 @@ internal class MsdfMeshCache<T>(
 
     fun clear() {
         entries = null
+        lastRejection = null
         bytes = 0
         creations = 0
         frameBudgetReached = false

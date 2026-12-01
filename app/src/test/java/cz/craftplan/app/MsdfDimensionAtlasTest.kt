@@ -41,6 +41,21 @@ class MsdfDimensionAtlasTest {
     }
 
     @Test
+    fun rejectedThresholdsHaveDistinctDiagnosticReasons() {
+        for ((size, expected) in listOf(
+            11f to MsdfDrawOutcome.SIZE_BELOW, 193f to MsdfDrawOutcome.SIZE_ABOVE,
+            Float.NaN to MsdfDrawOutcome.INVALID_SIZE,
+        )) {
+            assertNull(msdfThresholds(30f, size, 4f))
+            assertEquals(expected, msdfThresholdRejection(30f, size, 4f))
+        }
+        assertNull(msdfThresholds(12f, 12f, 10f))
+        assertEquals(MsdfDrawOutcome.OUTLINE_THRESHOLD, msdfThresholdRejection(12f, 12f, 10f))
+        assertNotNull(msdfThresholds(30f, 12f, 2f))
+        assertNotNull(msdfThresholds(30f, 192f, 2f))
+    }
+
+    @Test
     fun onlyMsdfCanBeOptedInOnOrdinaryPhotosAndOnlyInTestBuilds() {
         for (mode in listOf(DimensionTextMode.F, DimensionTextMode.F_REFERENCE)) {
             assertTrue(mode.usesMsdfFont)

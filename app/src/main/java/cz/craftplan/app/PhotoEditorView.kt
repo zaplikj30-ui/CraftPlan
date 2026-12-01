@@ -105,6 +105,8 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
     var testProbe: EditorPerformanceProbe? = null
     var testProbeSessionId = 0L
     private var canvasTextDraws = 0
+    private val renderDetailsBuffer by lazy { EditorRenderDetails() }
+    private var frameRenderDetails: EditorRenderDetails? = null
     private fun probePhase(): ProbePhase = when {
         !touchInProgress -> ProbePhase.IDLE
         touchStream.pinchOnly && pinchRecognized -> ProbePhase.ZOOM
@@ -360,6 +362,9 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
         val started = if (recorder != null || probe != null) System.nanoTime() else 0L
         val phase = if (probe != null) probePhase() else ProbePhase.UNKNOWN
         canvasTextDraws = 0
+        frameRenderDetails = if (probe?.renderDetailsEnabled(probeId, dimensionTextMode) == true) {
+            renderDetailsBuffer.apply { beginFrame(viewport.scale) }
+        } else null
         if (dimensionTextMode == DimensionTextMode.D || dimensionTextMode == DimensionTextMode.E ||
             dimensionTextMode == DimensionTextMode.G
         ) {
@@ -437,10 +442,13 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
         canvas.restoreToCount(saveCount)
         if (probe != null) {
             val atlas = if (msdfAtlasResource.isInitialized()) msdfAtlas else null
+            frameRenderDetails?.finishFrame(visibleCommitted)
             probe.draw(probeId, dimensionTextMode, phase, started, System.nanoTime() - started,
                 scene.dimensions.size + testOverlay.size, if (dimensionTextMode == DimensionTextMode.F) atlasHits else 0,
-                canvasTextDraws, atlas?.entries ?: 0, atlas?.meshChargedBytes ?: 0, atlas?.atlasBytes ?: 0)
+                canvasTextDraws, atlas?.entries ?: 0, atlas?.meshChargedBytes ?: 0, atlas?.atlasBytes ?: 0,
+                frameRenderDetails)
         }
+        frameRenderDetails = null
         recorder?.let {
             val finished = System.nanoTime()
             onDrawCounts(rendered, visibleCommitted)
@@ -601,6 +609,8 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
             val fill = style.labelColor.argb
             val outline = style.labelColor.contrastArgb
             val strokeWidth = 2f * density
+            val effectivePx = textPaint.textSize * labelScale * if (inMagnifier) MAGNIFIER_ZOOM else 1f
+            frameRenderDetails?.label(effectivePx, inMagnifier)
             val cached = when (dimensionTextMode) {
                 DimensionTextMode.D -> dimensionTextCache?.draw(canvas, label, labelPaint, fill, outline, strokeWidth)
                 DimensionTextMode.E -> dimensionTextRasterCache?.draw(canvas, label, labelPaint, fill, outline,
@@ -608,9 +618,14 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
                 DimensionTextMode.G -> dimensionTextPathCache?.draw(canvas, label, labelPaint, fill, outline,
                     strokeWidth, labelPaint.textSize * labelScale * if (inMagnifier) MAGNIFIER_ZOOM else 1f)
                 DimensionTextMode.F -> {
-                    val drawn = decoration.usesMsdfFont && msdfAtlas?.draw(canvas, label, textPaint.textSize,
-                        textPaint.textSize * labelScale * if (inMagnifier) MAGNIFIER_ZOOM else 1f,
-                        strokeWidth, fill, outline) == true
+                    val result = if (decoration.usesMsdfFont) {
+                        msdfAtlas?.draw(canvas, label, textPaint.textSize, effectivePx,
+                            strokeWidth, fill, outline) ?: MsdfDrawOutcome.ATLAS_UNAVAILABLE
+                    } else if (frameRenderDetails != null &&
+                        (!msdfAtlasResource.isInitialized() || msdfAtlas == null)
+                    ) MsdfDrawOutcome.ATLAS_UNAVAILABLE else MsdfDrawOutcome.UNSUPPORTED_LABEL
+                    frameRenderDetails?.outcome(result)
+                    val drawn = result == MsdfDrawOutcome.DRAWN
                     if (drawn) atlasHits++ else atlasFallbacks++
                     drawn
                 }

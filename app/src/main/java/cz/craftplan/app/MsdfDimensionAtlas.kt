@@ -82,12 +82,15 @@ internal class MsdfDimensionAtlas private constructor(
     fun supports(label: String): Boolean = supportsVectorDimensionText(label) && label.all(glyphs::containsKey)
 
     fun draw(canvas: Canvas, label: String, textPx: Float, effectivePx: Float, strokeWidth: Float,
-             fill: Int, outline: Int): Boolean {
-        if (!canvas.isHardwareAccelerated || shaderFailed) return false
-        val thresholds = msdfThresholds(textPx, effectivePx, strokeWidth) ?: return false
-        val effect = shader ?: return false
+             fill: Int, outline: Int): MsdfDrawOutcome {
+        if (!canvas.isHardwareAccelerated) return MsdfDrawOutcome.NO_HARDWARE
+        if (shaderFailed) return MsdfDrawOutcome.SHADER_DISABLED
+        val thresholds = msdfThresholds(textPx, effectivePx, strokeWidth)
+            ?: return msdfThresholdRejection(textPx, effectivePx, strokeWidth)
+        val effect = shader ?: return MsdfDrawOutcome.SHADER_UNAVAILABLE
         return try {
-            val mesh = meshes[label] ?: prepareMesh(label, textPx) ?: return false
+            val mesh = meshes[label] ?: prepareMesh(label, textPx)
+                ?: return meshes.lastRejection ?: MsdfDrawOutcome.MESH_BUILD_UNAVAILABLE
             effect.setFloatUniform("smoothing", thresholds.smoothing)
             effect.setFloatUniform("outlineWidth", thresholds.outline)
             effect.setColorUniform("fillColor", fill)
@@ -95,15 +98,15 @@ internal class MsdfDimensionAtlas private constructor(
             paint.shader = effect
             canvas.drawVertices(Canvas.VertexMode.TRIANGLES, mesh.position.size, mesh.position, 0,
                 mesh.texture, 0, null, 0, null, 0, 0, paint)
-            true
+            MsdfDrawOutcome.DRAWN
         } catch (_: RuntimeException) {
             shaderFailed = true
             clearMeshes()
-            false
+            MsdfDrawOutcome.DRAW_RUNTIME_ERROR
         } catch (_: OutOfMemoryError) {
             shaderFailed = true
             clearMeshes()
-            false
+            MsdfDrawOutcome.DRAW_OOM
         }
     }
 
