@@ -1,0 +1,63 @@
+name: M1 QA dependency inspection
+
+on:
+  push:
+    branches: [m1/first-dimension]
+
+permissions:
+  contents: read
+
+jobs:
+  inspect:
+    if: github.event.head_commit.message == '[inspect m1 qa dependencies]' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Record input revision
+        shell: bash
+        run: |
+          mkdir -p qa-dependency-report
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          printf '%s\n' "$GITHUB_SHA" > qa-dependency-report/revision.txt
+          sha256sum gradle/verification-metadata.xml > qa-dependency-report/original.sha256
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: platform-tools
+      - name: Install Android SDK for configuration only
+        shell: bash
+        run: sdkmanager --install "platforms;android-37.1" "build-tools;36.0.0"
+      - name: Collect unapproved checksum candidates in disposable checkout
+        shell: bash
+        run: |
+          scratch="$(mktemp -d "$RUNNER_TEMP/qa-dependency.XXXXXX")"
+          git archive HEAD | tar -x -C "$scratch"
+          export GRADLE_USER_HOME="$scratch/.gradle-home"
+          unset CRAFTPLAN_MAVEN_CACHE
+          (
+            cd "$scratch"
+            ./gradlew --no-daemon --no-build-cache --max-workers=2 -PcraftplanAndroidQa=true --write-verification-metadata sha256 --dry-run help
+          ) 2>&1 | tee qa-dependency-report/gradle.log
+          test -s "$scratch/gradle/verification-metadata.dryrun.xml"
+          cmp gradle/verification-metadata.xml "$scratch/gradle/verification-metadata.xml"
+          cp "$scratch/gradle/verification-metadata.dryrun.xml" qa-dependency-report/candidate.xml
+          sha256sum -c qa-dependency-report/original.sha256
+      - name: Independently fetch new artifacts from official repositories
+        shell: bash
+        run: |
+          python3 .github/scripts/inspect-m1-qa-checksums.py gradle/verification-metadata.xml qa-dependency-report/candidate.xml | tee qa-dependency-report/review.tsv
+          sha256sum -c qa-dependency-report/original.sha256
+      - name: Upload evidence for manual review (not approved metadata)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: CraftPlan-QA-dependency-inspection-${{ github.sha }}
+          path: qa-dependency-report/
+          if-no-files-found: error
+          retention-days: 7
