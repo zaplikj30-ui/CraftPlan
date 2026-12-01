@@ -609,8 +609,8 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
             val fill = style.labelColor.argb
             val outline = style.labelColor.contrastArgb
             val strokeWidth = 2f * density
-            val effectivePx = textPaint.textSize * labelScale * if (inMagnifier) MAGNIFIER_ZOOM else 1f
-            frameRenderDetails?.label(effectivePx, inMagnifier)
+            frameRenderDetails?.label(
+                textPaint.textSize * labelScale * if (inMagnifier) MAGNIFIER_ZOOM else 1f, inMagnifier)
             val cached = when (dimensionTextMode) {
                 DimensionTextMode.D -> dimensionTextCache?.draw(canvas, label, labelPaint, fill, outline, strokeWidth)
                 DimensionTextMode.E -> dimensionTextRasterCache?.draw(canvas, label, labelPaint, fill, outline,
@@ -619,7 +619,8 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
                     strokeWidth, labelPaint.textSize * labelScale * if (inMagnifier) MAGNIFIER_ZOOM else 1f)
                 DimensionTextMode.F -> {
                     val result = if (decoration.usesMsdfFont) {
-                        msdfAtlas?.draw(canvas, label, textPaint.textSize, effectivePx,
+                        msdfAtlas?.draw(canvas, label, textPaint.textSize,
+                            textPaint.textSize * labelScale * if (inMagnifier) MAGNIFIER_ZOOM else 1f,
                             strokeWidth, fill, outline) ?: MsdfDrawOutcome.ATLAS_UNAVAILABLE
                     } else if (frameRenderDetails != null &&
                         (!msdfAtlasResource.isInitialized() || msdfAtlas == null)
