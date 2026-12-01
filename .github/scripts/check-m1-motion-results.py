@@ -134,10 +134,8 @@ def check(directory, scope="full", candidate="C"):
             report_by_id[key]["initial_viewport"] = viewport
         if any(pair["A"] != pair[candidate] for pair in viewports.values()):
             raise ValueError(f"Initial viewport differs within A/{candidate} pair")
-    if (root / "craftplan-editor-qa.pftrace").stat().st_size <= 0:
-        raise ValueError("Missing or empty Perfetto trace")
     result = {
-        "scope": "window FrameMetrics, not presentation/GPU; trace still requires independent analysis",
+        "scope": "window FrameMetrics, not presentation/GPU; trace validation is independent",
         "device_profile": list(next(iter(profiles))),
         "cases": report,
     }

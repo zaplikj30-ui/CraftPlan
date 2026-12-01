@@ -57,6 +57,8 @@ def validate(cases, rows, scope, candidate="C"):
 def main():
     tp, directory, scope, *candidate = sys.argv[1:]
     root = pathlib.Path(directory)
+    if (root / "craftplan-editor-qa.pftrace").stat().st_size <= 0:
+        raise ValueError("Missing or empty Perfetto trace")
     with (root / "cases.csv").open(newline="") as f:
         cases = list(csv.DictReader(f))
     result = subprocess.run([tp, "query", str(root / "craftplan-editor-qa.pftrace"), SQL],

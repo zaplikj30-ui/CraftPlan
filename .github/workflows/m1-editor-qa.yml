@@ -145,9 +145,49 @@ jobs:
             emulator-report/motion-*/label-parity.csv
             emulator-report/motion-*/diagnostics.txt
             emulator-report/motion-*/trace-health-status.txt
+            emulator-report/motion-*/trace-stop-status.txt
             emulator-report/motion-*/window-summary.json
             emulator-report/motion-*/atlas-screen.json
             emulator-report/motion-*/label-parity-*.png
             emulator-report/motion-*/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 7
+
+  recover-glyph-timings:
+    if: github.run_attempt == 1 && github.event.head_commit.message == '[recover m1 glyph reports]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Recover timing and visual evidence from completed Android test
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          zip="$RUNNER_TEMP/craftplan-full.zip"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/15480448972/zip" >"$zip"
+          echo "426e29287bd862d9e4acae5ef00cf16935bd77fddef4c6b653bbdb03047fd518  $zip" | sha256sum -c -
+          origin="$RUNNER_TEMP/craftplan-original"
+          unzip -q "$zip" -d "$origin"
+          source="$origin/emulator-report/motion-full"
+          test "$(cat "$origin/emulator-report/revision.txt")" = ca69adef9dbbf5585bdfd4e0eb8b729c4bf19574
+          test "$(cat "$origin/emulator-report/scope.txt")" = '[test m1 performance glyph full]'
+          grep -F 'Final flush unsuccessful.' "$source/trace-stop.log"
+          bash .github/scripts/export-m1-motion-report.sh "$source" full I
+          cp "$origin/emulator-report/"{revision,scope}.txt "$source/"
+          mkdir motion-recovered
+          for report in "$source/"{cases,frames,diagnostics,window-summary,label-parity,revision,scope,SHA256SUMS,trace-stop}.*; do
+            if [[ -f "$report" ]]; then cp "$report" motion-recovered/; fi
+          done
+          cp "$source/SHA256SUMS" "$source"/label-parity-*.png motion-recovered/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CraftPlan-M1-recovered-glyph-timings
+          path: motion-recovered/
           if-no-files-found: error
           retention-days: 7

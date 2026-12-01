@@ -68,34 +68,17 @@ CONFIG
   if [[ -d "$xml" ]]; then cp -a "$xml" "$out/junit"; fi
   if [[ -d "$additional" ]]; then cp -a "$additional" "$out/additional-output"; fi
   (( status == 0 )) || return "$status"
+  bash .github/scripts/export-m1-motion-report.sh "$out" "$scope" "$candidate"
+  printf '%s\n' "$stop_status" >"$out/trace-stop-status.txt"
+  (cd "$out" && sha256sum trace-stop-status.txt >> SHA256SUMS)
   (( stop_status == 0 )) || return "$stop_status"
-  python3 .github/scripts/check-m1-qa-results.py "$out/junit" .github/scripts/m1-editor-performance-expected.txt
-  for file in cases.csv frames.csv diagnostics.txt; do
-    mapfile -d '' -t matches < <(find "$out/additional-output" -type f -path "*/craftplan-motion-$scope/$file" -print0)
-    [[ ${#matches[@]} == 1 ]] || { echo "Missing/ambiguous $scope $file"; return 1; }
-    cp -- "${matches[0]}" "$out/$file"
-  done
-  local visual_files=()
-  if [[ "$scope" == screen || ("$scope" == full && "$candidate" == I) ]]; then
-    visual_files=(label-parity.csv label-parity-{fit,zoom}-{A,"$candidate"}.png)
-    if [[ "$scope" == full ]]; then
-      visual_files+=(label-parity-{fit,zoom}-500-{A,"$candidate"}.png)
-    fi
-    for file in "${visual_files[@]}"; do
-      mapfile -d '' -t matches < <(find "$out/additional-output" -type f -path "*/craftplan-motion-$scope/$file" -print0)
-      [[ ${#matches[@]} == 1 ]] || { echo "Missing/ambiguous $scope $file"; return 1; }
-      cp -- "${matches[0]}" "$out/$file"
-    done
-  fi
-  python3 .github/scripts/check-m1-motion-results.py "$out" "$scope" "$candidate"
   python3 .github/scripts/check-m1-motion-trace.py "$tp" "$out" "$scope" "$candidate"
   if [[ "$candidate" == I ]]; then
     "$tp" query "$out/craftplan-editor-qa.pftrace" "$(cat .github/scripts/m1-motion-slices.sql)" \
       >"$out/trace-slices.csv" 2>"$out/trace-slices.log"
   fi
-  (cd "$out" && sha256sum cases.csv frames.csv diagnostics.txt window-summary.json craftplan-editor-qa.pftrace trace-markers.csv trace-health.csv trace-health-status.txt > SHA256SUMS)
+  (cd "$out" && sha256sum craftplan-editor-qa.pftrace trace-markers.csv trace-health.csv trace-health-status.txt >> SHA256SUMS)
   if [[ "$candidate" == I ]]; then (cd "$out" && sha256sum trace-slices.csv >> SHA256SUMS); fi
-  if (( ${#visual_files[@]} )); then (cd "$out" && sha256sum "${visual_files[@]}" >> SHA256SUMS); fi
   echo "PASS: $scope Window FrameMetrics and marker gates; Perfetto health $(cat "$out/trace-health-status.txt")"
 }
 if [[ "$candidate" == H || "$candidate" == I ]]; then
