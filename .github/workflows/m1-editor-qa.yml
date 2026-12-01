@@ -57,10 +57,28 @@ jobs:
         run: |
           ./gradlew --no-daemon --no-build-cache --max-workers=2 -Dorg.gradle.jvmargs='-Xmx4g -XX:MaxMetaspaceSize=1g' :app:testDebugUnitTest :app:lintDebug
           python3 .github/scripts/check-m1-qa-results.py app/build/test-results/testDebugUnitTest
+      - name: ANDROID - compare production classpaths and report test dependencies
+        if: github.event.head_commit.message == '[test m1 android]' || github.event.head_commit.message == '[test m1 performance]'
+        shell: bash
+        run: |
+          for config in debugCompileClasspath debugRuntimeClasspath; do
+            for scope in normal qa; do
+              ./gradlew --no-daemon --dependency-verification strict --max-workers=2 -PcraftplanAndroidQa="$([[ "$scope" == qa ]] && echo true || echo false)" :app:dependencies --configuration "$config" > "emulator-report/$config-$scope.txt"
+              if grep -F ' FAILED' "emulator-report/$config-$scope.txt"; then exit 1; fi
+              sed -n "/^$config - /,/^$/p" "emulator-report/$config-$scope.txt" > "emulator-report/$config-$scope.graph"
+              test -s "emulator-report/$config-$scope.graph"
+            done
+            diff -u "emulator-report/$config-normal.graph" "emulator-report/$config-qa.graph"
+          done
+          for config in debugAndroidTestCompileClasspath debugAndroidTestRuntimeClasspath; do
+            ./gradlew --no-daemon --dependency-verification strict --max-workers=2 -PcraftplanAndroidQa=true :app:dependencies --configuration "$config" > "emulator-report/$config.txt"
+            if grep -F ' FAILED' "emulator-report/$config.txt"; then exit 1; fi
+            grep -F 'androidx.test:runner:1.7.0' "emulator-report/$config.txt"
+          done
       - name: ANDROID - build disposable debug and test packages
         if: github.event.head_commit.message == '[test m1 android]' || github.event.head_commit.message == '[test m1 performance]'
         shell: bash
-        run: ./gradlew --no-daemon --no-build-cache --max-workers=2 -Dorg.gradle.jvmargs='-Xmx4g -XX:MaxMetaspaceSize=1g' -PcraftplanAndroidQa=true :app:assembleDebug :app:assembleDebugAndroidTest
+        run: ./gradlew --no-daemon --dependency-verification strict --no-build-cache --max-workers=2 -Dorg.gradle.jvmargs='-Xmx4g -XX:MaxMetaspaceSize=1g' -PcraftplanAndroidQa=true :app:assembleDebug :app:assembleDebugAndroidTest
       - name: ANDROID - install emulator and API 35 image
         if: github.event.head_commit.message == '[test m1 android]' || github.event.head_commit.message == '[test m1 performance]'
         shell: bash
