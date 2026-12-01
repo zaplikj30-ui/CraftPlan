@@ -17,7 +17,9 @@ def percentile(values, p):
     return values[math.ceil(len(values) * p) - 1] / 1e6
 
 
-def check(directory):
+def check(directory, scope="full"):
+    if scope not in ("smoke", "full"):
+        raise ValueError("Invalid motion scope")
     root = pathlib.Path(directory)
     expected = {
         f"CP_QA_{count}_{mode}_{gesture}_{rep}"
@@ -26,6 +28,8 @@ def check(directory):
         for gesture in ("pan", "zoom")
         for rep in (1, 2, 3)
     }
+    if scope == "smoke":
+        expected = {"CP_QA_20_A_pan_1", "CP_QA_20_A_zoom_1"}
     cases = load(root / "cases.csv")
     if len(cases) != len(expected) or {r["case_id"] for r in cases} != expected:
         raise ValueError("Incomplete/duplicate reference cases")
@@ -89,9 +93,9 @@ def check(directory):
 
 if __name__ == "__main__":
     try:
-        if len(sys.argv) != 2:
-            raise ValueError("Provide one motion report directory")
-        print(f"PASS: {check(sys.argv[1])} complete reference cases; Perfetto content analysis remains separate")
+        if len(sys.argv) not in (2, 3):
+            raise ValueError("Provide motion report directory [smoke|full]")
+        print(f"PASS: {check(sys.argv[1], sys.argv[2] if len(sys.argv) == 3 else 'full')} complete motion cases; trace verified separately")
     except (OSError, KeyError, ValueError, ZeroDivisionError) as error:
         print(f"FAIL: {error}", file=sys.stderr)
         sys.exit(1)

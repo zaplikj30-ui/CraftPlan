@@ -134,6 +134,16 @@ class MotionGate(unittest.TestCase):
         self.assertTrue((self.root / "window-summary.json").is_file())
         self.assertEqual(20.0, motion.percentile([10_000_000,20_000_000], .95))
 
+    def test_smoke_matrix(self):
+        ids = {"CP_QA_20_A_pan_1", "CP_QA_20_A_zoom_1"}
+        self.cases = [r for r in self.cases if r["case_id"] in ids]
+        self.frames = [r for r in self.frames if r["case_id"] in ids]
+        self.diag = [line for line in self.diag if any(key in line for key in ids)]
+        self.write()
+        self.assertEqual(2, motion.check(self.root, "smoke"))
+        with self.assertRaises(ValueError):
+            motion.check(self.root)
+
     def test_missing_case(self):
         self.cases.pop()
         self.reject()

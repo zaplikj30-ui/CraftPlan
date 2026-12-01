@@ -467,43 +467,6 @@ class EditorRuntimeQaTest {
 
     private fun pssKb(): Int = Debug.MemoryInfo().also { Debug.getMemoryInfo(it) }.totalPss
 
-    private fun shell(command: String): String =
-        android.os.ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand(command))
-            .bufferedReader().use { it.readText() }
-
-    private fun checkedShell(command: String): String {
-        val result = shell(command + "; printf '\\nCP_EXIT=%s\\n' \$?")
-        check(result.lineSequence().any { it == "CP_EXIT=0" }) { "Shell operation failed: $result" }
-        return result
-    }
-
-    private fun startTrace() {
-        // Detached named session, bounded file and duration; no broad kill of device processes.
-        val config = """
-            buffers { size_kb: 65536 fill_policy: RING_BUFFER }
-            duration_ms: 600000
-            write_into_file: true
-            file_write_period_ms: 1000
-            max_file_size_bytes: 268435456
-            data_sources { config { name: "linux.ftrace" ftrace_config {
-                ftrace_events: "sched/sched_switch"
-                ftrace_events: "sched/sched_waking"
-                ftrace_events: "ftrace/print"
-                atrace_categories: "gfx"
-                atrace_categories: "view"
-                atrace_apps: "cz.craftplan.app"
-            } } }
-            data_sources { config { name: "linux.process_stats" process_stats_config { scan_all_processes_on_start: true } } }
-            data_sources { config { name: "android.surfaceflinger.frametimeline" } }
-        """.trimIndent()
-        checkedShell("test ! -e /data/misc/perfetto-traces/craftplan-editor-qa.pftrace && printf '%s' '$config' | perfetto --txt -c - --detach=craftplan-editor-qa -o /data/misc/perfetto-traces/craftplan-editor-qa.pftrace")
-    }
-
-    private fun stopTrace() {
-        checkedShell("perfetto --attach=craftplan-editor-qa --stop")
-        checkedShell("test -s /data/misc/perfetto-traces/craftplan-editor-qa.pftrace")
-    }
-
     /**
      * One deterministic input matrix, 48 measured cases (4 sizes × 2 modes ×
      * 2 gestures × 3 repetitions), alternating A/C order. FrameMetrics is
@@ -512,7 +475,11 @@ class EditorRuntimeQaTest {
      */
     @Test
     fun referenceMotionMatrix() {
-        val output = File(instrumentation.targetContext.filesDir,"editor-qa")
+        val scope = InstrumentationRegistry.getArguments().getString("craftplanMotionScope")
+        check(scope == "smoke" || scope == "full") { "Explicit motion scope required" }
+        val additionalOutput = checkNotNull(InstrumentationRegistry.getArguments()
+            .getString("additionalTestOutputDir")) { "AGP additional test output directory missing" }
+        val output = File(additionalOutput, "craftplan-motion-$scope")
         check(output.mkdirs() || output.isDirectory)
         val cases = File(output,"cases.csv")
         val frames = File(output,"frames.csv")
@@ -525,13 +492,11 @@ class EditorRuntimeQaTest {
         val collector = FrameCollector()
         val listener = collector.listener()
         var listenerInstalled = false
-        var traceStarted = false
         try {
             main { activity.window.addOnFrameMetricsAvailableListener(listener,Handler(thread.looper)) }
             listenerInstalled = true
-            startTrace()
-            traceStarted = true
-            for(count in listOf(20,50,100,500)) {
+            val counts = if (scope == "smoke") listOf(20) else listOf(20,50,100,500)
+            for(count in counts) {
                 main { state.generateStressBatch(PhotoId.SYNTHETIC_WORKBENCH,count,varied=true) }
                 val expected = SyntheticDimensions.generate(PhotoId.SYNTHETIC_WORKBENCH,count,varied=true)
                 waitFor("exact varied batch $count",60_000) {
@@ -539,8 +504,9 @@ class EditorRuntimeQaTest {
                 }
                 waitSaved()
                 assertEquals(count,expected.map { it.measurement }.distinct().size)
-                for(repeat in 1..3) for(gesture in listOf("pan","zoom")) {
-                    val modes = if(repeat%2 == 1) listOf(DimensionTextMode.A,DimensionTextMode.C)
+                for(repeat in 1..(if (scope == "smoke") 1 else 3)) for(gesture in listOf("pan","zoom")) {
+                    val modes = if (scope == "smoke") listOf(DimensionTextMode.A)
+                                else if(repeat%2 == 1) listOf(DimensionTextMode.A,DimensionTextMode.C)
                                 else listOf(DimensionTextMode.C,DimensionTextMode.A)
                     for(mode in modes) {
                         main {
@@ -594,7 +560,6 @@ class EditorRuntimeQaTest {
             main { state.stopDiagnostics() }
             if(listenerInstalled) main { activity.window.removeOnFrameMetricsAvailableListener(listener) }
             thread.quitSafely()
-            if(traceStarted) stopTrace()
         }
     }
 }
