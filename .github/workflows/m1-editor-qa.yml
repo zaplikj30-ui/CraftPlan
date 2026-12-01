@@ -9,7 +9,7 @@ permissions:
 
 jobs:
   qa:
-    if: github.run_attempt == 1 && (github.event.head_commit.message == '[test m1 quick]' || github.event.head_commit.message == '[test m1 android]')
+    if: github.run_attempt == 1 && (github.event.head_commit.message == '[test m1 quick]' || github.event.head_commit.message == '[test m1 android]' || github.event.head_commit.message == '[test m1 performance]')
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     concurrency:
@@ -28,12 +28,16 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           printf '%s\n' "$GITHUB_SHA" > emulator-report/revision.txt
           printf '%s\n' "$REQUEST" > emulator-report/scope.txt
+      - name: Self-test the report gates (synthetic fixtures)
+        run: python3 .github/scripts/test-m1-qa-report-checks.py
       - name: Require actual Android test sources
-        if: github.event.head_commit.message == '[test m1 android]'
+        if: github.event.head_commit.message == '[test m1 android]' || github.event.head_commit.message == '[test m1 performance]'
         shell: bash
         run: |
-          test -d app/src/androidTest
-          test -n "$(find app/src/androidTest -type f \( -name '*.kt' -o -name '*.java' \) -print -quit)"
+          test -d app/src/editorQa/java
+          test -n "$(find app/src/editorQa/java -type f \( -name '*.kt' -o -name '*.java' \) -print -quit)"
+          # Fail before a build if the new test-only dependency has not been reviewed.
+          grep -F 'component group="androidx.test" name="runner" version="1.7.0"' gradle/verification-metadata.xml
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -54,11 +58,11 @@ jobs:
           ./gradlew --no-daemon --no-build-cache --max-workers=2 -Dorg.gradle.jvmargs='-Xmx4g -XX:MaxMetaspaceSize=1g' :app:testDebugUnitTest :app:lintDebug
           python3 .github/scripts/check-m1-qa-results.py app/build/test-results/testDebugUnitTest
       - name: ANDROID - build disposable debug and test packages
-        if: github.event.head_commit.message == '[test m1 android]'
+        if: github.event.head_commit.message == '[test m1 android]' || github.event.head_commit.message == '[test m1 performance]'
         shell: bash
-        run: ./gradlew --no-daemon --no-build-cache --max-workers=2 -Dorg.gradle.jvmargs='-Xmx4g -XX:MaxMetaspaceSize=1g' :app:assembleDebug :app:assembleDebugAndroidTest
+        run: ./gradlew --no-daemon --no-build-cache --max-workers=2 -Dorg.gradle.jvmargs='-Xmx4g -XX:MaxMetaspaceSize=1g' -PcraftplanAndroidQa=true :app:assembleDebug :app:assembleDebugAndroidTest
       - name: ANDROID - install emulator and API 35 image
-        if: github.event.head_commit.message == '[test m1 android]'
+        if: github.event.head_commit.message == '[test m1 android]' || github.event.head_commit.message == '[test m1 performance]'
         shell: bash
         run: |
           sdkmanager --install emulator 'system-images;android-35;google_apis;x86_64' 2>&1 | tee emulator-report/sdk.log
@@ -66,7 +70,7 @@ jobs:
           test -f "$ANDROID_HOME/system-images/android-35/google_apis/x86_64/package.xml"
           test -s "$ANDROID_HOME/system-images/android-35/google_apis/x86_64/system.img"
       - name: ANDROID - install verified host runtime
-        if: github.event.head_commit.message == '[test m1 android]'
+        if: github.event.head_commit.message == '[test m1 android]' || github.event.head_commit.message == '[test m1 performance]'
         shell: bash
         run: |
           sudo apt-get update
@@ -76,10 +80,17 @@ jobs:
             libxkbcommon0 libxkbcommon-x11-0
           ldconfig -p > emulator-report/host-libraries.txt
           grep -F 'libpulse.so.0 ' emulator-report/host-libraries.txt
-      - name: ANDROID - run tests on fresh emulator
-        if: github.event.head_commit.message == '[test m1 android]'
+      - name: Run requested scope on fresh emulator
+        if: github.event.head_commit.message == '[test m1 android]' || github.event.head_commit.message == '[test m1 performance]'
         shell: bash
-        run: bash .github/scripts/probe-m1-emulator.sh --editor-qa
+        env:
+          REQUEST: ${{ github.event.head_commit.message }}
+        run: |
+          case "$REQUEST" in
+            '[test m1 android]') bash .github/scripts/probe-m1-emulator.sh --editor-qa ;;
+            '[test m1 performance]') bash .github/scripts/probe-m1-emulator.sh --editor-performance ;;
+            *) exit 2 ;;
+          esac
       - name: Retain reports only (no APK publication)
         if: always()
         uses: actions/upload-artifact@v4

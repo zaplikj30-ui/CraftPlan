@@ -1,0 +1,175 @@
+"""Host-side regression tests for the fail-closed QA report gates (synthetic only)."""
+import csv
+import importlib.util
+import pathlib
+import tempfile
+import unittest
+import xml.etree.ElementTree as ET
+
+
+def module(filename):
+    path = pathlib.Path(__file__).with_name(filename)
+    spec = importlib.util.spec_from_file_location(path.stem, path)
+    result = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(result)
+    return result
+
+
+junit = module("check-m1-qa-results.py")
+motion = module("check-m1-motion-results.py")
+
+
+class JunitGate(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = pathlib.Path(self.temp.name)
+        self.xml = self.root / "TEST-synthetic.xml"
+        self.expected = self.root / "expected.txt"
+        self.expected.write_text("test.Class#one\ntest.Class#two\n")
+
+    def write(self, body, count=2, **attrs):
+        attributes = {"tests": str(count), **{k: str(v) for k, v in attrs.items()}}
+        root = ET.Element("testsuite", attributes)
+        for name, result in body:
+            case = ET.SubElement(root, "testcase", classname="test.Class", name=name)
+            if result:
+                ET.SubElement(case, result)
+        ET.ElementTree(root).write(self.xml, encoding="utf-8")
+
+    def valid(self):
+        self.write([("one", None), ("two", None)])
+
+    def test_exact_manifest(self):
+        self.valid()
+        self.assertEqual(2, junit.check(self.root, self.expected))
+
+    def test_quick_without_manifest(self):
+        self.valid()
+        self.assertEqual(2, junit.check(self.root))
+
+    def test_missing(self):
+        with self.assertRaises(ValueError):
+            junit.check(self.root)
+
+    def test_empty(self):
+        self.write([], count=0)
+        with self.assertRaises(ValueError):
+            junit.check(self.root)
+
+    def test_failures_errors_and_skips(self):
+        for result in ("failure", "error", "skipped"):
+            with self.subTest(result=result):
+                self.write([("one", result), ("two", None)])
+                with self.assertRaises(ValueError):
+                    junit.check(self.root, self.expected)
+
+    def test_bad_count(self):
+        self.write([("one", None), ("two", None)], count=3)
+        with self.assertRaises(ValueError):
+            junit.check(self.root)
+
+    def test_partial_manifest(self):
+        self.write([("one", None)], count=1)
+        with self.assertRaises(ValueError):
+            junit.check(self.root, self.expected)
+
+    def test_duplicate(self):
+        self.write([("one", None), ("one", None)])
+        with self.assertRaises(ValueError):
+            junit.check(self.root, self.expected)
+
+    def test_unexpected(self):
+        self.write([("one", None), ("other", None)])
+        with self.assertRaises(ValueError):
+            junit.check(self.root, self.expected)
+
+    def test_malformed_xml(self):
+        self.xml.write_text("<testsuite")
+        with self.assertRaises(ET.ParseError):
+            junit.check(self.root)
+
+
+class MotionGate(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = pathlib.Path(self.temp.name)
+        self.cases = []
+        self.frames = []
+        self.diag = []
+        for count in (20, 50, 100, 500):
+            for mode in ("A", "C"):
+                for gesture in ("pan", "zoom"):
+                    for rep in (1, 2, 3):
+                        key = f"CP_QA_{count}_{mode}_{gesture}_{rep}"
+                        self.cases.append(dict(case_id=key, count=count, mode=mode,
+                            gesture=gesture, repeat=rep, start_ns=100, end_ns=300,
+                            frames=2, known_deadlines=2, misses=1, dropped_callbacks=0,
+                            pss_kb=200000, width=1080, height=1920, density_dpi=420,
+                            refresh_hz=60))
+                        for time, duration in [(120, 10_000_000), (220, 20_000_000)]:
+                            self.frames.append(dict(case_id=key, vsync_ns=time,
+                                duration_ns=duration, deadline_ns=16_666_667, dropped_callbacks=0))
+                        self.diag.append(f"===== {key} =====\n")
+        # Only verifies file presence, NOT Perfetto validity; no real trace claimed.
+        (self.root / "craftplan-editor-qa.pftrace").write_bytes(b"synthetic-check-fixture")
+
+    def write(self):
+        for name, rows in (("cases.csv", self.cases), ("frames.csv", self.frames)):
+            with (self.root / name).open("w", newline="") as file:
+                writer = csv.DictWriter(file, fieldnames=list(rows[0]))
+                writer.writeheader()
+                writer.writerows(rows)
+        (self.root / "diagnostics.txt").write_text("".join(self.diag))
+
+    def reject(self):
+        self.write()
+        with self.assertRaises((ValueError, KeyError, OSError)):
+            motion.check(self.root)
+
+    def test_complete_matrix(self):
+        self.write()
+        self.assertEqual(48, motion.check(self.root))
+        self.assertTrue((self.root / "window-summary.json").is_file())
+        self.assertEqual(20.0, motion.percentile([10_000_000,20_000_000], .95))
+
+    def test_missing_case(self):
+        self.cases.pop()
+        self.reject()
+
+    def test_duplicate_case(self):
+        self.cases[-1] = self.cases[0].copy()
+        self.reject()
+
+    def test_missing_frame(self):
+        self.frames.pop()
+        self.reject()
+
+    def test_outside_interval(self):
+        self.frames[0]["vsync_ns"] = 99
+        self.reject()
+
+    def test_bad_deadline_count(self):
+        self.cases[0]["misses"] = 0
+        self.reject()
+
+    def test_bad_drop_count(self):
+        self.frames[0]["dropped_callbacks"] = 1
+        self.reject()
+
+    def test_changed_device_profile(self):
+        self.cases[0]["width"] = 1000
+        self.reject()
+
+    def test_missing_diagnostics(self):
+        self.diag.pop()
+        self.reject()
+
+    def test_empty_trace(self):
+        (self.root / "craftplan-editor-qa.pftrace").write_bytes(b"")
+        self.reject()
+
+
+if __name__ == "__main__":
+    unittest.main()

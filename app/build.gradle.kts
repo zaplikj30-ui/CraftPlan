@@ -23,6 +23,8 @@ val verifiedBuildNumber = m1BuildNumber?.let {
         number in 1..2_099_999_000 && verifiedM1VersionCode == 1000 + number
     }) { "CraftPlan build number must match the signed M1 run." }
 }
+// Android instrumentation sources/dependencies are opt-in, never part of ordinary APK builds.
+val androidQaEnabled = providers.gradleProperty("craftplanAndroidQa").orNull == "true"
 val jvmCoverageEnabled = providers.gradleProperty("craftplanJvmCoverage").orNull == "true"
 
 android {
@@ -34,6 +36,7 @@ android {
 
     defaultConfig {
         applicationId = "cz.craftplan.app"
+        if (androidQaEnabled) testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         minSdk = 33
         targetSdk = 36
         versionCode = 1
@@ -65,6 +68,10 @@ android {
     buildTypes.getByName("debug").enableUnitTestCoverage = jvmCoverageEnabled
     testCoverage {
         jacocoVersion = "0.8.15"
+    }
+
+    if (androidQaEnabled) {
+        sourceSets.getByName("androidTest").kotlin.srcDir("src/editorQa/java")
     }
 
     buildFeatures {
@@ -124,4 +131,8 @@ dependencies {
     }
 
     testImplementation("junit:junit:4.13.2")
+    if (androidQaEnabled) {
+        add("androidTestImplementation", "androidx.test:runner:1.7.0")
+        add("androidTestImplementation", "junit:junit:4.13.2")
+    }
 }

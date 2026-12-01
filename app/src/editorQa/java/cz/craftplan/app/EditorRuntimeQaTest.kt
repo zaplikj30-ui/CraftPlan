@@ -1,0 +1,600 @@
+package cz.craftplan.app
+
+import android.app.Instrumentation
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.os.Build
+import android.os.Debug
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.SystemClock
+import android.os.Trace
+import android.view.FrameMetrics
+import android.view.InputDevice
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
+import android.view.Window
+import androidx.lifecycle.ViewModelProvider
+import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.After
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.Test
+import java.io.File
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.abs
+import kotlin.math.ceil
+
+/**
+ * Disposable-emulator tests. Fixture setup and model assertions use the actual
+ * editor ViewModel, not reflection or a replacement renderer. Gestures are
+ * delivered through Android UiAutomation; no synthetic customer media.
+ */
+class EditorRuntimeQaTest {
+    private val instrumentation: Instrumentation
+        get() = InstrumentationRegistry.getInstrumentation()
+    private lateinit var activity: MainActivity
+    private lateinit var state: PhotoEditorState
+    private var emptyFixtureConfirmed = false
+    private var originalRequireSelection = false
+
+    private fun <T> main(block: () -> T): T {
+        val result = AtomicReference<Result<T>>()
+        instrumentation.runOnMainSync { result.set(runCatching(block)) }
+        return result.get().getOrThrow()
+    }
+
+    private fun waitFor(description: String, timeoutMs: Long = 30_000, condition: () -> Boolean) {
+        val deadline = SystemClock.uptimeMillis() + timeoutMs
+        while (SystemClock.uptimeMillis() < deadline) {
+            if (main(condition)) return
+            SystemClock.sleep(50)
+        }
+        fail("Timeout: " + description)
+    }
+
+    private fun findEditor(view: View): PhotoEditorView? {
+        if (view is PhotoEditorView) return view
+        if (view is ViewGroup) for (i in 0 until view.childCount) {
+            findEditor(view.getChildAt(i))?.let { return it }
+        }
+        return null
+    }
+
+    private fun editor(): PhotoEditorView =
+        checkNotNull(findEditor(activity.window.decorView)) { "Actual editor view missing" }
+
+    private fun waitSaved() {
+        waitFor("confirmed synthetic revision", 60_000) {
+            state.saveStatus == DocumentSaveStatus.SAVED && !state.hasUnsavedChanges
+        }
+    }
+
+    private fun openSynthetic() {
+        main { state.openPhoto(PhotoId.SYNTHETIC_WORKBENCH) }
+        waitFor("synthetic editor attached") {
+            state.currentPhoto?.id == PhotoId.SYNTHETIC_WORKBENCH &&
+                findEditor(activity.window.decorView)?.let { it.isAttachedToWindow && it.width > 0 && it.height > 0 } == true
+        }
+        waitSaved()
+    }
+
+    @Before
+    fun openDisposableFixture() {
+        check(InstrumentationRegistry.getArguments().getString("craftplanDisposableQa") == "true")
+        check(Build.HARDWARE in setOf("ranchu", "goldfish")) { "Disposable Android emulator required" }
+        check(BuildConfig.DEBUG && BuildConfig.ENABLE_STRESS_TOOLS)
+        check(instrumentation.targetContext.packageName == "cz.craftplan.app")
+        activity = instrumentation.startActivitySync(
+            Intent(instrumentation.targetContext, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+        ) as MainActivity
+        state = main { ViewModelProvider(activity)[PhotoEditorState::class.java] }
+        openSynthetic()
+        main {
+            check(state.scene.dimensions.isEmpty()) { "Refusing to overwrite pre-existing synthetic work" }
+            emptyFixtureConfirmed = true
+            originalRequireSelection = state.dimensionsRequireSelection
+            state.updateDimensionsRequireSelection(true)
+        }
+        fit()
+    }
+
+    @After
+    fun closeDisposableFixture() {
+        if (!::activity.isInitialized) return
+        try {
+            if (::state.isInitialized && emptyFixtureConfirmed) {
+                main {
+                    state.stopDiagnostics()
+                    check(state.currentPhoto?.id == PhotoId.SYNTHETIC_WORKBENCH)
+                    // Only the fresh synthetic fixture was opened by this test.
+                    state.valueDraft = null
+                    state.updateDimensionsRequireSelection(originalRequireSelection)
+                    if (state.scene.dimensions.isNotEmpty()) {
+                        check(state.applyDimensionChange(
+                            state.scene.copy(dimensions = emptyList(), selectedId = null, tool = DimensionTool.SELECT)
+                        ))
+                    }
+                }
+                waitSaved()
+                main { state.closePhoto() }
+            }
+        } finally {
+            main { activity.finish() }
+        }
+    }
+
+    private fun fit() {
+        val request = main {
+            state.requestFit()
+            state.fitRequest
+        }
+        waitFor("fit applied to actual View") { editor().fitRequest == request }
+        SystemClock.sleep(180)
+    }
+
+    private fun setTool(tool: DimensionTool) {
+        main { state.scene = state.scene.copy(tool = tool, selectedId = null) }
+        waitFor("drawing tool applied") { editor().scene.tool == tool && editor().scene.selectedId == null }
+    }
+
+    private fun install(dimensions: List<PhotoDimension>, selected: UUID? = null) {
+        main {
+            check(state.scene.photoId == PhotoId.SYNTHETIC_WORKBENCH)
+            check(state.applyDimensionChange(
+                state.scene.copy(dimensions = dimensions, selectedId = selected, tool = DimensionTool.SELECT)
+            ))
+        }
+        waitFor("scene published to View") { editor().scene.dimensions == dimensions }
+        waitSaved()
+        fit()
+    }
+
+    private data class Point(val x: Float, val y: Float)
+    private data class ViewBounds(val left: Int, val top: Int, val width: Int, val height: Int) {
+        fun point(u: Float, v: Float) = Point(left + u * width, top + v * height)
+        fun photo(u: Float, v: Float): Point {
+            val scale = minOf(width / 1200f, height / 800f)
+            return Point(
+                left + (width - 1200f * scale) / 2f + u * 1200f * scale,
+                top + (height - 800f * scale) / 2f + v * 800f * scale,
+            )
+        }
+    }
+    private fun bounds(): ViewBounds = main {
+        val view = editor()
+        val location = IntArray(2)
+        view.getLocationOnScreen(location)
+        ViewBounds(location[0], location[1], view.width, view.height)
+    }
+
+    private fun inject(down: Long, action: Int, points: List<Point>, stylus: Boolean = false) {
+        val properties = Array(points.size) { i ->
+            MotionEvent.PointerProperties().apply {
+                id = i
+                toolType = if (stylus) MotionEvent.TOOL_TYPE_STYLUS else MotionEvent.TOOL_TYPE_FINGER
+            }
+        }
+        val coords = Array(points.size) { i ->
+            MotionEvent.PointerCoords().apply {
+                x = points[i].x
+                y = points[i].y
+                pressure = 1f
+                size = .1f
+            }
+        }
+        val event = MotionEvent.obtain(
+            down, SystemClock.uptimeMillis(), action, points.size, properties, coords,
+            0, 0, 1f, 1f, 0, 0,
+            if (stylus) InputDevice.SOURCE_STYLUS else InputDevice.SOURCE_TOUCHSCREEN, 0,
+        )
+        try {
+            check(instrumentation.uiAutomation.injectInputEvent(event, true)) { "Android rejected input event $action" }
+        } finally {
+            event.recycle()
+        }
+    }
+
+    private fun drag(from: Point, to: Point, cancel: Boolean = false, stylus: Boolean = false, steps: Int = 12) {
+        val down = SystemClock.uptimeMillis()
+        inject(down, MotionEvent.ACTION_DOWN, listOf(from), stylus)
+        for (i in 1..steps) {
+            SystemClock.sleep(16)
+            val t = i.toFloat() / steps
+            inject(down, MotionEvent.ACTION_MOVE, listOf(Point(from.x + (to.x-from.x)*t, from.y + (to.y-from.y)*t)), stylus)
+        }
+        inject(down, if (cancel) MotionEvent.ACTION_CANCEL else MotionEvent.ACTION_UP, listOf(to), stylus)
+    }
+
+    private fun tap(point: Point) {
+        val down = SystemClock.uptimeMillis()
+        inject(down, MotionEvent.ACTION_DOWN, listOf(point))
+        SystemClock.sleep(40)
+        inject(down, MotionEvent.ACTION_UP, listOf(point))
+    }
+
+    private fun pinch(b: ViewBounds, steps: Int = 16) {
+        val center = b.point(.5f, .52f)
+        fun points(radius: Float) = listOf(Point(center.x-radius, center.y), Point(center.x+radius, center.y))
+        val r0 = b.width * .14f
+        val r1 = b.width * .30f
+        val down = SystemClock.uptimeMillis()
+        inject(down, MotionEvent.ACTION_DOWN, points(r0).take(1))
+        inject(down, MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), points(r0))
+        for (i in 1..steps) {
+            SystemClock.sleep(16)
+            inject(down, MotionEvent.ACTION_MOVE, points(r0 + (r1-r0)*i/steps))
+        }
+        inject(down, MotionEvent.ACTION_POINTER_UP or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), points(r1))
+        inject(down, MotionEvent.ACTION_UP, points(r1).take(1))
+    }
+
+    private fun beginDiagnostics() {
+        main {
+            state.resetDiagnostics()
+            if (!state.diagnosticsEnabled) state.toggleDiagnostics()
+            state.startDiagnostics()
+            check(state.diagnosticsRecording)
+        }
+        SystemClock.sleep(150)
+    }
+
+    private fun endDiagnostics(): String = main {
+        state.stopDiagnostics()
+        state.diagnostics.export("editor-qa", null, "disposable-emulator", Build.VERSION.SDK_INT)
+    }
+
+    private fun assertAction(report: String, action: String) {
+        assertTrue("No $action APPLIED in actual editor diagnostics", report.lineSequence().any { "action $action APPLIED" in it })
+    }
+
+    private fun fixture(start: PhotoAnchor, end: PhotoAnchor, value: String? = null): PhotoDimension =
+        PhotoDimension(UUID.randomUUID(), PhotoId.SYNTHETIC_WORKBENCH, start, end).let {
+            if (value == null) it else it.withManualLength(value)
+        }
+
+    private fun drawOne(stylus: Boolean = false): PhotoDimension {
+        setTool(DimensionTool.SINGLE)
+        val b = bounds()
+        drag(b.photo(.22f,.48f), b.photo(.75f,.48f), stylus = stylus)
+        waitFor("real input committed one dimension") { state.scene.dimensions.size == 1 }
+        waitSaved()
+        return main { state.scene.dimensions.single() }
+    }
+
+    @Test
+    fun drawCancelAndExactAnchors() {
+        setTool(DimensionTool.SINGLE)
+        val b = bounds()
+        drag(b.photo(.22f,.48f), b.photo(.75f,.48f), cancel = true)
+        main {
+            assertTrue(state.scene.dimensions.isEmpty())
+            assertFalse(state.history.canUndo)
+        }
+        val dimension = drawOne()
+        assertEquals(MeasurementState.UNMEASURED, dimension.measurementState)
+        assertEquals(PhotoId.SYNTHETIC_WORKBENCH, dimension.photoId)
+        assertEquals(.22f, dimension.start.u, .025f)
+        assertEquals(.75f, dimension.end.u, .025f)
+        assertEquals(.48f, dimension.start.v, .025f)
+        assertEquals(.48f, dimension.end.v, .025f)
+    }
+
+    @Test
+    fun stylusStreamCreatesUnmeasuredDimension() {
+        val dimension = drawOne(stylus = true)
+        assertEquals(MeasurementState.UNMEASURED, dimension.measurementState)
+        assertTrue(dimension.start.u < dimension.end.u)
+    }
+
+    @Test
+    fun nearbyEndpointSelectionAndMovePreserveOtherAnchorAndValue() {
+        val a = fixture(PhotoAnchor(.25f,.40f), PhotoAnchor(.25f,.65f), "1250,123456789 mm")
+        val b = fixture(PhotoAnchor(.35f,.40f), PhotoAnchor(.35f,.65f), "1/3 in")
+        assertNotNull(a.measurement)
+        assertNotNull(b.measurement)
+        install(listOf(a,b), a.id)
+        val box = bounds()
+        tap(box.photo(.35f,.40f))
+        waitFor("nearby exact endpoint selected") { state.scene.selectedId == b.id && editor().scene.selectedId == b.id }
+        main { assertEquals(listOf(a,b), state.scene.dimensions) }
+        drag(box.photo(.35f,.65f), box.photo(.48f,.72f))
+        waitFor("endpoint edit committed") { state.scene.find(b.id)?.end != b.end }
+        waitSaved()
+        main {
+            val changed = checkNotNull(state.scene.find(b.id))
+            assertEquals(a, state.scene.find(a.id))
+            assertEquals(b.start, changed.start)
+            assertEquals(b.measurement, changed.measurement)
+            assertEquals(b.displayUnit, changed.displayUnit)
+            assertEquals(.48f, changed.end.u, .035f)
+            assertEquals(.72f, changed.end.v, .035f)
+        }
+    }
+
+    @Test
+    fun canceledEndpointEditRetainsExactOriginal() {
+        val d = fixture(PhotoAnchor(.22f,.42f), PhotoAnchor(.70f,.42f), "850,123456789 mm")
+        install(listOf(d), d.id)
+        val history = main { state.history }
+        val b = bounds()
+        drag(b.photo(.70f,.42f), b.photo(.78f,.56f), cancel = true)
+        main {
+            assertEquals(listOf(d), state.scene.dimensions)
+            assertEquals(history, state.history)
+        }
+        waitSaved()
+    }
+
+    @Test
+    fun pinchDuringDrawingDoesNotCreateDimension() {
+        setTool(DimensionTool.SINGLE)
+        beginDiagnostics()
+        pinch(bounds())
+        val report = endDiagnostics()
+        assertAction(report,"PINCH")
+        main {
+            assertTrue(state.scene.dimensions.isEmpty())
+            assertFalse(state.history.canUndo)
+        }
+        waitSaved()
+    }
+
+    @Test
+    fun exactValueUndoPanRedoAndDurableReopen() {
+        val original = drawOne()
+        val parsed = checkNotNull(ManualLengthMeasurement.parse("1/3 in"))
+        main {
+            state.openValue(original)
+            state.valueDraft = checkNotNull(state.valueDraft).type("1/3 in")
+            assertTrue(state.confirmValue())
+        }
+        waitSaved()
+        val measured = main { checkNotNull(state.scene.find(original.id)) }
+        assertEquals(parsed.length, measured.measurement?.length)
+        assertEquals(original.start, measured.start)
+        assertEquals(original.end, measured.end)
+        main {
+            state.undo()
+            assertEquals(original, state.scene.find(original.id))
+            assertTrue(state.history.canRedo)
+            state.scene = state.scene.select(null)
+        }
+        waitSaved()
+        waitFor("selection cleared in View") { editor().scene.selectedId == null }
+        beginDiagnostics()
+        val b = bounds()
+        drag(b.point(.28f,.58f), b.point(.54f,.58f))
+        assertAction(endDiagnostics(),"PAN")
+        main {
+            assertEquals(original, state.scene.find(original.id))
+            assertTrue(state.history.canRedo)
+            state.redo()
+            assertEquals(measured, state.scene.find(original.id))
+        }
+        waitSaved()
+        main { state.closePhoto() }
+        openSynthetic()
+        main { assertEquals(listOf(measured), state.scene.dimensions) }
+    }
+
+    @Test
+    fun realZeroIsNotUnmeasured() {
+        val d = drawOne()
+        main {
+            assertEquals(MeasurementState.UNMEASURED, d.measurementState)
+            state.openValue(d)
+            state.valueDraft = checkNotNull(state.valueDraft).type("0 mm")
+            assertTrue(state.confirmValue())
+        }
+        waitSaved()
+        val zero = main { state.scene.dimensions.single() }
+        assertEquals(MeasurementState.MEASURED, zero.measurementState)
+        assertEquals(checkNotNull(ManualLengthMeasurement.parse("0 mm")).length, zero.measurement?.length)
+        main {
+            state.undo()
+            assertEquals(MeasurementState.UNMEASURED, state.scene.dimensions.single().measurementState)
+            state.redo()
+            assertEquals(zero, state.scene.dimensions.single())
+        }
+        waitSaved()
+    }
+
+    /**
+     * Component-level pixel check, deliberately software Canvas. Not a claim
+     * about GPU output or physical S Pen. The real View draws its own magnifier.
+     */
+    @Test
+    fun magnifierRendersAndCancelRestoresCanvas() = main {
+        val bitmap = Bitmap.createBitmap(1200,800,Bitmap.Config.ARGB_8888).apply { eraseColor(Color.DKGRAY) }
+        val view = PhotoEditorView(instrumentation.targetContext, bitmap, StoredPhoto.synthetic)
+        view.layout(0,0,1200,800)
+        view.scene = DimensionScene().prepareSingle()
+        fun raster(): Bitmap = Bitmap.createBitmap(1200,800,Bitmap.Config.ARGB_8888).also { view.draw(Canvas(it)) }
+        val before = raster()
+        val down = SystemClock.uptimeMillis()
+        fun event(action: Int,x: Float,y: Float) {
+            val e = MotionEvent.obtain(down,SystemClock.uptimeMillis(),action,x,y,0)
+            try { view.dispatchTouchEvent(e) } finally { e.recycle() }
+        }
+        var held: Bitmap? = null
+        var after: Bitmap? = null
+        try {
+            event(MotionEvent.ACTION_DOWN,600f,550f)
+            event(MotionEvent.ACTION_MOVE,780f,550f)
+            val inProgress = raster()
+            held = inProgress
+            var changed = 0
+            // Top corner is away from the held dimension at y=550.
+            for(y in 0 until 360 step 3) for(x in 0 until 1200 step 3) {
+                if(before.getPixel(x,y) != inProgress.getPixel(x,y)) changed++
+            }
+            assertTrue("Magnifier did not change top-region pixels", changed > 50)
+            assertTrue(view.scene.dimensions.isEmpty())
+            event(MotionEvent.ACTION_CANCEL,780f,550f)
+            val canceled = raster()
+            after = canceled
+            assertTrue("Canceled preview remained visible",before.sameAs(canceled))
+            assertTrue(view.scene.dimensions.isEmpty())
+        } finally {
+            event(MotionEvent.ACTION_CANCEL,780f,550f)
+            before.recycle()
+            held?.recycle()
+            after?.recycle()
+            bitmap.recycle()
+        }
+    }
+
+    private data class Frame(val vsync: Long, val duration: Long, val deadline: Long, val first: Long, val dropped: Int)
+    private class FrameCollector {
+        private val frames = mutableListOf<Frame>()
+        fun listener(): Window.OnFrameMetricsAvailableListener = Window.OnFrameMetricsAvailableListener { _, data, dropped ->
+            val sample = Frame(data.getMetric(FrameMetrics.INTENDED_VSYNC_TIMESTAMP),
+                data.getMetric(FrameMetrics.TOTAL_DURATION), data.getMetric(FrameMetrics.DEADLINE),
+                data.getMetric(FrameMetrics.FIRST_DRAW_FRAME), dropped)
+            synchronized(frames) { frames.add(sample) }
+        }
+        fun reset() = synchronized(frames) { frames.clear() }
+        fun between(start: Long,end: Long): List<Frame> = synchronized(frames) {
+            frames.filter { it.vsync in start..end && it.duration > 0 && it.first == 0L }
+        }
+    }
+
+    private fun pssKb(): Int = Debug.MemoryInfo().also { Debug.getMemoryInfo(it) }.totalPss
+
+    private fun shell(command: String): String =
+        android.os.ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand(command))
+            .bufferedReader().use { it.readText() }
+
+    private fun checkedShell(command: String): String {
+        val result = shell(command + "; printf '\\nCP_EXIT=%s\\n' \$?")
+        check(result.lineSequence().any { it == "CP_EXIT=0" }) { "Shell operation failed: $result" }
+        return result
+    }
+
+    private fun startTrace() {
+        // Detached named session, bounded file and duration; no broad kill of device processes.
+        val config = """
+            buffers { size_kb: 65536 fill_policy: RING_BUFFER }
+            duration_ms: 600000
+            write_into_file: true
+            file_write_period_ms: 1000
+            max_file_size_bytes: 268435456
+            data_sources { config { name: "linux.ftrace" ftrace_config {
+                ftrace_events: "sched/sched_switch"
+                ftrace_events: "sched/sched_waking"
+                ftrace_events: "ftrace/print"
+                atrace_categories: "gfx"
+                atrace_categories: "view"
+                atrace_apps: "cz.craftplan.app"
+            } } }
+            data_sources { config { name: "linux.process_stats" process_stats_config { scan_all_processes_on_start: true } } }
+            data_sources { config { name: "android.surfaceflinger.frametimeline" } }
+        """.trimIndent()
+        checkedShell("test ! -e /data/misc/perfetto-traces/craftplan-editor-qa.pftrace && printf '%s' '$config' | perfetto --txt -c - --detach=craftplan-editor-qa -o /data/misc/perfetto-traces/craftplan-editor-qa.pftrace")
+    }
+
+    private fun stopTrace() {
+        checkedShell("perfetto --attach=craftplan-editor-qa --stop")
+        checkedShell("test -s /data/misc/perfetto-traces/craftplan-editor-qa.pftrace")
+    }
+
+    /**
+     * One deterministic input matrix, 48 measured cases (4 sizes × 2 modes ×
+     * 2 gestures × 3 repetitions), alternating A/C order. FrameMetrics is
+     * window-level timing, not presentation/GPU time. Raw trace is collected
+     * for independent FrameTimeline analysis on the host.
+     */
+    @Test
+    fun referenceMotionMatrix() {
+        val output = File(instrumentation.targetContext.filesDir,"editor-qa")
+        check(output.mkdirs() || output.isDirectory)
+        val cases = File(output,"cases.csv")
+        val frames = File(output,"frames.csv")
+        val diagnostics = File(output,"diagnostics.txt")
+        check(!cases.exists() && !frames.exists() && !diagnostics.exists()) { "Refusing stale benchmark output" }
+        cases.writeText("case_id,count,mode,gesture,repeat,start_ns,end_ns,frames,known_deadlines,misses,dropped_callbacks,pss_kb,width,height,density_dpi,refresh_hz\n")
+        frames.writeText("case_id,vsync_ns,duration_ns,deadline_ns,dropped_callbacks\n")
+        diagnostics.writeText("")
+        val thread = HandlerThread("CraftPlanQaFrameMetrics").apply { start() }
+        val collector = FrameCollector()
+        val listener = collector.listener()
+        var listenerInstalled = false
+        var traceStarted = false
+        try {
+            main { activity.window.addOnFrameMetricsAvailableListener(listener,Handler(thread.looper)) }
+            listenerInstalled = true
+            startTrace()
+            traceStarted = true
+            for(count in listOf(20,50,100,500)) {
+                main { state.generateStressBatch(PhotoId.SYNTHETIC_WORKBENCH,count,varied=true) }
+                val expected = SyntheticDimensions.generate(PhotoId.SYNTHETIC_WORKBENCH,count,varied=true)
+                waitFor("exact varied batch $count",60_000) {
+                    !state.stressBusy && state.scene.dimensions == expected && editor().scene.dimensions == expected
+                }
+                waitSaved()
+                assertEquals(count,expected.map { it.measurement }.distinct().size)
+                for(repeat in 1..3) for(gesture in listOf("pan","zoom")) {
+                    val modes = if(repeat%2 == 1) listOf(DimensionTextMode.A,DimensionTextMode.C)
+                                else listOf(DimensionTextMode.C,DimensionTextMode.A)
+                    for(mode in modes) {
+                        main {
+                            state.chooseDimensionTextMode(mode)
+                            state.scene = state.scene.select(null).copy(tool=DimensionTool.SELECT)
+                        }
+                        waitFor("renderer mode and selection") {
+                            editor().dimensionTextMode == mode && editor().scene.selectedId == null &&
+                                editor().scene.tool == DimensionTool.SELECT
+                        }
+                        fit()
+                        val b = bounds()
+                        fun motion() {
+                            if(gesture == "pan") drag(b.point(.28f,.58f),b.point(.54f,.58f),steps=24)
+                            else pinch(b,steps=24)
+                        }
+                        // Same warm-up and fit reset before every measured case.
+                        motion()
+                        fit()
+                        beginDiagnostics()
+                        val id = "CP_QA_"+count+"_"+mode.name+"_"+gesture+"_"+repeat
+                        collector.reset()
+                        val started = System.nanoTime()
+                        Trace.beginSection(id)
+                        try { motion() } finally { Trace.endSection() }
+                        val ended = System.nanoTime()
+                        SystemClock.sleep(350)
+                        val report = endDiagnostics()
+                        assertAction(report,if(gesture=="pan") "PAN" else "PINCH")
+                        assertTrue(report.contains("dimension_text mode="+mode.name+" count="+count+" "))
+                        main { assertEquals(expected,state.scene.dimensions) }
+                        val samples = collector.between(started,ended)
+                        assertTrue("No measured window frames for $id",samples.isNotEmpty())
+                        val known = samples.count { it.deadline > 0 }
+                        assertTrue("No deadlines for $id",known>0)
+                        val misses = samples.count { it.deadline>0 && it.duration>=it.deadline }
+                        val display = main {
+                            val v=editor()
+                            v.resources.displayMetrics.densityDpi to checkNotNull(v.display).refreshRate
+                        }
+                        cases.appendText(listOf(id,count,mode.name,gesture,repeat,started,ended,samples.size,known,misses,
+                            samples.sumOf{it.dropped},pssKb(),b.width,b.height,display.first,display.second).joinToString(",")+"\n")
+                        frames.appendText(samples.joinToString("") {
+                            listOf(id,it.vsync,it.duration,it.deadline,it.dropped).joinToString(",")+"\n"
+                        })
+                        diagnostics.appendText("\n===== $id =====\n$report\n")
+                    }
+                }
+            }
+        } finally {
+            main { state.stopDiagnostics() }
+            if(listenerInstalled) main { activity.window.removeOnFrameMetricsAvailableListener(listener) }
+            thread.quitSafely()
+            if(traceStarted) stopTrace()
+        }
+    }
+}

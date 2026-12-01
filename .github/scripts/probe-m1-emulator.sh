@@ -3,7 +3,7 @@ set -euo pipefail
 
 case "${1:-}" in
   '') ;;
-  --editor-qa) ;;
+  --editor-qa|--editor-performance) ;;
   *) echo 'Unknown emulator probe mode'; exit 2 ;;
 esac
 (( $# <= 1 )) || exit 2
@@ -96,11 +96,36 @@ test -s "$report/craftplan-probe.pftrace"
 echo 'Perfetto capture PASS'
 
 # Opt-in only; the original probe still runs without building the app.
-if [[ ${1:-} == --editor-qa ]]; then
+if [[ -n ${1:-} ]]; then
+  # Fixed disposable guest profile, never a physical or existing user device.
+  "$adb" shell input keyevent KEYCODE_WAKEUP
+  "$adb" shell wm dismiss-keyguard
+  "$adb" shell wm size 1080x2340
+  "$adb" shell wm density 420
+  "$adb" shell settings put system accelerometer_rotation 0
+  "$adb" shell settings put system user_rotation 0
+  expected=.github/scripts/m1-editor-qa-expected.txt
+  if [[ $1 == --editor-performance ]]; then
+    expected=.github/scripts/m1-editor-performance-expected.txt
+  fi
+  classes=$(paste -sd, "$expected")
+  test -n "$classes"
   status=0
-  ./gradlew --no-daemon --no-build-cache --max-workers=2 -Dorg.gradle.jvmargs='-Xmx4g -XX:MaxMetaspaceSize=1g' :app:connectedDebugAndroidTest 2>&1 | tee "$report/android-test.log" || status=$?
+  ./gradlew --no-daemon --no-build-cache --max-workers=2 -Dorg.gradle.jvmargs='-Xmx4g -XX:MaxMetaspaceSize=1g' -PcraftplanAndroidQa=true -Pandroid.testInstrumentationRunnerArguments.craftplanDisposableQa=true "-Pandroid.testInstrumentationRunnerArguments.class=$classes" :app:connectedDebugAndroidTest 2>&1 | tee "$report/android-test.log" || status=$?
   timeout 30 "$adb" logcat -d -v threadtime >"$report/android-logcat.txt" 2>&1 || true
+  if [[ $1 == --editor-performance ]]; then
+    # Keep partial synthetic outputs even if a test or capture failed.
+    mkdir -p "$report/editor-qa"
+    for file in cases.csv frames.csv diagnostics.txt; do
+      "$adb" exec-out run-as cz.craftplan.app cat "files/editor-qa/$file" >"$report/editor-qa/$file" || true
+    done
+    "$adb" pull /data/misc/perfetto-traces/craftplan-editor-qa.pftrace "$report/editor-qa/" || true
+  fi
   (( status == 0 )) || exit "$status"
-  python3 .github/scripts/check-m1-qa-results.py app/build/outputs/androidTest-results/connected
+  python3 .github/scripts/check-m1-qa-results.py app/build/outputs/androidTest-results/connected "$expected"
+  if [[ $1 == --editor-performance ]]; then
+    python3 .github/scripts/check-m1-motion-results.py "$report/editor-qa"
+    (cd "$report/editor-qa" && sha256sum ./*.csv ./*.txt ./*.pftrace > SHA256SUMS)
+  fi
 fi
 (cd "$report" && sha256sum ./*.txt ./*.pftrace > SHA256SUMS)
