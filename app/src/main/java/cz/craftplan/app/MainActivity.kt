@@ -95,6 +95,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import java.io.IOException
 import java.util.UUID
 
@@ -377,7 +379,8 @@ internal class PhotoEditorState(application: Application) : AndroidViewModel(app
     private fun enterEditor(document: OpenDocument, bitmap: Bitmap) {
         val snapshot = document.snapshot
         if (snapshot.photo.id != PhotoId.SYNTHETIC_WORKBENCH) stopDiagnostics()
-        dimensionTextMode = DimensionTextMode.A
+        clearTestOverlay()
+        dimensionTextMode = if (BuildConfig.ENABLE_STRESS_TOOLS && testMsdfEnabled) DimensionTextMode.F else DimensionTextMode.A
         clearTestAppearances()
         currentPhoto = snapshot.photo
         scene = DimensionScene(snapshot.dimensions, photoId = snapshot.photo.id)
@@ -940,6 +943,7 @@ internal class PhotoEditorState(application: Application) : AndroidViewModel(app
         clearToolbarHint()
         check(saveJob?.isActive != true)
         cancelStressGeneration()
+        clearTestOverlay()
         stopDiagnostics()
         diagnosticGripBounds = null
         diagnosticSharedGripBounds = null
@@ -1023,6 +1027,18 @@ internal class PhotoEditorState(application: Application) : AndroidViewModel(app
     var diagnosticSharedGripBounds: DiagnosticGripBounds? = null
     var dimensionTextMode by mutableStateOf(DimensionTextMode.A)
         private set
+
+    // Persistent test preference; the legacy synthetic mode menu remains a per-session override.
+    var testMsdfEnabled by mutableStateOf(false)
+        private set
+
+    fun updateTestMsdfEnabled(enabled: Boolean) {
+        if (!BuildConfig.ENABLE_STRESS_TOOLS) return
+        if (diagnosticsRecording) stopDiagnostics()
+        testMsdfEnabled = enabled
+        preferences?.edit()?.putBoolean("test_msdf_enabled", enabled)?.apply()
+        dimensionTextMode = if (enabled) DimensionTextMode.F else DimensionTextMode.A
+    }
 
     fun chooseDimensionTextMode(mode: DimensionTextMode) {
         if (diagnosticsRecording) return
@@ -1112,6 +1128,56 @@ internal class PhotoEditorState(application: Application) : AndroidViewModel(app
     }
 
     fun cancelStressGeneration() { stressJob?.cancel() }
+
+    // Test fixtures intentionally never enter scene, history, autosave or editor callbacks.
+    var testOverlay by mutableStateOf<List<PhotoDimension>>(emptyList())
+        private set
+    var testOverlayBusy by mutableStateOf(false)
+        private set
+    var testOverlayFailed by mutableStateOf(false)
+        private set
+    private var testOverlayJob: Job? = null
+    private var testOverlayEpoch = 0L
+
+    fun generateTestOverlay(count: Int) {
+        val owner = currentPhoto?.id ?: return
+        if (!BuildConfig.ENABLE_STRESS_TOOLS || photo == null || scene.photoId != owner ||
+            count !in 1..SyntheticDimensions.MAX_TRANSIENT_COUNT || testOverlayBusy) return
+        val epoch = ++testOverlayEpoch
+        testOverlayBusy = true
+        testOverlayFailed = false
+        testOverlayJob = viewModelScope.launch {
+            try {
+                val batch = withContext(Dispatchers.Default) {
+                    val context = currentCoroutineContext()
+                    SyntheticDimensions.generateTransient(owner, count) { context.ensureActive() }
+                }
+                if (epoch == testOverlayEpoch && currentPhoto?.id == owner && photo != null &&
+                    scene.photoId == owner) testOverlay = batch
+            } catch (canceled: CancellationException) {
+                throw canceled
+            } catch (_: RuntimeException) {
+                if (epoch == testOverlayEpoch) testOverlayFailed = true
+            } catch (_: OutOfMemoryError) {
+                if (epoch == testOverlayEpoch) testOverlayFailed = true
+            } finally {
+                if (epoch == testOverlayEpoch) {
+                    testOverlayBusy = false
+                    testOverlayJob = null
+                }
+            }
+        }
+    }
+
+    fun clearTestOverlay() {
+        testOverlayEpoch++
+        testOverlayJob?.cancel()
+        testOverlayJob = null
+        testOverlayBusy = false
+        testOverlayFailed = false
+        testOverlay = emptyList()
+    }
+
     val inkController = InkDraftController(viewModelScope)
     var valueDraft by mutableStateOf<DimensionValueDraft?>(null)
     var showNotes by mutableStateOf(true)
@@ -1181,6 +1247,7 @@ internal class PhotoEditorState(application: Application) : AndroidViewModel(app
             source.all["photo_camera_quality"] as? String, source.all["photo_import_quality"] as? String,
         )
         if (BuildConfig.ENABLE_STRESS_TOOLS) {
+            testMsdfEnabled = source.getBoolean("test_msdf_enabled", false)
             diagnosticsColdStartArmed = source.getBoolean(COLD_START_DIAGNOSTICS_KEY, false)
             if (consumeColdStartDiagnosticRequest(diagnosticsColdStartArmed) {
                     source.edit().remove(COLD_START_DIAGNOSTICS_KEY).commit()
@@ -1787,6 +1854,7 @@ private fun SamplePhoto(
                 view.testAppearances = testAppearances
                 view.automaticSizeFactor = automaticSizeFactor
                 view.scene = scene
+                view.testOverlay = toolbarState.testOverlay
                 view.fitRequest = fitRequest
             },
         )
@@ -1802,6 +1870,12 @@ private fun SamplePhoto(
             .padding(start = 4.dp, top = with(density) { safeOverlayTopPx.toDp() } + 4.dp)) {
             Column {
                 storageStatus()
+                if (BuildConfig.ENABLE_STRESS_TOOLS && toolbarState.testOverlay.isNotEmpty()) {
+                    Text(stringResource(R.string.test_overlay_count, toolbarState.testOverlay.size),
+                        Modifier.background(MaterialTheme.colorScheme.errorContainer, MaterialTheme.shapes.small)
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        style = MaterialTheme.typography.labelSmall)
+                }
                 // Temporary M1 comparison aid: use the verified stored raster, never the preview.
                 if (BuildConfig.ENABLE_STRESS_TOOLS && media.id != PhotoId.SYNTHETIC_WORKBENCH) {
                     val (width, height) = photoDimensions(media.width, media.height, media.storedOrientation)

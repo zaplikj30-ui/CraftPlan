@@ -190,6 +190,17 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
         viewport.dimensionLabelScale * style.labelFactor(automaticSizeFactor)
     private val noteWhitespace = Regex("\\s+")
     private var labels = emptyMap<UUID, DimensionLabel>()
+    private var testLabels = emptyMap<UUID, DimensionLabel>()
+    private var renderLabels = emptyMap<UUID, DimensionLabel>()
+    // Render-only list. Hit testing and callbacks still traverse scene.dimensions exclusively.
+    var testOverlay = emptyList<PhotoDimension>()
+        set(value) {
+            val next = if (BuildConfig.ENABLE_STRESS_TOOLS && value.all { it.photoId == photoId }) value else emptyList()
+            if (field === next || field.isEmpty() && next.isEmpty()) return
+            field = next
+            updateDimensionLabels()
+            invalidate()
+        }
     var labelsLocked = false
         set(value) {
             if (field == value) return
@@ -375,6 +386,9 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
         val edited = edit?.preview
         val selectedId = edited?.id ?: scene.selectedId
         var rendered = 0
+        for (dimension in testOverlay) {
+            if (drawTestDimension(canvas, dimension)) rendered++
+        }
         for (dimension in scene.dimensions) {
             if (dimension.id != selectedId && drawCommittedDimension(canvas, dimension, false)) rendered++
         }
@@ -433,7 +447,7 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
 
     private fun prepareDimensionTextAtlas() {
         val color = appearance.labelColor
-        val current = labels
+        val current = renderLabels
         if (atlasLabels === current && atlasColor == color) return
         val previous = atlasJob
         previous?.cancel()
@@ -480,6 +494,10 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
         canvas: Canvas, dimension: PhotoDimension, selected: Boolean, inMagnifier: Boolean = false,
     ) = drawDimension(canvas, dimension.start, dimension.end, selected,
         labels.getValue(dimension.id), dimension.labelT, inMagnifier, appearanceFor(dimension))
+
+    private fun drawTestDimension(canvas: Canvas, dimension: PhotoDimension, inMagnifier: Boolean = false) =
+        drawDimension(canvas, dimension.start, dimension.end, false,
+            testLabels.getValue(dimension.id), dimension.labelT, inMagnifier, appearance)
 
     private fun dimensionBoundsVisible(
         canvas: Canvas, x1: Float, y1: Float, x2: Float, y2: Float, padding: Float, inMagnifier: Boolean,
@@ -613,6 +631,8 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
 
     private fun updateDimensionLabels() {
         labels = scene.dimensions.associate { it.id to dimensionLabel(it) }
+        testLabels = testOverlay.associate { it.id to dimensionLabel(it) }
+        renderLabels = if (testLabels.isEmpty()) labels else labels + testLabels
     }
 
     private fun dimensionLabel(dimension: PhotoDimension): DimensionLabel {
@@ -751,6 +771,7 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
         canvas.scale(zoom, zoom)
         canvas.translate(-target.x, -target.y)
         canvas.drawBitmap(photo, null, photoBounds, paint)
+        for (dimension in testOverlay) drawTestDimension(canvas, dimension, inMagnifier = true)
         for (dimension in scene.dimensions) {
             // The active preview replaces its committed geometry; never show both.
             if (dimension.id != editedId) {

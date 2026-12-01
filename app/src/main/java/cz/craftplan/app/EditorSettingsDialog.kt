@@ -82,32 +82,7 @@ internal fun EditorSettingsDialog(state: PhotoEditorState, onDismiss: () -> Unit
                             }
                             Switch(checked = state.toolbarHintsEnabled, onCheckedChange = null)
                         }
-                        if (BuildConfig.ENABLE_STRESS_TOOLS &&
-                            state.currentPhoto?.id?.let { it != PhotoId.SYNTHETIC_WORKBENCH } == true
-                        ) {
-                            val enabled = state.dimensionTextMode == DimensionTextMode.F
-                            Row(
-                                Modifier.fillMaxWidth().toggleable(
-                                    value = enabled,
-                                    enabled = !state.diagnosticsRecording,
-                                    role = Role.Switch,
-                                    onValueChange = { state.chooseDimensionTextMode(
-                                        if (it) DimensionTextMode.F else DimensionTextMode.A
-                                    ) },
-                                ).padding(vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(16.dp),
-                            ) {
-                                Column(Modifier.weight(1f)) {
-                                    Text(stringResource(R.string.editor_settings_msdf),
-                                        style = MaterialTheme.typography.bodyLarge)
-                                    Text(stringResource(R.string.editor_settings_msdf_detail),
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        style = MaterialTheme.typography.bodyMedium)
-                                }
-                                Switch(checked = enabled, onCheckedChange = null, enabled = !state.diagnosticsRecording)
-                            }
-                        }
+                        if (BuildConfig.ENABLE_STRESS_TOOLS) TestToolsSettings(state)
                         Text(
                             stringResource(R.string.editor_settings_toolbar_section),
                             Modifier.padding(top = 16.dp, bottom = 8.dp),

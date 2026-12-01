@@ -141,7 +141,14 @@
     <string name="editor_settings_toolbar_hints">Krátká nápověda ikon</string>
     <string name="editor_settings_toolbar_hints_detail">Zobrazovat popisky po stisknutí ikon nástrojových lišt.</string>
     <string name="editor_settings_msdf">Testovat popisky MSDF</string>
-    <string name="editor_settings_msdf_detail">Platí pro aktuálně otevřenou fotografii. Po zavření se obnoví standardní vykreslování.</string>
+    <string name="editor_settings_msdf_detail">Vývojová volba se pamatuje do vypnutí. V syntetickém editoru ji lze dočasně přebít volbou režimu.</string>
+    <string name="test_tools_section">Testovací nástroje</string>
+    <string name="test_overlay_help">Pouze na nahraditelných fotografiích. Testovací kóty slouží k měření vykreslování, nelze je vybrat a neukládají se.</string>
+    <string name="test_overlay_count">TEST · dočasné kóty: %1$d</string>
+    <string name="test_overlay_custom">Vlastní počet (1–10 000)</string>
+    <string name="test_overlay_generate">Vygenerovat vlastní počet</string>
+    <string name="test_overlay_failed">Testovací dávku se nepodařilo připravit. Zkus menší počet.</string>
+    <string name="test_overlay_clear">Zrušit generování a odstranit dočasné kóty</string>
     <string name="editor_settings_toolbar_section">Nástrojové lišty</string>
     <string name="editor_settings_toolbar_reset">Obnovit výchozí rozložení ikon</string>
     <string name="toolbar_move_direct_hint">Přímé posouvání zapnuto</string>
