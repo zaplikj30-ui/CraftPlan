@@ -1,0 +1,371 @@
+package cz.craftplan.app
+
+import android.content.Context
+import android.os.Build
+import android.system.Os
+import androidx.room3.useWriterConnection
+import androidx.sqlite.SQLiteConnection
+import androidx.sqlite.SQLiteException
+import androidx.sqlite.async.step
+import androidx.sqlite.driver.bundled.BundledSQLiteDriver
+import androidx.test.platform.app.InstrumentationRegistry
+import java.io.File
+import java.io.IOException
+import java.nio.file.Files
+import java.util.UUID
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+
+class StorageRuntimeQaTest {
+    @Test
+    fun failedPublicationRollsBackAndReopenedDatabaseRetriesExactlyOnce() = isolated {
+        val (confirmed, pending) = withDatabase { db ->
+            val repo = repository(db)
+            val confirmed = initialRevision(repo)
+            val pending = DocumentSave(confirmed.version, 2, snapshot("0 mm"))
+            db.command("""
+                CREATE TRIGGER reject_qa_head BEFORE UPDATE OF revisionId ON document_head
+                WHEN EXISTS (SELECT 1 FROM document_revision WHERE revisionId = NEW.revisionId)
+                BEGIN SELECT RAISE(ABORT, 'qa rejects head update'); END
+            """.trimIndent())
+            val failure = failedSave { repo.save(pending) }
+            assertEquals(StoragePhase.REVISION_WRITE, (failure.cause as StorageFailure).phase)
+            assertTrue(generateSequence<Throwable>(failure) { it.cause }
+                .any { it is SQLiteException && it.message.orEmpty().contains("qa rejects head update") })
+            confirmed to pending
+        }
+
+        withDatabase { db ->
+            assertRevision(db, confirmed, 1)
+            assertAbsent(db, pending)
+            db.command("DROP TRIGGER reject_qa_head")
+            assertEquals(pending.ack, repository(db).save(pending))
+            assertEquals(pending.ack, repository(db).save(pending))
+            assertRevision(db, pending, 2)
+            assertRow(db, confirmed)
+        }
+    }
+
+    @Test
+    fun lostAckRetriesSameOperationAndDoesNotConfirmNewerEdit() = isolated {
+        val (a, b, autosave) = withDatabase { db ->
+            val repo = repository(db)
+            val a = initialRevision(repo)
+            val autosave = DocumentAutosave(a.version)
+            autosave.finishedEdit(snapshot("0 mm"))
+            val b = checkNotNull(autosave.nextRequest())
+            // The test drops the ACK after the real repository completes commit,
+            // directory sync, readback and photo verification.
+            val failure = failedSave {
+                assertEquals(b.ack, repo.save(b))
+                throw UncertainDocumentSave(StorageFailure(StoragePhase.ACK, IOException("QA drops ACK")))
+            }
+            assertFalse(autosave.recordFailure(b, failure))
+            assertEquals(DocumentSaveStatus.UNCERTAIN, autosave.failureStatus)
+            assertEquals(a.version, autosave.confirmedVersion)
+            assertTrue(autosave.hasPendingChanges)
+            Triple(a, b, autosave)
+        }
+
+        val newer = snapshot("12,5 mm")
+        autosave.finishedEdit(newer)
+        withDatabase { db ->
+            val repo = repository(db)
+            assertRevision(db, b, 2)
+            assertRow(db, a)
+            assertSame(b, autosave.nextRequest())
+            val ack = repo.save(b)
+            assertEquals(b.ack, ack)
+            assertTrue(autosave.acknowledge(ack))
+            assertTrue(autosave.hasPendingChanges)
+            assertEquals(b.version, autosave.confirmedVersion)
+            assertRevision(db, b, 2)
+            val c = checkNotNull(autosave.nextRequest())
+            assertEquals(newer, c.snapshot)
+            assertEquals(b.version, c.base)
+            assertNotEquals(b.operationId, c.operationId)
+            assertNotEquals(b.targetId, c.targetId)
+            assertFalse(autosave.acknowledge(ack))
+            assertTrue(autosave.hasPendingChanges)
+            assertTrue(autosave.acknowledge(repo.save(c)))
+            assertFalse(autosave.hasPendingChanges)
+            assertRevision(db, c, 3)
+        }
+    }
+
+    @Test
+    fun sqliteFullOnRoomWriterPreservesConfirmedRevisionAndAllowsRetry() = isolated {
+        val (a, b) = withDatabase { db ->
+            val a = initialRevision(repository(db))
+            val template = a.snapshot.dimensions.single()
+            val largeSnapshot = a.snapshot.copy(dimensions = List(4096) {
+                template.copy(id = UUID.randomUUID(), note = "QA ".repeat(24))
+            })
+            val b = DocumentSave(a.version, 2, largeSnapshot)
+            var insertFailure: SQLiteException? = null
+            val base = RoomDocumentTransactions(db)
+            val observing = object : DocumentTransactions by base {
+                override suspend fun <T> write(block: suspend DocumentDao.() -> T): T = base.write {
+                    val dao = this
+                    block(object : DocumentDao by dao {
+                        override suspend fun insertRevision(revision: DocumentRevision) {
+                            try {
+                                dao.insertRevision(revision)
+                            } catch (error: SQLiteException) {
+                                insertFailure = error
+                                throw error
+                            }
+                        }
+                    })
+                }
+            }
+            db.useWriterConnection { writer ->
+                suspend fun pragma(sql: String) = writer.usePrepared(sql) { check(it.step()); it.getLong(0) }
+                val originalLimit = pragma("PRAGMA max_page_count")
+                val pages = pragma("PRAGMA page_count")
+                assertTrue(SnapshotCodec.encode(largeSnapshot).size > pages * pragma("PRAGMA page_size"))
+                assertEquals(pages, pragma("PRAGMA max_page_count = $pages"))
+                try {
+                    // Room confines nested DAO calls to this coroutine's already acquired writer.
+                    val failure = failedSave { repository(db, observing).save(b) }
+                    assertEquals(StoragePhase.REVISION_WRITE, (failure.cause as StorageFailure).phase)
+                    val error = checkNotNull(insertFailure) { "Revision INSERT did not report a SQLite error" }
+                    // BundledSQLite 2.7.1 does not expose a numeric property on SQLiteException.
+                    // Check its JNI result code, not the localized 'disk is full' text.
+                    assertTrue(error.toString(), error.message.orEmpty().startsWith("Error code: 13,"))
+                } finally {
+                    assertEquals(originalLimit, pragma("PRAGMA max_page_count = $originalLimit"))
+                }
+            }
+            a to b
+        }
+
+        withDatabase { db ->
+            assertRevision(db, a, 1)
+            assertAbsent(db, b)
+            assertEquals(b.ack, repository(db).save(b))
+            assertRevision(db, b, 2)
+            assertRow(db, a)
+        }
+    }
+
+    @Test
+    fun historicalSchemaMigratesAndPreservesBothExactRevisionsAndMedia() = isolated {
+        val (a, b) = seedV1()
+        withDatabase { db ->
+            assertRevision(db, b, 2)
+            assertRow(db, a)
+            assertFalse(db.photoImports().exists(SYNTHETIC_DOCUMENT_ID))
+            db.useWriterConnection { writer ->
+                writer.usePrepared("PRAGMA user_version") {
+                    assertTrue(it.step())
+                    assertEquals(2L, it.getLong(0))
+                }
+            }
+        }
+        withDatabase { db -> assertRevision(db, b, 2) }
+    }
+
+    @Test
+    fun invalidV1SchemaFailsMigrationWithoutDestructiveRecreation() = isolated {
+        val (a, b) = seedV1()
+        BundledSQLiteDriver().open(dbFile.absolutePath).use {
+            it.execute("DROP INDEX index_document_revision_saveOperationId")
+        }
+        withDatabase { db ->
+            val failure = runCatching { repository(db).open() }.exceptionOrNull()
+            assertTrue(failure.toString(), generateSequence(failure) { it.cause }
+                .any { it is IllegalStateException && it.message.orEmpty().contains("document_revision") })
+        }
+        BundledSQLiteDriver().open(dbFile.absolutePath).use { db ->
+            assertEquals("ok", db.scalar("PRAGMA integrity_check"))
+            assertEquals("1", db.scalar("PRAGMA user_version"))
+            assertEquals("0", db.scalar("SELECT count(*) FROM sqlite_master WHERE name='photo_import'"))
+            db.prepare("SELECT revisionId, previousRevisionId, storageGeneration FROM document_head").use {
+                assertTrue(it.step())
+                assertEquals(b.targetId, it.getText(0))
+                assertEquals(a.targetId, it.getText(1))
+                assertEquals(b.base.storageGeneration, it.getText(2))
+                assertFalse(it.step())
+            }
+            assertEquals("2", db.scalar("SELECT count(*) FROM document_revision"))
+            for (saved in listOf(a, b)) {
+                db.prepare("SELECT snapshot, snapshotDigest, revisionId FROM document_revision WHERE saveOperationId = ?").use {
+                    it.bindText(1, saved.operationId)
+                    assertTrue(it.step())
+                    assertEquals(saved.targetId, it.getText(2))
+                    assertEquals(it.getText(1), sha256(it.getBlob(0)))
+                    assertArrayEquals(SnapshotCodec.encode(saved.snapshot), it.getBlob(0))
+                    assertFalse(it.step())
+                }
+            }
+            assertArrayEquals(photoBytes, photoStore.readAndSync())
+        }
+    }
+
+    private fun isolated(test: suspend Fixture.() -> Unit) = runBlocking {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        check(InstrumentationRegistry.getArguments().getString("craftplanDisposableQa") == "true")
+        check(Build.HARDWARE in setOf("ranchu", "goldfish") && BuildConfig.DEBUG && BuildConfig.ENABLE_STRESS_TOOLS)
+        val context = instrumentation.targetContext
+        val directory = Files.createTempDirectory(context.cacheDir.toPath(), "storage-qa-").toFile()
+        try {
+            syncPrivateDirectory(context.cacheDir)
+            withTimeout(60_000) { Fixture(context, instrumentation.context, directory).test() }
+        } finally {
+            check(directory.deleteRecursively()) { "Could not remove the isolated QA directory" }
+        }
+    }
+
+    private class Fixture(val context: Context, private val testContext: Context, private val directory: File) {
+        val dbFile = File(directory, "documents.db")
+        val photoBytes = context.resources.openRawResource(R.raw.synthetic_workbench).use {
+            it.readNBytes(StoredPhoto.synthetic.size + 1)
+        }
+        val photoStore = PrivatePhotoStore(directory, ::syncPrivateDirectory, { staged, final ->
+            Os.rename(staged.absolutePath, final.absolutePath)
+        }) { photoBytes }
+
+        suspend fun <T> withDatabase(block: suspend (DocumentDatabase) -> T): T {
+            val database = openDocumentDatabase(context, dbFile)
+            return try {
+                block(database)
+            } finally {
+                database.close()
+            }
+        }
+
+        fun repository(db: DocumentDatabase, transactions: DocumentTransactions = RoomDocumentTransactions(db)) =
+            DocumentRepository(transactions, photoStore) { syncPrivateDirectory(directory) }
+
+        suspend fun initialRevision(repo: DocumentRepository): DocumentSave {
+            val a = DocumentSave(repo.open().version, 1, snapshot("1/3 in"))
+            assertEquals(a.ack, repo.save(a))
+            return a
+        }
+
+        suspend fun assertRevision(db: DocumentDatabase, saved: DocumentSave, count: Long) {
+            val opened = repository(db).open()
+            assertEquals(saved.version, opened.version)
+            assertFalse(opened.recovered)
+            assertEquals(saved.snapshot, opened.snapshot)
+            assertArrayEquals(photoBytes, opened.photoBytes)
+            assertEquals(StoredPhoto.synthetic.sha256, sha256(opened.photoBytes))
+            val dao = db.documents()
+            assertEquals(DocumentHead(SYNTHETIC_DOCUMENT_ID, saved.base.storageGeneration,
+                saved.targetId, saved.base.revisionId), dao.head(SYNTHETIC_DOCUMENT_ID))
+            assertEquals(count, dao.revisionCount(SYNTHETIC_DOCUMENT_ID))
+            assertRow(db, saved)
+            db.useWriterConnection { writer ->
+                writer.usePrepared("PRAGMA integrity_check") {
+                    assertTrue(it.step())
+                    assertEquals("ok", it.getText(0))
+                    assertFalse(it.step())
+                }
+            }
+        }
+
+        suspend fun assertRow(db: DocumentDatabase, saved: DocumentSave) {
+            val row = checkNotNull(db.documents().operation(saved.operationId))
+            assertEquals(saved.targetId, row.revisionId)
+            assertEquals(saved.operationId, row.saveOperationId)
+            assertEquals(saved.editGeneration, row.editGeneration)
+            assertEquals(SYNTHETIC_DOCUMENT_ID, row.documentId)
+            assertEquals(saved.base.storageGeneration, row.storageGeneration)
+            assertEquals(saved.base.revisionId, row.previousRevisionId)
+            assertEquals(sha256(row.snapshot), row.snapshotDigest)
+            assertArrayEquals(SnapshotCodec.encode(saved.snapshot), row.snapshot)
+        }
+
+        suspend fun assertAbsent(db: DocumentDatabase, attempted: DocumentSave) {
+            assertNull(db.documents().operation(attempted.operationId))
+            assertNull(db.documents().revision(attempted.targetId))
+        }
+
+        fun seedV1(): Pair<DocumentSave, DocumentSave> {
+            val schema = testContext.assets.open("1.json").bufferedReader().use {
+                JSONObject(it.readText()).getJSONObject("database")
+            }
+            assertEquals(1, schema.getInt("version"))
+            val a = DocumentSave(DocumentVersion(UUID.randomUUID().toString(), null), 1, snapshot("1/3 in"))
+            val b = DocumentSave(a.version, 2, snapshot("0 mm"))
+            photoStore.prepareForNewRevision()
+            BundledSQLiteDriver().open(dbFile.absolutePath).use { db ->
+                assertEquals("truncate", db.scalar("PRAGMA journal_mode = TRUNCATE"))
+                db.execute("PRAGMA synchronous = FULL")
+                db.execute("BEGIN IMMEDIATE")
+                val tables = schema.getJSONArray("entities")
+                for (i in 0 until tables.length()) {
+                    val table = tables.getJSONObject(i)
+                    val name = table.getString("tableName")
+                    db.execute(table.getString("createSql").replace("\${TABLE_NAME}", name))
+                    val indices = table.optJSONArray("indices")
+                    for (j in 0 until (indices?.length() ?: 0)) {
+                        db.execute(checkNotNull(indices).getJSONObject(j).getString("createSql").replace("\${TABLE_NAME}", name))
+                    }
+                }
+                val setup = schema.getJSONArray("setupQueries")
+                for (i in 0 until setup.length()) db.execute(setup.getString(i))
+                db.execute("PRAGMA user_version = 1")
+                for (saved in listOf(a, b)) {
+                    val bytes = SnapshotCodec.encode(saved.snapshot)
+                    db.prepare("""INSERT INTO document_revision
+                        (revisionId, documentId, storageGeneration, previousRevisionId,
+                         saveOperationId, editGeneration, snapshotDigest, snapshot)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)""").use {
+                        it.bindText(1, saved.targetId)
+                        it.bindText(2, SYNTHETIC_DOCUMENT_ID)
+                        it.bindText(3, saved.base.storageGeneration)
+                        if (saved.base.revisionId == null) it.bindNull(4) else it.bindText(4, saved.base.revisionId)
+                        it.bindText(5, saved.operationId)
+                        it.bindLong(6, saved.editGeneration)
+                        it.bindText(7, sha256(bytes))
+                        it.bindBlob(8, bytes)
+                        assertFalse(it.step())
+                    }
+                }
+                db.prepare("INSERT INTO document_head VALUES (?, ?, ?, ?)").use {
+                    it.bindText(1, SYNTHETIC_DOCUMENT_ID)
+                    it.bindText(2, a.base.storageGeneration)
+                    it.bindText(3, b.targetId)
+                    it.bindText(4, a.targetId)
+                    assertFalse(it.step())
+                }
+                db.execute("COMMIT")
+            }
+            syncPrivateDirectory(directory)
+            return a to b
+        }
+    }
+
+    private companion object {
+        val DocumentSave.version get() = DocumentVersion(base.storageGeneration, targetId)
+        val DocumentSave.ack get() = DocumentAck(operationId, editGeneration, version)
+
+        fun snapshot(value: String) = DocumentSnapshot(listOf(
+            PhotoDimension(UUID.fromString("226f3ae5-58ad-4801-9ab8-7b6cba3a3205"),
+                PhotoId.SYNTHETIC_WORKBENCH, PhotoAnchor(-0.2f, 0.3f), PhotoAnchor(0.7f, 1.2f),
+                note = "Syntetický rozměr", labelT = 0.4f).withManualLength(value),
+        ), showNotes = false)
+
+        suspend fun failedSave(save: suspend () -> DocumentAck): UncertainDocumentSave {
+            val error = runCatching { save() }.exceptionOrNull()
+            assertTrue("Expected uncertain save, got $error", error is UncertainDocumentSave)
+            return error as UncertainDocumentSave
+        }
+
+        suspend fun DocumentDatabase.command(sql: String) = useWriterConnection { writer ->
+            writer.usePrepared(sql) { assertFalse(it.step()) }
+        }
+
+        fun SQLiteConnection.execute(sql: String) = prepare(sql).use { assertFalse(it.step()) }
+
+        fun SQLiteConnection.scalar(sql: String): String = prepare(sql).use {
+            assertTrue(it.step())
+            it.getText(0)
+        }
+    }
+}

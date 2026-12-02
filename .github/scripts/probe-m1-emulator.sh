@@ -3,7 +3,7 @@ set -euo pipefail
 
 case "${1:-}" in
   '') ;;
-  --editor-qa|--editor-performance) ;;
+  --editor-qa|--editor-performance|--storage-qa) ;;
   *) echo 'Unknown emulator probe mode'; exit 2 ;;
 esac
 (( $# <= 1 )) || exit 2
@@ -108,6 +108,7 @@ if [[ -n ${1:-} ]]; then
     bash .github/scripts/run-m1-motion.sh "$adb" "$report"
   else
     expected=.github/scripts/m1-editor-qa-expected.txt
+    if [[ $1 == --storage-qa ]]; then expected=.github/scripts/m1-storage-qa-expected.txt; fi
     classes=$(paste -sd, "$expected")
     test -n "$classes"
     status=0

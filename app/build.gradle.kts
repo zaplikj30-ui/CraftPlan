@@ -93,6 +93,7 @@ android {
 
     if (androidQaEnabled) {
         sourceSets.getByName("androidTest").kotlin.srcDir("src/editorQa/java")
+        sourceSets.getByName("androidTest").assets.srcDir("schemas/cz.craftplan.app.DocumentDatabase")
     }
 
     buildFeatures {

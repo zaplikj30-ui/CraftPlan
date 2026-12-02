@@ -27,14 +27,7 @@ private fun openDocumentStorage(context: Context): DocumentStorage {
     val privateDirectory = context.filesDir
     // Persist the directory entry as well, should Android have just created filesDir.
     syncPrivateDirectory(checkNotNull(privateDirectory.parentFile))
-    val database = Room.databaseBuilder<DocumentDatabase>(
-        context, File(privateDirectory, "m1-documents.db").absolutePath,
-    )
-        .setDriver(BundledSQLiteDriver())
-        .addMigrations(PHOTO_CATALOG_MIGRATION)
-        .setJournalMode(RoomDatabase.JournalMode.TRUNCATE)
-        .setQueryCoroutineContext(Dispatchers.IO)
-        .build()
+    val database = openDocumentDatabase(context, File(privateDirectory, "m1-documents.db"))
     val transactions = RoomDocumentTransactions(database)
     val sync = ::syncPrivateDirectory
     val rename: (File, File) -> Unit = { staged, final ->
@@ -55,7 +48,15 @@ private fun openDocumentStorage(context: Context): DocumentStorage {
     return DocumentStorage(synthetic, imports)
 }
 
-private class RoomDocumentTransactions(private val database: DocumentDatabase) : DocumentTransactions {
+internal fun openDocumentDatabase(context: Context, file: File): DocumentDatabase =
+    Room.databaseBuilder<DocumentDatabase>(context, file.absolutePath)
+        .setDriver(BundledSQLiteDriver())
+        .addMigrations(PHOTO_CATALOG_MIGRATION)
+        .setJournalMode(RoomDatabase.JournalMode.TRUNCATE)
+        .setQueryCoroutineContext(Dispatchers.IO)
+        .build()
+
+internal class RoomDocumentTransactions(private val database: DocumentDatabase) : DocumentTransactions {
     override suspend fun <T> read(block: suspend DocumentDao.() -> T): T =
         database.useReaderConnection { connection ->
             connection.withTransaction(DEFERRED) { block(database.documents()) }
