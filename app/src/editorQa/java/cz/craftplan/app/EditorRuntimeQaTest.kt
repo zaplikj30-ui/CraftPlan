@@ -16,6 +16,7 @@ import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.widget.FrameLayout
 import android.view.Window
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.platform.app.InstrumentationRegistry
@@ -173,7 +174,9 @@ class EditorRuntimeQaTest {
         ViewBounds(location[0], location[1], view.width, view.height)
     }
 
-    private fun inject(down: Long, action: Int, points: List<Point>, stylus: Boolean = false) {
+    private fun touchEvent(
+        down: Long, action: Int, points: List<Point>, stylus: Boolean = false, flags: Int = 0,
+    ): MotionEvent {
         val properties = Array(points.size) { i ->
             MotionEvent.PointerProperties().apply {
                 id = i
@@ -188,11 +191,15 @@ class EditorRuntimeQaTest {
                 size = .1f
             }
         }
-        val event = MotionEvent.obtain(
+        return MotionEvent.obtain(
             down, SystemClock.uptimeMillis(), action, points.size, properties, coords,
             0, 0, 1f, 1f, 0, 0,
-            if (stylus) InputDevice.SOURCE_STYLUS else InputDevice.SOURCE_TOUCHSCREEN, 0,
+            if (stylus) InputDevice.SOURCE_STYLUS else InputDevice.SOURCE_TOUCHSCREEN, flags,
         )
+    }
+
+    private fun inject(down: Long, action: Int, points: List<Point>, stylus: Boolean = false) {
+        val event = touchEvent(down, action, points, stylus)
         try {
             check(instrumentation.uiAutomation.injectInputEvent(event, true)) { "Android rejected input event $action" }
         } finally {
@@ -473,6 +480,164 @@ class EditorRuntimeQaTest {
             assertFalse(editor().isReleased)
             assertFalse(checkNotNull(state.photo).isRecycled)
         }
+    }
+
+    // Attach a real child View, but deliver directly to its handler to model
+    // detach before a framework CANCEL has arrived.
+    private fun withAttachedEditor(test: (PhotoEditorView) -> Unit) = main {
+        val host = FrameLayout(activity)
+        val bitmap = Bitmap.createBitmap(1200, 800, Bitmap.Config.ARGB_8888)
+        val view = PhotoEditorView(activity, bitmap, StoredPhoto.synthetic)
+        host.addView(view)
+        activity.addContentView(host, ViewGroup.LayoutParams(1200, 800))
+        view.layout(0, 0, 1200, 800)
+        try {
+            assertTrue(view.isAttachedToWindow)
+            test(view)
+            assertFalse(bitmap.isRecycled)
+        } finally {
+            host.removeView(view)
+            view.releaseEditor()
+            (host.parent as? ViewGroup)?.removeView(host)
+        }
+    }
+
+    private fun reattach(view: PhotoEditorView) {
+        val host = view.parent as ViewGroup
+        host.removeView(view)
+        assertFalse(view.isAttachedToWindow)
+        host.addView(view)
+        view.layout(0, 0, 1200, 800)
+        assertTrue(view.isAttachedToWindow)
+        assertFalse(view.isReleased)
+    }
+
+    private fun sendTouch(view: PhotoEditorView, down: Long, action: Int, vararg points: Point, flags: Int = 0): Boolean {
+        val event = touchEvent(down, action, points.toList(), flags = flags)
+        return try { view.onTouchEvent(event) } finally { event.recycle() }
+    }
+
+    @Test
+    fun detachCancelsDrawingAndFreshDownCanCommitAfterReattach() = withAttachedEditor { view ->
+        val scene = DimensionScene().prepareSingle()
+        view.scene = scene
+        val editing = mutableListOf<Boolean>()
+        view.onGestureEditing = { editing += it }
+        var commits = 0
+        view.onCreateDimension = { commits++; true }
+        val down = SystemClock.uptimeMillis() - 100
+        val start = Point(470f, 450f)
+        val end = Point(730f, 450f)
+        assertTrue(sendTouch(view, down, MotionEvent.ACTION_DOWN, start))
+        assertTrue(sendTouch(view, down, MotionEvent.ACTION_MOVE, end))
+        val before = view.motionTestViewport()
+        reattach(view)
+        assertFalse(sendTouch(view, down, MotionEvent.ACTION_MOVE, end))
+        assertFalse(sendTouch(view, down, MotionEvent.ACTION_UP, end))
+        assertEquals(listOf(true, false), editing)
+        assertEquals(0, commits)
+        assertSame(scene, view.scene)
+        assertEquals(before, view.motionTestViewport())
+
+        val fresh = down + 50
+        assertTrue(sendTouch(view, fresh, MotionEvent.ACTION_DOWN, start))
+        assertFalse(sendTouch(view, down, MotionEvent.ACTION_UP, end))
+        assertTrue(sendTouch(view, fresh, MotionEvent.ACTION_MOVE, end))
+        assertTrue(sendTouch(view, fresh, MotionEvent.ACTION_UP, end))
+        assertEquals(1, commits)
+        assertEquals(listOf(true, false, true, false), editing)
+    }
+
+    @Test
+    fun detachStopsPanAndOnlyNewDownMayMoveViewport() = withAttachedEditor { view ->
+        val initial = view.motionTestViewport()
+        val scene = view.scene
+        val down = SystemClock.uptimeMillis() - 100
+        val start = Point(400f, 450f)
+        val moved = Point(460f, 450f)
+        assertTrue(sendTouch(view, down, MotionEvent.ACTION_DOWN, start))
+        assertTrue(sendTouch(view, down, MotionEvent.ACTION_MOVE, moved))
+        val before = view.motionTestViewport()
+        assertNotEquals(initial, before)
+        reattach(view)
+        assertFalse(sendTouch(view, down, MotionEvent.ACTION_MOVE, Point(560f, 450f)))
+        assertFalse(sendTouch(view, down, MotionEvent.ACTION_UP, moved))
+        assertEquals(before, view.motionTestViewport())
+        assertSame(scene, view.scene)
+
+        val fresh = down + 50
+        sendTouch(view, fresh, MotionEvent.ACTION_DOWN, moved)
+        assertFalse(sendTouch(view, down, MotionEvent.ACTION_MOVE, Point(560f, 450f)))
+        sendTouch(view, fresh, MotionEvent.ACTION_MOVE, start)
+        sendTouch(view, fresh, MotionEvent.ACTION_UP, start)
+        assertNotEquals(before, view.motionTestViewport())
+    }
+
+    @Test
+    fun detachResetsPinchAndFreshDownCanStartAnotherPinch() = withAttachedEditor { view ->
+        val scene = view.scene
+        val pointerDown = MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT)
+        val pointerUp = MotionEvent.ACTION_POINTER_UP or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT)
+        val down = SystemClock.uptimeMillis() - 100
+        fun pinchStart(time: Long) {
+            sendTouch(view, time, MotionEvent.ACTION_DOWN, Point(470f, 380f))
+            sendTouch(view, time, pointerDown, Point(470f, 380f), Point(730f, 380f))
+            for (spread in listOf(175f, 235f, 300f, 370f, 450f, 510f)) {
+                sendTouch(view, time, MotionEvent.ACTION_MOVE, Point(600f - spread, 380f), Point(600f + spread, 380f))
+            }
+        }
+        val initialScale = view.motionTestViewport().first
+        pinchStart(down)
+        val before = view.motionTestViewport()
+        assertTrue(before.first > initialScale)
+        reattach(view)
+        val left = Point(70f, 380f)
+        val right = Point(1130f, 380f)
+        assertFalse(sendTouch(view, down, MotionEvent.ACTION_MOVE, left, right))
+        assertFalse(sendTouch(view, down, pointerUp, left, right))
+        assertFalse(sendTouch(view, down, MotionEvent.ACTION_UP, left))
+        assertEquals(before, view.motionTestViewport())
+        assertSame(scene, view.scene)
+
+        val fresh = down + 50
+        pinchStart(fresh)
+        val afterPinch = view.motionTestViewport()
+        assertTrue(afterPinch.first > before.first)
+        assertTrue(sendTouch(view, fresh, pointerUp, Point(90f, 380f), Point(1110f, 380f),
+            flags = MotionEvent.FLAG_CANCELED))
+        assertTrue(sendTouch(view, fresh, MotionEvent.ACTION_MOVE, Point(70f, 380f)))
+        assertTrue(sendTouch(view, fresh, MotionEvent.ACTION_UP, Point(70f, 380f)))
+        assertEquals(afterPinch, view.motionTestViewport())
+        assertSame(scene, view.scene)
+    }
+
+    @Test
+    fun focusLossVisibilityAndCancelUseIdempotentGestureEnd() = withAttachedEditor { view ->
+        view.scene = DimensionScene().prepareSingle()
+        val diagnostics = EditorDiagnostics().apply { start() }
+        view.diagnostics = diagnostics
+        val editing = mutableListOf<Boolean>()
+        view.onGestureEditing = { editing += it }
+        view.onCreateDimension = { error("Interrupted draw was committed") }
+        val start = Point(470f, 450f)
+        val end = Point(730f, 450f)
+        for ((index, interrupt) in listOf<(Long) -> Unit>(
+            { view.dispatchWindowFocusChanged(false) },
+            { view.dispatchWindowVisibilityChanged(View.INVISIBLE) },
+            { time -> sendTouch(view, time, MotionEvent.ACTION_CANCEL, end) },
+            { time -> sendTouch(view, time, MotionEvent.ACTION_UP, end, flags = MotionEvent.FLAG_CANCELED) },
+        ).withIndex()) {
+            val down = SystemClock.uptimeMillis() - 100 + index
+            sendTouch(view, down, MotionEvent.ACTION_DOWN, start)
+            sendTouch(view, down, MotionEvent.ACTION_MOVE, end)
+            interrupt(down)
+            assertFalse(sendTouch(view, down, MotionEvent.ACTION_CANCEL, end))
+            assertFalse(sendTouch(view, down, MotionEvent.ACTION_UP, end))
+        }
+        assertEquals(List(4) { listOf(true, false) }.flatten(), editing)
+        diagnostics.stop()
+        val report = diagnostics.export("editor-qa", null, "component", Build.VERSION.SDK_INT)
+        assertEquals(4, report.lineSequence().count { "action DRAWING CANCELED" in it })
     }
 
     private data class Frame(

@@ -155,7 +155,7 @@ internal class PhotoEditorView(context: Context, photo: Bitmap, media: StoredPho
     private var pinchRecognized = false
     private var pinchChanged = false
     private var panChanged = false
-    private var touchInProgress = false
+    private val touchInProgress get() = touchStream.downTime != null
     private var autoPanTime: Long? = null
     private val autoPan = Runnable { stepAutoPan() }
     var onCreateDimension: (PhotoDimension) -> Boolean = { false }
@@ -321,8 +321,8 @@ internal class PhotoEditorView(context: Context, photo: Bitmap, media: StoredPho
     override fun onSizeChanged(width: Int, height: Int, oldWidth: Int, oldHeight: Int) {
         if (isReleased) return
         updateDimensionLabels()
-        if (touchInProgress && ownsDimensionStream) recordGestureCancellation()
-        clearDimensionGesture()
+        if (ownsDimensionStream) endTouchSequence(canceled = true)
+        else clearDimensionGesture()
         viewport.resize(width, height)
         val landscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
         activeDiagnostics?.action(DiagnosticAction.ORIENTATION, DiagnosticResult.APPLIED, detail = if (landscape) 1 else 0)
@@ -330,22 +330,12 @@ internal class PhotoEditorView(context: Context, photo: Bitmap, media: StoredPho
 
     override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
         super.onWindowFocusChanged(hasWindowFocus)
-        if (!hasWindowFocus && !isReleased) {
-            testProbe?.phase(testProbeSessionId, ProbePhase.IDLE)
-            if (touchInProgress) recordGestureCancellation()
-            touchInProgress = false
-            clearDimensionGesture()
-        }
+        if (!hasWindowFocus && !isReleased) endTouchSequence(canceled = true)
     }
 
     override fun onWindowVisibilityChanged(visibility: Int) {
         super.onWindowVisibilityChanged(visibility)
-        if (visibility != VISIBLE && !isReleased) {
-            testProbe?.phase(testProbeSessionId, ProbePhase.IDLE)
-            if (touchInProgress) recordGestureCancellation()
-            touchInProgress = false
-            clearDimensionGesture()
-        }
+        if (visibility != VISIBLE && !isReleased) endTouchSequence(canceled = true)
     }
 
     private fun clearDimensionTextCache() {
@@ -362,10 +352,9 @@ internal class PhotoEditorView(context: Context, photo: Bitmap, media: StoredPho
     }
 
     private fun stopTransientWork() {
-        testProbe?.phase(testProbeSessionId, ProbePhase.IDLE)
+        endTouchSequence(canceled = true)
         if (msdfAtlasInitialized) msdfAtlas?.clearMeshes()
         clearDimensionTextCache()
-        clearDimensionGesture()
     }
 
     override fun onDetachedFromWindow() {
@@ -394,7 +383,6 @@ internal class PhotoEditorView(context: Context, photo: Bitmap, media: StoredPho
         onSelectDimension = {}
         onEditValue = {}
         onGestureEditing = {}
-        touchInProgress = false
         testOverlay = emptyList()
         scene = DimensionScene()
         labels = emptyMap()
@@ -922,47 +910,51 @@ internal class PhotoEditorView(context: Context, photo: Bitmap, media: StoredPho
     override fun onTouchEvent(event: MotionEvent): Boolean = if (isReleased) false else try {
         handleEditorTouchEvent(event)
     } finally {
-        testProbe?.phase(testProbeSessionId, probePhase())
+        if (touchInProgress) testProbe?.phase(testProbeSessionId, probePhase())
     }
 
     private fun handleEditorTouchEvent(event: MotionEvent): Boolean {
-        activeDiagnostics?.let { recordTouch(it, event) }
-        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
-            activeDiagnostics?.metrics?.beginGesture()
-            touchInProgress = true
-            panChanged = false
-            touchStream.begin()
-            clearDimensionGesture()
-            if (event.flags and MotionEvent.FLAG_CANCELED != 0) {
-                touchInProgress = false
-                clickCandidate = false
-                activeDiagnostics?.action(DiagnosticAction.TAP, DiagnosticResult.CANCELED)
-                return true
-            }
-            ownsDimensionStream = editable && beginDimensionGesture(event)
-        }
+        val action = event.actionMasked
         val canceled = event.flags and MotionEvent.FLAG_CANCELED != 0
-        if (event.actionMasked == MotionEvent.ACTION_CANCEL ||
-            (canceled && event.actionMasked != MotionEvent.ACTION_POINTER_UP)
-        ) recordGestureCancellation()
-        if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
-            touchInProgress = false
+        if (action == MotionEvent.ACTION_DOWN) {
+            endTouchSequence(canceled = true)
+            touchStream.begin(event.downTime)
+            activeDiagnostics?.metrics?.beginGesture()
+        } else if (!touchStream.accepts(event.downTime, cancel = action == MotionEvent.ACTION_CANCEL)) {
+            return false
         }
-        if (event.actionMasked == MotionEvent.ACTION_POINTER_DOWN) {
+
+        activeDiagnostics?.let { recordTouch(it, event) }
+        if (action == MotionEvent.ACTION_CANCEL || (canceled && action != MotionEvent.ACTION_POINTER_UP)) {
+            endTouchSequence(canceled = true, cancelEvent = event.takeIf { action == MotionEvent.ACTION_CANCEL })
+            return true
+        }
+        try {
+            handleActiveTouchEvent(event)
+        } finally {
+            if (action == MotionEvent.ACTION_UP) endTouchSequence(canceled = false)
+        }
+        return true
+    }
+
+    private fun handleActiveTouchEvent(event: MotionEvent) {
+        val action = event.actionMasked
+        if (action == MotionEvent.ACTION_DOWN) {
+            ownsDimensionStream = editable && beginDimensionGesture(event)
+        } else if (action == MotionEvent.ACTION_POINTER_DOWN) {
             touchStream.beginPinch {
                 if (ownsDimensionStream || dragging) recordGestureCancellation()
-                pinchRecognized = false
-                pinchChanged = false
                 activeDiagnostics?.action(DiagnosticAction.PINCH_ATTEMPT, DiagnosticResult.START, detail = event.pointerCount)
                 clearDimensionGesture()
                 clickCandidate = false
                 activePointerId = MotionEvent.INVALID_POINTER_ID
+                dragging = false
             }
         }
         // Feed the detector the original DOWN even when a dimension owns the one-finger gesture.
         scaleDetector.onTouchEvent(event)
         if (touchStream.pinchOnly) {
-            if (event.actionMasked == MotionEvent.ACTION_UP && !canceled) {
+            if (action == MotionEvent.ACTION_UP) {
                 val result = when {
                     pinchChanged -> DiagnosticResult.APPLIED
                     pinchRecognized -> DiagnosticResult.UNCHANGED
@@ -972,48 +964,59 @@ internal class PhotoEditorView(context: Context, photo: Bitmap, media: StoredPho
                     if (pinchRecognized) DiagnosticAction.PINCH else DiagnosticAction.PINCH_ATTEMPT, result,
                 )
             }
-            return true
+            return
         }
         if (ownsDimensionStream) {
             handleHeldDimension(event)
-            return true
+            return
         }
 
-        when (event.actionMasked) {
+        when (action) {
             MotionEvent.ACTION_DOWN -> {
                 startTracking(event, 0)
-                clickCandidate = event.flags and MotionEvent.FLAG_CANCELED == 0
+                clickCandidate = true
             }
-            MotionEvent.ACTION_MOVE -> {
-                if (canceled && panTapTarget != null) {
-                    panTapTarget = null
-                    clickCandidate = false
-                }
-                if (event.pointerCount == 1 && !scaleDetector.isInProgress) pan(event)
-            }
+            MotionEvent.ACTION_MOVE -> if (event.pointerCount == 1 && !scaleDetector.isInProgress) pan(event)
             MotionEvent.ACTION_UP -> {
-                if (event.flags and MotionEvent.FLAG_CANCELED == 0 &&
-                    clickCandidate && hypot(event.x - lastX, event.y - lastY) < touchSlop
-                ) {
+                if (clickCandidate && hypot(event.x - lastX, event.y - lastY) < touchSlop) {
                     val target = panTapTarget
                     selectTarget(target)
                     invalidate()
                     if (target == null) performClick()
                 }
-                if (dragging && event.flags and MotionEvent.FLAG_CANCELED == 0) activeDiagnostics?.action(
+                if (dragging) activeDiagnostics?.action(
                     DiagnosticAction.PAN, if (panChanged) DiagnosticResult.APPLIED else DiagnosticResult.UNCHANGED,
                 )
-                clickCandidate = false
-                panTapTarget = null
-                activePointerId = MotionEvent.INVALID_POINTER_ID
-            }
-            MotionEvent.ACTION_CANCEL -> {
-                clickCandidate = false
-                panTapTarget = null
-                activePointerId = MotionEvent.INVALID_POINTER_ID
             }
         }
-        return true
+    }
+
+    private fun endTouchSequence(canceled: Boolean, cancelEvent: MotionEvent? = null) {
+        val downTime = touchStream.downTime ?: return
+        if (canceled) recordGestureCancellation()
+        touchStream.end()
+        activePointerId = MotionEvent.INVALID_POINTER_ID
+        lastX = 0f
+        lastY = 0f
+        dragging = false
+        clickCandidate = false
+        panChanged = false
+        pinchRecognized = false
+        pinchChanged = false
+        if (canceled) {
+            if (cancelEvent != null) {
+                scaleDetector.onTouchEvent(cancelEvent)
+            } else {
+                val event = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_CANCEL, 0f, 0f, 0)
+                try {
+                    scaleDetector.onTouchEvent(event)
+                } finally {
+                    event.recycle()
+                }
+            }
+        }
+        clearDimensionGesture()
+        testProbe?.phase(testProbeSessionId, ProbePhase.IDLE)
     }
 
     private fun inputKind(event: MotionEvent, index: Int): EditorPointerKind = when (event.getToolType(index)) {
@@ -1058,10 +1061,10 @@ internal class PhotoEditorView(context: Context, photo: Bitmap, media: StoredPho
         when {
             edit != null -> recorder.action(edit.diagnosticAction(), DiagnosticResult.CANCELED, edit.original.id)
             dimensionDrag != null -> recorder.action(DiagnosticAction.DRAWING, DiagnosticResult.CANCELED)
+            dragging -> recorder.action(DiagnosticAction.PAN, DiagnosticResult.CANCELED)
             touchStream.pinchOnly -> recorder.action(
                 if (pinchRecognized) DiagnosticAction.PINCH else DiagnosticAction.PINCH_ATTEMPT, DiagnosticResult.CANCELED,
             )
-            dragging -> recorder.action(DiagnosticAction.PAN, DiagnosticResult.CANCELED)
             else -> recorder.action(DiagnosticAction.TAP, DiagnosticResult.CANCELED)
         }
     }
@@ -1181,14 +1184,11 @@ internal class PhotoEditorView(context: Context, photo: Bitmap, media: StoredPho
 
     private fun handleHeldDimension(event: MotionEvent) {
         val heldId = dimensionDrag?.pointerId ?: dimensionEdit?.pointerId ?: return
-        val canceled = event.flags and MotionEvent.FLAG_CANCELED != 0
         when (event.actionMasked) {
-            MotionEvent.ACTION_CANCEL -> clearDimensionGesture()
             MotionEvent.ACTION_MOVE -> {
                 val heldIndex = event.findPointerIndex(heldId)
-                if (canceled || heldIndex < 0) {
-                    if (!canceled) recordGestureCancellation()
-                    clearDimensionGesture()
+                if (heldIndex < 0) {
+                    endTouchSequence(canceled = true)
                     return
                 }
                 val contact = viewport.clampContact(event.getX(heldIndex), event.getY(heldIndex)) ?: return
@@ -1207,7 +1207,7 @@ internal class PhotoEditorView(context: Context, photo: Bitmap, media: StoredPho
                 }
             }
             MotionEvent.ACTION_UP -> {
-                if (canceled || event.getPointerId(0) != heldId) clearDimensionGesture()
+                if (event.getPointerId(0) != heldId) endTouchSequence(canceled = true)
                 else finishHeldDimension(viewport.clampContact(event.x, event.y))
             }
         }

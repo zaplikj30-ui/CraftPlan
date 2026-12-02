@@ -2,6 +2,12 @@
 
 ## Aktuální stav a další krok
 
+### Dokončení životního cyklu gest (2. 12. 2026)
+
+- Jednotné ukončení dotyku se používá při dočasném odpojení, definitivním uvolnění, ztrátě fokusu, skrytí okna a zrušení vstupu. Ruší rozpracované kótování a auto-pan, resetuje sledování prstů i ScaleGestureDetector a odmítá opožděné události. Nové gesto začíná vlastním `ACTION_DOWN`. Zrušený jednotlivý prst při `ACTION_POINTER_UP` nezahajuje nový tah. Při dočasném odpojení zůstává k dispozici scéna, bitmapa a poslední dosažený výřez. Měření a ukládání jsou beze změny. [Nález a schválený rozsah](https://github.com/zaplikj30-ui/CraftPlan/pull/5#issuecomment-7339566502)
+- **PASS** — Debug kompilace, kompilace Android QA a 106 cílených JVM testů bez chyb či přeskočení s offline Gradle Wrapperem a striktním ověřováním závislostí v připravené izolované cache. Prošlo 37 hostitelských testů validátorů, statické review a kontrola diffu. Manifest obsahuje 14 unikátních Android QA metod.
+- **NOT RUN** — přístrojové regresní scénáře. Čtyři zkompilované metody pokrývají přerušení kreslení, posun a pinch při skutečném odpojení a připojení komponenty, odmítnutí zbylých událostí, funkční nový dotyk a idempotenci při ztrátě fokusu, skrytí či zrušení. Syntetické MotionEventy se posílají přímo do View, aby byl ověřitelný stav bez předchozího systémového CANCEL.
+
 ### Ověření životního cyklu editoru (2. 12. 2026)
 
 Ověřený zdroj větve `m1/first-dimension` byl `796d2ebaaa5fafa53cc0d1cb39a8a7edd50edb24`. Kontrola se týkala uvolnění View z `f20ec95` a registrace testu z `11d1a7f`. [Změna lifecycle](https://github.com/zaplikj30-ui/CraftPlan/commit/f20ec9562a3e0af2091c381b28e79a630f06a1cf) · [Registrace](https://github.com/zaplikj30-ui/CraftPlan/commit/11d1a7f27bafb1bc1a71a91ffb24122d3e4d7ba1)

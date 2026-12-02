@@ -663,15 +663,34 @@ class DimensionGeometryTest {
             val stream = EditorTouchStream()
             var preview: String? = target
             var cancellations = 0
-            stream.begin()
+            stream.begin(1L)
             stream.beginPinch { preview = null; cancellations++ }
             assertNull(preview)
             assertTrue(stream.pinchOnly)
             stream.beginPinch { cancellations++ }
             assertEquals(1, cancellations)
-            stream.begin()
+            stream.begin(2L)
             assertFalse(stream.pinchOnly)
         }
+    }
+
+    @Test
+    fun interruptedTouchStreamRequiresNewDownAndRejectsLatePointers() {
+        val stream = EditorTouchStream()
+        stream.begin(10L)
+        stream.beginPinch {}
+        assertTrue(stream.accepts(10L))
+        stream.end()
+        assertFalse(stream.pinchOnly)
+        assertFalse(stream.accepts(10L))
+        assertFalse(stream.accepts(11L, cancel = true))
+        stream.beginPinch { error("No active sequence") }
+        stream.begin(20L)
+        assertFalse(stream.accepts(10L))
+        assertFalse(stream.accepts(10L, cancel = true))
+        assertTrue(stream.accepts(20L))
+        assertTrue(stream.accepts(21L, cancel = true))
+        assertFalse(stream.pinchOnly)
     }
 
     @Test

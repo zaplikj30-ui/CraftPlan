@@ -429,16 +429,33 @@ private fun PhotoAnchor.shift(du: Float, dv: Float): PhotoAnchor? {
     return if (x.isFinite() && y.isFinite()) PhotoAnchor(x, y) else null
 }
 
-/** After pinch starts, single-pointer edits and taps resume only on a new ACTION_DOWN. */
+/** A pointer sequence belongs to its original DOWN and stays pinch-only until it ends. */
 internal class EditorTouchStream {
+    var downTime: Long? = null
+        private set
     var pinchOnly = false
         private set
 
-    fun begin() { pinchOnly = false }
+    fun begin(time: Long) {
+        downTime = time
+        pinchOnly = false
+    }
+
+    fun accepts(time: Long, cancel: Boolean = false): Boolean {
+        val start = downTime ?: return false
+        // ViewGroup can synthesize CANCEL with the current time as its down time.
+        return if (cancel) time >= start else time == start
+    }
+
     fun beginPinch(cancelPreview: () -> Unit) {
-        if (pinchOnly) return
+        if (downTime == null || pinchOnly) return
         pinchOnly = true
         cancelPreview()
+    }
+
+    fun end() {
+        downTime = null
+        pinchOnly = false
     }
 }
 
