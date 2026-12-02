@@ -11,7 +11,6 @@ import android.graphics.Path
 import android.graphics.RectF
 import android.os.SystemClock
 import android.text.TextPaint
-import android.text.TextUtils
 import android.util.TypedValue
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
@@ -164,15 +163,6 @@ internal class PhotoEditorView(context: Context, photo: Bitmap, media: StoredPho
     var onEditValue: (PhotoDimension) -> Unit = {}
     var onGestureEditing: (Boolean) -> Unit = {}
     var editable = true
-    private data class DimensionLabel(
-        val text: String?,
-        val geometry: DimensionLabelGeometry,
-        val usesMsdfFont: Boolean = false,
-    )
-    private val labelHeight = labelPaint.descent() - labelPaint.ascent()
-    private val emptyAboveLabel = DimensionLabel(null, dimensionLabelGeometry(density, null, labelHeight, false, false))
-    private val emptyInlineLabel = emptyAboveLabel.copy(geometry = emptyAboveLabel.geometry.centeredOnLine())
-    private val emptyLabel get() = if (appearance.inline) emptyInlineLabel else emptyAboveLabel
     var appearance = DimensionAppearance()
         set(value) {
             if (field == value) return
@@ -215,10 +205,7 @@ internal class PhotoEditorView(context: Context, photo: Bitmap, media: StoredPho
     // background and spacing) together without rebuilding labels on each pinch frame.
     private fun dimensionLabelScale(style: DimensionAppearance): Float =
         viewport.dimensionLabelScale * style.labelFactor(automaticSizeFactor)
-    private val noteWhitespace = Regex("\\s+")
-    private var labels = emptyMap<UUID, DimensionLabel>()
-    private var testLabels = emptyMap<UUID, DimensionLabel>()
-    private var renderLabels = emptyMap<UUID, DimensionLabel>()
+    private val preparedLabels = PreparedDimensionLabels(density, labelPaint)
     // Render-only list. Hit testing and callbacks still traverse scene.dimensions exclusively.
     var testOverlay = emptyList<PhotoDimension>()
         set(value) {
@@ -227,7 +214,7 @@ internal class PhotoEditorView(context: Context, photo: Bitmap, media: StoredPho
                 value.all { it.photoId == photoId && SyntheticDimensions.isTransient(it) }) value else emptyList()
             if (field.isEmpty() && next.isEmpty()) return
             field = next
-            updateTestLabels()
+            updateDimensionLabels(updateCommitted = false)
             invalidate()
         }
     var labelsLocked = false
@@ -385,9 +372,7 @@ internal class PhotoEditorView(context: Context, photo: Bitmap, media: StoredPho
         onGestureEditing = {}
         testOverlay = emptyList()
         scene = DimensionScene()
-        labels = emptyMap()
-        testLabels = emptyMap()
-        renderLabels = emptyMap()
+        preparedLabels.clear()
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -463,7 +448,7 @@ internal class PhotoEditorView(context: Context, photo: Bitmap, media: StoredPho
             val end = drag.end
             if (end == null || drag.start == end) {
                 drawAnchor(canvas, drag.start)
-            } else if (drawDimension(canvas, drag.start, end, true, emptyLabel)) rendered++
+            } else if (drawDimension(canvas, drag.start, end, true, preparedLabels.empty(appearance.inline))) rendered++
         }
 
         val target = when {
@@ -520,7 +505,7 @@ internal class PhotoEditorView(context: Context, photo: Bitmap, media: StoredPho
 
     private fun prepareDimensionTextAtlas() {
         val color = appearance.labelColor
-        val current = renderLabels
+        val current = preparedLabels.rendered
         if (atlasLabels === current && atlasColor == color) return
         val previous = atlasJob
         previous?.cancel()
@@ -566,11 +551,11 @@ internal class PhotoEditorView(context: Context, photo: Bitmap, media: StoredPho
     private fun drawCommittedDimension(
         canvas: Canvas, dimension: PhotoDimension, selected: Boolean, inMagnifier: Boolean = false,
     ) = drawDimension(canvas, dimension.start, dimension.end, selected,
-        labels.getValue(dimension.id), dimension.labelT, inMagnifier, appearanceFor(dimension))
+        preparedLabels.committed.getValue(dimension.id), dimension.labelT, inMagnifier, appearanceFor(dimension))
 
     private fun drawTestDimension(canvas: Canvas, dimension: PhotoDimension, inMagnifier: Boolean = false) =
         drawDimension(canvas, dimension.start, dimension.end, false,
-            testLabels.getValue(dimension.id), dimension.labelT, inMagnifier, appearance)
+            preparedLabels.overlay.getValue(dimension.id), dimension.labelT, inMagnifier, appearance)
 
     private fun dimensionBoundsVisible(
         canvas: Canvas, x1: Float, y1: Float, x2: Float, y2: Float, padding: Float, inMagnifier: Boolean,
@@ -711,39 +696,17 @@ internal class PhotoEditorView(context: Context, photo: Bitmap, media: StoredPho
         density * dimensionStrokeScale(style), viewport.dimensionOutlineWidth, anchorRadius(style), density,
     )
 
-    private fun updateDimensionLabels(updateOverlay: Boolean = true) {
-        labels = scene.dimensions.associate { it.id to dimensionLabel(it) }
-        if (updateOverlay) updateTestLabels()
-        else updateRenderLabels()
-    }
-
-    private fun updateTestLabels() {
-        testLabels = testOverlay.associate { it.id to dimensionLabel(it) }
-        updateRenderLabels()
-    }
-
-    private fun updateRenderLabels() {
-        renderLabels = if (testLabels.isEmpty()) labels else labels + testLabels
-    }
-
-    private fun dimensionLabel(dimension: PhotoDimension): DimensionLabel {
-        val base = dimension.displayLabel()
-        val note = dimension.visibleNote(showNotes)?.trim()?.replace(noteWhitespace, " ")
-        val limit = minOf(280f * density, width * 0.65f)
-        val baseWidth = base?.let(labelPaint::measureText) ?: 0f
-        val noteLimit = limit - baseWidth - if (base == null) 18f * density else labelPaint.measureText(" ")
-        val displayNote = if (note != null && noteLimit > 0f) {
-            TextUtils.ellipsize(note, labelPaint, noteLimit, TextUtils.TruncateAt.END).toString().ifEmpty { null }
-        } else null
-        val text = listOfNotNull(base, displayNote).joinToString(" ").ifEmpty { null }
-        val besideRuler = base == null && displayNote != null
-        val notebook = dimension.note.isNotBlank() && displayNote == null
-        val useMsdfFont = dimensionTextMode.usesMsdfFont && text != null && msdfAtlas?.supports(text) == true
-        val textPaint = if (useMsdfFont) msdfPaint ?: labelPaint else labelPaint
-        val textWidth = text?.let(textPaint::measureText) ?: 0f
-        val height = if (useMsdfFont) textPaint.descent() - textPaint.ascent() else labelHeight
-        val geometry = dimensionLabelGeometry(density, text?.let { textWidth }, height, besideRuler, notebook)
-        return DimensionLabel(text, if (appearanceFor(dimension).inline) geometry.centeredOnLine() else geometry, useMsdfFont)
+    private fun updateDimensionLabels(updateOverlay: Boolean = true, updateCommitted: Boolean = true) {
+        preparedLabels.update(
+            committed = scene.dimensions.takeIf { updateCommitted },
+            overlay = testOverlay.takeIf { updateOverlay },
+            width = width,
+            showNotes = showNotes,
+            inline = { appearanceFor(it).inline },
+            msdfFont = { text ->
+                if (dimensionTextMode.usesMsdfFont && msdfAtlas?.supports(text) == true) msdfPaint else null
+            },
+        )
     }
 
     private fun drawDimensionLine(
@@ -1138,7 +1101,7 @@ internal class PhotoEditorView(context: Context, photo: Bitmap, media: StoredPho
             val strokeScale = dimensionStrokeScale(style)
             val start = viewport.screenPoint(dimension.start)
             val end = viewport.screenPoint(dimension.end)
-            val decoration = labels.getValue(dimension.id)
+            val decoration = preparedLabels.committed.getValue(dimension.id)
             val axis = end - start
             val angle = screenDimensionAngle(axis.x, axis.y)
             val placement = labelPlacement(decoration.geometry, hypot(axis.x, axis.y), angle, dimension.labelT, style)
@@ -1279,7 +1242,8 @@ internal class PhotoEditorView(context: Context, photo: Bitmap, media: StoredPho
         if (!draft.appearance.inline) return original.shiftLabel(axis, delta, labelsLocked)
         val length = hypot(axis.x, axis.y)
         val angle = screenDimensionAngle(axis.x, axis.y)
-        val placement = labelPlacement(labels.getValue(original.id).geometry, length, angle, original.labelT, draft.appearance)
+        val geometry = preparedLabels.committed.getValue(original.id).geometry
+        val placement = labelPlacement(geometry, length, angle, original.labelT, draft.appearance)
         return original.shiftPlacedLabel(axis, delta, labelsLocked, placement)
     }
 

@@ -5,12 +5,14 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
 import android.os.Build
 import android.os.Debug
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.SystemClock
 import android.os.Trace
+import android.text.TextPaint
 import android.view.FrameMetrics
 import android.view.InputDevice
 import android.view.MotionEvent
@@ -664,6 +666,75 @@ class EditorRuntimeQaTest {
         fun between(start: Long,end: Long): List<Frame> = synchronized(frames) {
             frames.filter { it.vsync in start..end && it.duration > 0 && it.first == 0L }
         }
+    }
+
+    @Test
+    fun preparesLabelsWithStableLayersAndMatchingTypography() = main {
+        val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            textSize = 15f
+            textAlign = Paint.Align.CENTER
+        }
+        val prepared = PreparedDimensionLabels(1f, paint)
+        val unmeasured = PhotoDimension(UUID.randomUUID(), PhotoId.SYNTHETIC_WORKBENCH,
+            PhotoAnchor(0.2f, 0.3f), PhotoAnchor(0.7f, 0.3f))
+        val zero = unmeasured.copy(id = UUID.randomUUID()).withManualLength("0 mm")
+        val measured = unmeasured.copy(id = UUID.randomUUID()).withManualLength("850,5 mm")
+        val overlay = unmeasured.copy(id = UUID.randomUUID(), note = "測")
+        val longNote = "parapet   velmi dlouhá poznámka k fotografii"
+        val withNote = measured.copy(note = longNote)
+        val committed = listOf(unmeasured, zero, withNote)
+        val lineHeight = paint.descent() - paint.ascent()
+
+        prepared.update(committed, emptyList(), 800, true, { false }, { null })
+        assertSame(prepared.committed, prepared.rendered)
+        assertEquals(prepared.empty(false), prepared.committed.getValue(unmeasured.id))
+        val zeroLabel = prepared.committed.getValue(zero.id)
+        assertEquals("0 mm", zeroLabel.text)
+        assertEquals(dimensionLabelGeometry(1f, paint.measureText("0 mm"), lineHeight, false, false),
+            zeroLabel.geometry)
+        val fullLabel = prepared.committed.getValue(measured.id)
+        assertTrue(fullLabel.text.orEmpty().startsWith("850,5 mm parapet velmi"))
+        val committedLabels = prepared.committed
+
+        val atlas = checkNotNull(MsdfDimensionAtlas.load(instrumentation.targetContext.assets))
+        val atlasPaint = TextPaint(paint).apply { typeface = atlas.typeface }
+        val alternateFont: (String) -> TextPaint? = { text -> atlasPaint.takeIf { atlas.supports(text) } }
+        prepared.update(null, listOf(overlay), 800, true, { false }, alternateFont)
+        assertSame(committedLabels, prepared.committed)
+        assertSame(zeroLabel, prepared.rendered.getValue(zero.id))
+        val overlayLabels = prepared.overlay
+        val overlayLabel = overlayLabels.getValue(overlay.id)
+        assertEquals("測", overlayLabel.text)
+        assertFalse(overlayLabel.usesMsdfFont)
+        assertNotNull(overlayLabel.geometry.ruler)
+        assertNotNull(overlayLabel.geometry.text)
+
+        prepared.update(committed, null, 150, true, { false }, { null })
+        val shortened = prepared.committed.getValue(measured.id).text.orEmpty()
+        assertTrue(shortened.startsWith("850,5 mm "))
+        assertTrue(shortened.endsWith("…"))
+        assertTrue(shortened.length < fullLabel.text.orEmpty().length)
+
+        prepared.update(committed, null, 800, false, { it.id == zero.id }, alternateFont)
+        assertSame(overlayLabels, prepared.overlay)
+        val inlineZero = prepared.committed.getValue(zero.id)
+        assertTrue(inlineZero.usesMsdfFont)
+        assertEquals("0 mm", inlineZero.text)
+        assertEquals(
+            dimensionLabelGeometry(1f, atlasPaint.measureText("0 mm"),
+                atlasPaint.descent() - atlasPaint.ascent(), false, false).centeredOnLine(),
+            inlineZero.geometry,
+        )
+        val hiddenNote = prepared.committed.getValue(measured.id)
+        assertEquals("850,5 mm", hiddenNote.text)
+        assertNotNull(hiddenNote.geometry.notebook)
+        assertEquals(longNote, withNote.note)
+
+        prepared.clear()
+        assertTrue(prepared.committed.isEmpty())
+        assertTrue(prepared.overlay.isEmpty())
+        assertTrue(prepared.rendered.isEmpty())
+        assertSame(overlayLabel, overlayLabels.getValue(overlay.id))
     }
 
     @Test
