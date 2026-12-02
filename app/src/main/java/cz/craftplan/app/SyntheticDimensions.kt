@@ -9,25 +9,17 @@ internal object SyntheticDimensions {
     val counts = listOf(20, 50, 100, 500, 1_000, 5_000, 10_000)
     val transientCounts = listOf(20, 50, 100, 200, 500, 1_000, 2_000, 5_000, 10_000)
     const val MAX_TRANSIENT_COUNT = 10_000
-    private const val TRANSIENT_NAMESPACE = 0x4350535452450354L
-    // The reserved namespace has UUID version 0; manually created objects use random version 4.
-    private const val NAMESPACE = 0x4350535452450353L
     private const val SEED = 430024L
-
-    fun isTransient(dimension: PhotoDimension): Boolean = dimension.id.mostSignificantBits == TRANSIENT_NAMESPACE
-
-    fun owns(dimension: PhotoDimension): Boolean =
-        dimension.photoId == PhotoId.SYNTHETIC_WORKBENCH && dimension.id.mostSignificantBits == NAMESPACE
 
     fun generate(photoId: PhotoId, count: Int, varied: Boolean = false): List<PhotoDimension> {
         require(photoId == PhotoId.SYNTHETIC_WORKBENCH && count in counts)
-        return generateBatch(photoId, count, varied, NAMESPACE) {}
+        return generateBatch(photoId, count, varied, DimensionIdentity.PERSISTENT_SYNTHETIC_NAMESPACE) {}
     }
 
     // Render-only fixtures: never accepted by replaceSynthetic or persisted in a document.
     fun generateTransient(photoId: PhotoId, count: Int, checkCancellation: () -> Unit = {}): List<PhotoDimension> {
         require(count in 1..MAX_TRANSIENT_COUNT)
-        return generateBatch(photoId, count, true, TRANSIENT_NAMESPACE, checkCancellation)
+        return generateBatch(photoId, count, true, DimensionIdentity.TRANSIENT_NAMESPACE, checkCancellation)
     }
 
     private fun generateBatch(

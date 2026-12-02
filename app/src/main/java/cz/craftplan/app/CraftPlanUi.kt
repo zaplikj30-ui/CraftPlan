@@ -410,6 +410,7 @@ private fun SamplePhoto(
                     editorView = this
                     this.diagnostics = diagnostics
                     this.safeOverlayTopPx = safeOverlayTopPx
+                    this.dimensionTextMode = toolbarState.dimensionTextMode
                     this.scene = scene
                 }
             },

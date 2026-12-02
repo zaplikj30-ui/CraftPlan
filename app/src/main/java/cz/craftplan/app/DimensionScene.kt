@@ -53,13 +53,13 @@ internal data class DimensionScene(
     }
 
     fun replaceSynthetic(batch: List<PhotoDimension>): DimensionScene {
-        require(photoId == PhotoId.SYNTHETIC_WORKBENCH && batch.all(SyntheticDimensions::owns))
-        val manual = dimensions.filterNot(SyntheticDimensions::owns)
+        require(photoId == PhotoId.SYNTHETIC_WORKBENCH && batch.all(DimensionIdentity::isPersistentSynthetic))
+        val manual = dimensions.filterNot(DimensionIdentity::isPersistentSynthetic)
         return copy(dimensions = manual + batch, selectedId = selectedId?.takeIf { id -> manual.any { it.id == id } })
     }
 
     private fun accepts(dimension: PhotoDimension): Boolean =
-        dimension.photoId == photoId && !SyntheticDimensions.isTransient(dimension)
+        dimension.photoId == photoId && !DimensionIdentity.isTransient(dimension)
 }
 
 internal data class DimensionTarget(

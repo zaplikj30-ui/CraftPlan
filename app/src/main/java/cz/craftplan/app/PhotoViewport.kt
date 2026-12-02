@@ -3,14 +3,18 @@ package cz.craftplan.app
 import kotlin.math.hypot
 import kotlin.math.log2
 
-/** Separate test cap; the approved visual scale curve is independent. */
+/** Zoom caps share the same visual scale curve. */
 internal enum class EditorZoomLimit(val maxRelative: Float) { LEGACY(64f), REDUCED(24f) }
 
 /**
  * Maps image coordinates to the viewport for display. Lengths and document coordinates
  * are independent of this transform.
  */
-internal class PhotoViewport(private val imageWidth: Int, private val imageHeight: Int) {
+internal class PhotoViewport(
+    private val imageWidth: Int,
+    private val imageHeight: Int,
+    initialZoomLimit: EditorZoomLimit = EditorZoomLimit.LEGACY,
+) {
     init {
         require(imageWidth > 0 && imageHeight > 0)
     }
@@ -24,7 +28,7 @@ internal class PhotoViewport(private val imageWidth: Int, private val imageHeigh
     private var minV = 0f
     private var maxV = 1f
     private var handleMargin = 0f
-    var zoomLimit = EditorZoomLimit.LEGACY
+    var zoomLimit = initialZoomLimit
         private set
 
     /** Keep the current center anchor when lowering the cap on an open photo. */

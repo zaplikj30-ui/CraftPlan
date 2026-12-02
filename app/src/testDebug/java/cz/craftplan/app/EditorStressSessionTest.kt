@@ -50,7 +50,7 @@ class EditorStressSessionTest {
             yield()
             assertEquals(1, publications)
             assertEquals(manual, scene.find(manual.id))
-            assertEquals(20, scene.dimensions.count(SyntheticDimensions::owns))
+            assertEquals(20, scene.dimensions.count(DimensionIdentity::isPersistentSynthetic))
             assertNotNull(session.stressGenerationMs)
             assertFalse(session.stressBusy)
 
@@ -92,7 +92,7 @@ class EditorStressSessionTest {
             yield()
             val initial = session.testOverlay
             assertEquals(20, initial.size)
-            assertTrue(initial.all { SyntheticDimensions.isTransient(it) && it.photoId == original })
+            assertTrue(initial.all { DimensionIdentity.isTransient(it) && it.photoId == original })
             assertEquals(1, refreshes)
 
             val failures = listOf<() -> Boolean>(

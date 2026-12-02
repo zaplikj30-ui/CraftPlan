@@ -2,26 +2,6 @@ package cz.craftplan.app
 
 import java.util.UUID
 
-internal enum class DimensionTextMode(val drawOutline: Boolean, val drawFill: Boolean) {
-    A(true, true),
-    B(false, true),
-    C(false, false),
-    D(true, true),
-    E(true, true),
-    F(true, true),
-    F_REFERENCE(true, true),
-    G(true, true),
-    H(true, true),
-    I(true, true);
-
-    val usesMsdfFont: Boolean get() = this == F || this == F_REFERENCE
-
-    val usesAtlas: Boolean get() = this == H || this == I
-
-    fun forPhoto(photoId: PhotoId, stressToolsEnabled: Boolean): DimensionTextMode =
-        if (stressToolsEnabled && (photoId == PhotoId.SYNTHETIC_WORKBENCH || this == F)) this else A
-}
-
 internal enum class DiagnosticAction {
     DRAWING, PAN, PINCH_ATTEMPT, PINCH, TAP, SELECT, EDIT_START, EDIT_END, EDIT_BODY, EDIT_LABEL, EDIT_SPAN, OPEN_VALUE,
     COMMIT_VALUE, CANCEL_VALUE, NOTES, LABEL_LOCK, FIT, TOOL, DELETE, UNDO, REDO, GENERATE,

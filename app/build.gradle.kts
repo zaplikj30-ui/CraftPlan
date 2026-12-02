@@ -42,10 +42,7 @@ android {
         versionCode = 1
         versionName = "0.1.0-test"
         buildConfigField("boolean", "ENABLE_STRESS_TOOLS", "false")
-        // Debug QA keeps its A baseline; the signed M1 workbench defaults to F.
-        buildConfigField("boolean", "DEFAULT_MSDF_ENABLED", "false")
-        buildConfigField("boolean", "DEFAULT_EXTENDED_MSDF_RANGE", "false")
-        buildConfigField("boolean", "DEFAULT_REDUCED_EDITOR_ZOOM", "false")
+        buildConfigField("boolean", "USE_LEGACY_EDITOR_DEFAULTS", "false")
         buildConfigField("int", "M1_BUILD_NUMBER", "0")
     }
 
@@ -65,9 +62,6 @@ android {
         val debugBuildType = buildTypes.getByName("debug")
         buildTypes.create("m1") {
             initWith(debugBuildType)
-            buildConfigField("boolean", "DEFAULT_MSDF_ENABLED", "true")
-            buildConfigField("boolean", "DEFAULT_EXTENDED_MSDF_RANGE", "true")
-            buildConfigField("boolean", "DEFAULT_REDUCED_EDITOR_ZOOM", "true")
             buildConfigField("int", "M1_BUILD_NUMBER", (verifiedBuildNumber ?: 0).toString())
             signingConfig = m1Signing
             matchingFallbacks += "debug"
@@ -77,7 +71,8 @@ android {
         sourceSets.getByName("m1").res.srcDir("src/stress/res")
     }
 
-    // Configure debug after the signed M1 build type copies its defaults.
+    // Debug QA keeps its legacy baseline. Set this after signed M1 copies debug.
+    buildTypes.getByName("debug").buildConfigField("boolean", "USE_LEGACY_EDITOR_DEFAULTS", "true")
     buildTypes.getByName("debug").enableUnitTestCoverage = jvmCoverageEnabled
     testCoverage {
         jacocoVersion = "0.8.15"

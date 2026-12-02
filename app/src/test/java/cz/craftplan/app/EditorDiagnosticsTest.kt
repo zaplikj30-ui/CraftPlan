@@ -17,8 +17,8 @@ class EditorDiagnosticsTest {
         }
         for (mode in DimensionTextMode.entries) {
             assertEquals(mode, mode.forPhoto(workbench, true))
-            assertEquals(DimensionTextMode.A, mode.forPhoto(workbench, false))
-            assertEquals(DimensionTextMode.A, mode.forPhoto(otherPhoto, false))
+            assertEquals(DimensionTextMode.F, mode.forPhoto(workbench, false))
+            assertEquals(DimensionTextMode.F, mode.forPhoto(otherPhoto, false))
             assertEquals(if (mode == DimensionTextMode.F) mode else DimensionTextMode.A, mode.forPhoto(otherPhoto, true))
         }
     }

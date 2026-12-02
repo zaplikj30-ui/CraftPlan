@@ -30,7 +30,7 @@ internal class PhotoEditorView(context: Context, photo: Bitmap, media: StoredPho
         private set
     private val photoId = media.id
     private val viewport = photoDimensions(media.width, media.height, media.storedOrientation).let { (w, h) ->
-        PhotoViewport(w, h)
+        PhotoViewport(w, h, EditorRenderingDefaults.configured.zoomLimit)
     }
     fun updateZoomLimit(limit: EditorZoomLimit) {
         if (viewport.zoomLimit == limit) return
@@ -116,7 +116,7 @@ internal class PhotoEditorView(context: Context, photo: Bitmap, media: StoredPho
     private var canvasTextDraws = 0
     private val renderDetailsBuffer by lazy { EditorRenderDetails() }
     private var frameRenderDetails: EditorRenderDetails? = null
-    var msdfTextRange = MsdfTextRange.LEGACY
+    var msdfTextRange = EditorRenderingDefaults.configured.msdfRange
         set(value) {
             if (field == value) return
             field = value
@@ -132,7 +132,7 @@ internal class PhotoEditorView(context: Context, photo: Bitmap, media: StoredPho
     internal val dimensionTextAtlasLastFrameHits: Int get() = atlasHits
     internal fun motionTestViewport(): Triple<Float, Float, Float> =
         Triple(viewport.scale, viewport.left, viewport.top)
-    var dimensionTextMode = DimensionTextMode.A
+    var dimensionTextMode = EditorRenderingDefaults.configured.textMode
         set(value) {
             val mode = value.forPhoto(photoId, BuildConfig.ENABLE_STRESS_TOOLS)
             if (field == mode) return
@@ -211,7 +211,7 @@ internal class PhotoEditorView(context: Context, photo: Bitmap, media: StoredPho
         set(value) {
             if (field === value) return
             val next = if (BuildConfig.ENABLE_STRESS_TOOLS &&
-                value.all { it.photoId == photoId && SyntheticDimensions.isTransient(it) }) value else emptyList()
+                value.all { it.photoId == photoId && DimensionIdentity.isTransient(it) }) value else emptyList()
             if (field.isEmpty() && next.isEmpty()) return
             field = next
             updateDimensionLabels(updateCommitted = false)

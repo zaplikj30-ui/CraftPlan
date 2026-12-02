@@ -28,6 +28,6 @@ class DimensionTextAtlasTest {
     @Test
     fun atlasIsSyntheticOnly() {
         assertEquals(DimensionTextMode.H, DimensionTextMode.H.forPhoto(PhotoId.SYNTHETIC_WORKBENCH, true))
-        assertEquals(DimensionTextMode.A, DimensionTextMode.H.forPhoto(PhotoId.SYNTHETIC_WORKBENCH, false))
+        assertEquals(DimensionTextMode.F, DimensionTextMode.H.forPhoto(PhotoId.SYNTHETIC_WORKBENCH, false))
     }
 }

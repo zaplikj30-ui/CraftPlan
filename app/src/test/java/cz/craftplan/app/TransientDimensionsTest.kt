@@ -1,5 +1,6 @@
 package cz.craftplan.app
 
+import java.util.UUID
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -12,8 +13,10 @@ class TransientDimensionsTest {
             val first = SyntheticDimensions.generateTransient(owner, 200)
             val second = SyntheticDimensions.generateTransient(owner, 200)
             assertEquals(first, second)
+            assertEquals(UUID.fromString("43505354-5245-0354-0000-000000000000"), first.first().id)
+            assertEquals(UUID.fromString("43505354-5245-0354-0000-0000000000c7"), first.last().id)
             assertEquals(200, first.map { it.id }.toSet().size)
-            assertTrue(first.all { it.photoId == owner && SyntheticDimensions.isTransient(it) && !SyntheticDimensions.owns(it) })
+            assertTrue(first.all { it.photoId == owner && DimensionIdentity.isTransient(it) && !DimensionIdentity.isPersistentSynthetic(it) })
             val scene = DimensionScene(photoId = owner).prepareSingle()
             assertEquals(scene, scene.create(first.first()))
             assertTrue(scene.dimensions.isEmpty())

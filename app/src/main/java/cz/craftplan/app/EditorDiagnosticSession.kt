@@ -17,24 +17,26 @@ internal class EditorDiagnosticSession {
         private set
 
     fun resetTextMode(photoOpen: Boolean) {
-        dimensionTextMode = if (photoOpen && BuildConfig.ENABLE_STRESS_TOOLS && testMsdfEnabled) {
+        dimensionTextMode = if (photoOpen && testMsdfEnabled) {
             DimensionTextMode.F
         } else {
             DimensionTextMode.A
         }
     }
 
-    // M1 defaults to MSDF independently of diagnostic recording. Explicit test overrides persist.
-    // The legacy synthetic mode menu remains a per-session override.
-    var testMsdfEnabled by mutableStateOf(BuildConfig.DEFAULT_MSDF_ENABLED)
+    private val defaults = EditorRenderingDefaults.configured
+    private val defaultMsdfEnabled = defaults.textMode == DimensionTextMode.F
+
+    // Explicit test overrides persist; the synthetic mode menu remains per-session.
+    var testMsdfEnabled by mutableStateOf(defaultMsdfEnabled)
         private set
 
-    // Independent, process-local test variant; signed M1 starts with the proposed range.
-    var testExtendedMsdfRange by mutableStateOf(BuildConfig.DEFAULT_EXTENDED_MSDF_RANGE)
+    // Process-local override for comparison of MSDF ranges.
+    var testExtendedMsdfRange by mutableStateOf(defaults.msdfRange == MsdfTextRange.EXTENDED)
         private set
     val msdfTextRange get() = if (testExtendedMsdfRange) MsdfTextRange.EXTENDED else MsdfTextRange.LEGACY
 
-    var testReducedZoom by mutableStateOf(BuildConfig.DEFAULT_REDUCED_EDITOR_ZOOM)
+    var testReducedZoom by mutableStateOf(defaults.zoomLimit == EditorZoomLimit.REDUCED)
         private set
     val editorZoomLimit get() = if (testReducedZoom) EditorZoomLimit.REDUCED else EditorZoomLimit.LEGACY
 
@@ -170,7 +172,7 @@ internal class EditorDiagnosticSession {
 
     fun restorePreferences(source: SharedPreferences, context: EditorProbeContext) {
         if (BuildConfig.ENABLE_STRESS_TOOLS) {
-            testMsdfEnabled = source.getBoolean("test_msdf_enabled", BuildConfig.DEFAULT_MSDF_ENABLED)
+            testMsdfEnabled = source.getBoolean("test_msdf_enabled", defaultMsdfEnabled)
             testPerformanceEnabled = source.getBoolean("test_performance_enabled", false)
             testRamEnabled = source.getBoolean("test_ram_enabled", false)
             refreshTestProbeSession(context)

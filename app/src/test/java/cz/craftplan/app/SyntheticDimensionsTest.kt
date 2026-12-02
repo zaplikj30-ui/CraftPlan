@@ -12,12 +12,18 @@ class SyntheticDimensionsTest {
     @Test
     fun allSizesHaveDeterministicDistinctIdsAndMixedContents() {
         val full = SyntheticDimensions.generate(photo, 10_000)
+        assertEquals(UUID.fromString("43505354-5245-0353-0000-000000000000"), full.first().id)
+        assertEquals(UUID.fromString("43505354-5245-0353-0000-00000000270f"), full.last().id)
+        val snapshot = DocumentSnapshot(full.take(20), showNotes = true)
+        val restored = SnapshotCodec.decode(SnapshotCodec.encode(snapshot))
+        assertEquals(snapshot, restored)
+        assertTrue(restored.dimensions.all(DimensionIdentity::isPersistentSynthetic))
         for (size in SyntheticDimensions.counts) {
             val batch = SyntheticDimensions.generate(photo, size)
             assertEquals(size, batch.size)
             assertEquals(size, batch.map { it.id }.toSet().size)
             assertEquals(full.take(size), batch)
-            assertTrue(batch.all { SyntheticDimensions.owns(it) && it.start != it.end })
+            assertTrue(batch.all { DimensionIdentity.isPersistentSynthetic(it) && it.start != it.end })
         }
         assertEquals(listOf(null, "0 mm", "850,5 mm", "1/3 in", "1250 µm"), full.take(5).map { it.measurement?.originalInput })
         assertTrue(full.any { it.note.isNotBlank() })

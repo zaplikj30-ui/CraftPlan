@@ -864,7 +864,7 @@ private fun StressToolbarMenu(state: PhotoEditorState) {
                     onClick = { state.generateStressBatch(photoId, count, varied) },
                 )
             }
-            val generated = state.scene.dimensions.count(SyntheticDimensions::owns)
+            val generated = state.scene.dimensions.count(DimensionIdentity::isPersistentSynthetic)
             DropdownMenuItem(
                 text = { Text(stringResource(R.string.stress_clear)) },
                 enabled = !state.stressBusy && generated > 0,

@@ -8,7 +8,7 @@ internal enum class MsdfDrawOutcome {
     MESH_BUILD_UNAVAILABLE, DRAW_RUNTIME_ERROR, DRAW_OOM,
 }
 
-/** The extended upper bound is a test variant, not a proven quality guarantee. */
+/** Size limits above which MSDF falls back to Canvas text. */
 internal enum class MsdfTextRange(val maxPx: Float) { LEGACY(192f), EXTENDED(2048f) }
 
 internal data class MsdfThresholds(val smoothing: Float, val outline: Float)
