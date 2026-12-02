@@ -63,7 +63,9 @@ jobs:
           retention-days: 7
 
   qa:
-    if: github.event.head_commit.message == '[diagnose m1 compose cache]' && github.run_attempt == 1
+    env:
+      REQUEST: ${{ github.event.head_commit.message }}
+    if: (github.event.head_commit.message == '[diagnose m1 compose cache]' || github.event.head_commit.message == '[verify m1 compose central]') && github.run_attempt == 1
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -87,6 +89,7 @@ jobs:
       - name: Install SDK for configuration only
         run: sdkmanager --install "platforms;android-37.1" "build-tools;36.0.0"
       - uses: gradle/actions/setup-gradle@v4
+        if: github.event.head_commit.message == '[diagnose m1 compose cache]'
         with:
           cache-read-only: true
       - name: Inspect approved Compose plugin artifacts
@@ -107,7 +110,9 @@ jobs:
               ("org.jetbrains.kotlin", "compose-compiler-gradle-plugin"),
           }
           print("source\tartifact\tstatus\tsha256\tverification")
+          central_only = os.environ['REQUEST'] == '[verify m1 compose central]'
           mismatches = 0
+          central_matches = 0
           artifacts = 0
           for component in root.findall(".//{*}component"):
               group, name, version = (component.get(k) for k in ("group", "name", "version"))
@@ -120,8 +125,8 @@ jobs:
                       raise SystemExit("Missing approved SHA-256")
                   artifacts += 1
                   base = cache / "caches" / "modules-2" / "files-2.1" / group / name / version
-                  files = sorted(base.glob("*/" + filename))
-                  if not files:
+                  files = [] if central_only else sorted(base.glob("*/" + filename))
+                  if not central_only and not files:
                       print(f"restored-cache\t{filename}\tMISSING\t-\tNOT_RUN")
                   for path in files:
                       digest = hashlib.sha256(path.read_bytes()).hexdigest()
@@ -129,15 +134,17 @@ jobs:
                       mismatches += verdict == "MISMATCH"
                       print(f"restored-cache\t{filename}\tPRESENT\t{digest}\t{verdict}")
                   suffix = f"{group.replace('.', '/')}/{name}/{version}/{filename}"
-                  for label, repository in (
-                      ("maven-central", "https://repo.maven.apache.org/maven2/"),
-                      ("plugin-portal", "https://plugins.gradle.org/m2/"),
-                  ):
+                  repositories = [("maven-central", "https://repo.maven.apache.org/maven2/")]
+                  if not central_only:
+                      repositories.append(("plugin-portal", "https://plugins.gradle.org/m2/"))
+                  for label, repository in repositories:
                       try:
                           with urllib.request.urlopen(repository + suffix, timeout=20) as response:
                               digest = hashlib.sha256(response.read()).hexdigest()
                               verdict = "MATCH" if digest in approved else "MISMATCH"
                               mismatches += verdict == "MISMATCH"
+                              if label == "maven-central" and response.status == 200 and verdict == "MATCH":
+                                  central_matches += 1
                               print(f"{label}\t{filename}\t{response.status}\t{digest}\t{verdict}")
                       except urllib.error.HTTPError as exc:
                           print(f"{label}\t{filename}\tHTTP_{exc.code}\t-\tNOT_RUN")
@@ -147,6 +154,8 @@ jobs:
               raise SystemExit(f"Expected exactly three approved artifacts; got {artifacts}")
           if mismatches:
               raise SystemExit("Observed SHA-256 mismatch; do not approve or execute changed artifacts")
+          if central_only and central_matches != 3:
+              raise SystemExit("All three Maven Central artifacts must match approved SHA-256")
           PY
       - name: Resolve classpath only with restored and fresh cache
         shell: bash
@@ -172,9 +181,12 @@ jobs:
             grep -E '(^BUILD (SUCCESSFUL|FAILED)|Plugin \[id:|Could not resolve|Resource missing|Verification failed)' "$report/$scope.log" | tail -n 20 || true
             cmp gradle/verification-metadata.xml "$scratch/gradle/verification-metadata.xml"
           }
-          probe restored-offline "$restored" --offline
-          probe restored-online "$restored" --refresh-dependencies
+          if [[ "$REQUEST" == '[diagnose m1 compose cache]' ]]; then
+            probe restored-offline "$restored" --offline
+            probe restored-online "$restored" --refresh-dependencies
+          fi
           probe fresh-online "$fresh"
+          grep -F 'org.jetbrains.kotlin.plugin.compose.gradle.plugin-2.4.21.pom' "$report/fresh-online.log" | tail -n 10 || true
           sha256sum -c "$report/original.sha256"
           grep -Fx $'fresh-online\t0' "$report/resolution.tsv"
       - name: Upload diagnostic evidence only
