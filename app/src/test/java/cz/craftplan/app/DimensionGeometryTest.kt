@@ -774,31 +774,9 @@ class DimensionGeometryTest {
     }
 
     @Test
-    fun verticalAutoPanGraduallyTiltsBeforeTheScreenEdgeAndStaysStraightInTheMiddle() {
-        val height = 800
-        val maxSpeed = 440f
-        val edge = verticalAutoPanEdgeSize(height, 1f, isLandscape = false)
-        assertEquals(260f, edge, 0f)
-        assertEquals(0f, edgePanSpeed(400f, height, edge, maxSpeed), 0f)
-        assertEquals(0f, edgePanSpeed(261f, height, edge, maxSpeed), 0f)
-        assertEquals(0f, edgePanSpeed(260f, height, edge, maxSpeed), 0f)
-        assertEquals(220f, edgePanSpeed(130f, height, edge, maxSpeed), 0.0001f)
-        assertEquals(440f, edgePanSpeed(0f, height, edge, maxSpeed), 0f)
-        assertEquals(-220f, edgePanSpeed(670f, height, edge, maxSpeed), 0.0001f)
-        assertEquals(-440f, edgePanSpeed(800f, height, edge, maxSpeed), 0f)
-        assertEquals(137.6f, verticalAutoPanEdgeSize(320, 1f, isLandscape = false), 0.001f)
-        assertEquals(520f, verticalAutoPanEdgeSize(1600, 2f, isLandscape = false), 0f)
-        assertEquals(180f, verticalAutoPanEdgeSize(800, 1f, isLandscape = true), 0f)
-        assertEquals(96f, verticalAutoPanEdgeSize(320, 1f, isLandscape = true), 0f)
-        assertEquals(0f, verticalAutoPanEdgeSize(0, 1f, isLandscape = false), 0f)
-        assertEquals(0f, verticalAutoPanEdgeSize(800, Float.NaN, isLandscape = true), 0f)
-    }
-
-    @Test
-    fun endpointEditingUsesNarrowVerticalEdgeInBothOrientations() {
-        for (landscape in listOf(false, true)) {
-            val height = if (landscape) 400 else 800
-            val edge = verticalAutoPanEdgeSize(height, 1f, landscape, editingEndpoint = true)
+    fun drawingAndEndpointEditingShareNarrowVerticalEdgeInBothOrientations() {
+        for (height in listOf(400, 800)) {
+            val edge = verticalAutoPanEdgeSize(height, 1f)
             assertEquals(48f, edge, 0f)
             assertEquals(0f, edgePanSpeed(48f, height, edge, 440f), 0f)
             assertEquals(0f, edgePanSpeed(height - 48f, height, edge, 440f), 0f)
@@ -808,12 +786,12 @@ class DimensionGeometryTest {
             assertEquals(-220f, edgePanSpeed(height - 24f, height, edge, 440f), 0.0001f)
             assertEquals(440f, edgePanSpeed(0f, height, edge, 440f), 0f)
             assertEquals(-440f, edgePanSpeed(height.toFloat(), height, edge, 440f), 0f)
-            assertTrue(verticalAutoPanEdgeSize(height, 1f, landscape) > edge)
-            assertEquals(96f, verticalAutoPanEdgeSize(height * 2, 2f, landscape, editingEndpoint = true), 0f)
+            assertEquals(96f, verticalAutoPanEdgeSize(height * 2, 2f), 0f)
         }
-        assertEquals(15f, verticalAutoPanEdgeSize(30, 1f, true, editingEndpoint = true), 0f)
-        assertEquals(0f, verticalAutoPanEdgeSize(0, 1f, false, editingEndpoint = true), 0f)
-        assertEquals(0f, verticalAutoPanEdgeSize(800, Float.NaN, false, editingEndpoint = true), 0f)
+        assertEquals(15f, verticalAutoPanEdgeSize(30, 1f), 0f)
+        assertEquals(0f, verticalAutoPanEdgeSize(0, 1f), 0f)
+        assertEquals(0f, verticalAutoPanEdgeSize(800, Float.NaN), 0f)
+        assertEquals(0f, verticalAutoPanEdgeSize(800, -1f), 0f)
     }
 
     @Test
@@ -839,22 +817,24 @@ class DimensionGeometryTest {
     }
 
     @Test
-    fun endpointAutoPanUsesFixedToolbarTopRatherThanScreenBottom() {
-        for (landscape in listOf(false, true)) {
-            val height = if (landscape) 400 else 800
+    fun verticalAutoPanUsesFixedToolbarTopForBothDrawingAndEditing() {
+        for (height in listOf(400, 800)) {
             val top = 24
             val bottom = height - 74
-            fun speed(y: Float, editing: Boolean = true, toolbar: Int? = bottom) =
-                verticalAutoPanSpeed(y, height, top, toolbar, 1f, landscape, editing)
+            fun speed(y: Float, toolbar: Int? = bottom) =
+                verticalAutoPanSpeed(y, height, top, toolbar, 1f)
             assertEquals(440f, speed(top.toFloat()), 0f)
             assertEquals(0f, speed(top + 48f), 0f)
+            assertEquals(0f, speed(top + 100f), 0f)
+            assertEquals(0f, speed(bottom - 100f), 0f)
             assertEquals(0f, speed(bottom - 48f), 0f)
             assertEquals(-220f, speed(bottom - 24f), 0.0001f)
             assertEquals(-440f, speed(bottom.toFloat()), 0f)
             assertEquals(-440f, speed(height.toFloat()), 0f)
             assertEquals(0f, speed(bottom - 24f, toolbar = null), 0f)
-            assertEquals(speed(bottom - 24f, false, null), speed(bottom - 24f, false), 0f)
             assertEquals(0f, speed(top.toFloat(), toolbar = top), 0f)
+            assertEquals(0f, speed(top.toFloat(), toolbar = top - 1), 0f)
+            assertEquals(0f, speed(Float.NaN), 0f)
         }
     }
 

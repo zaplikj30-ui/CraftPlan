@@ -1175,8 +1175,6 @@ internal class PhotoEditorView(context: Context, photo: Bitmap, media: StoredPho
             edgePanSpeed(contact.x, width, 48f * density, 440f * density),
             verticalAutoPanSpeed(
                 contact.y, height, safeOverlayTopPx, fixedToolbarTopPx, density,
-                isLandscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE,
-                editingEndpoint = dimensionEdit?.let { it.hit != DimensionHit.BODY } == true,
             ),
         )
     }

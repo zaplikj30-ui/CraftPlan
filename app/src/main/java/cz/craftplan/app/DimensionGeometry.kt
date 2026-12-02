@@ -494,31 +494,20 @@ internal fun workspaceGridOffset(workspaceOffset: Float, spacing: Float): Float 
     return ((workspaceOffset % spacing) + spacing) % spacing
 }
 
-/**
- * New dimensions use the established broad vertical edge zones.
- * Editing an existing endpoint needs a narrower zone for precise adjustments.
- */
-internal fun verticalAutoPanEdgeSize(
-    height: Int, density: Float, isLandscape: Boolean, editingEndpoint: Boolean = false,
-): Float {
+/** Same narrow edge zone for drawing and editing, in either orientation. */
+internal fun verticalAutoPanEdgeSize(height: Int, density: Float): Float {
     if (height <= 0 || !density.isFinite() || density <= 0f) return 0f
-    if (editingEndpoint) return minOf(height / 2f, 48f * density)
-    // Keep the established activation distance for drawing in each orientation.
-    val portion = if (isLandscape) 0.30f else 0.43f
-    val maxDp = if (isLandscape) 180f else 260f
-    return minOf(height * portion, maxDp * density)
+    return minOf(height / 2f, 48f * density)
 }
 
-/** Only endpoint editing uses the measured fixed toolbar as its lower edge. */
+/** Both drawing and endpoint editing use the measured fixed toolbar as their lower edge. */
 internal fun verticalAutoPanSpeed(
     y: Float, height: Int, safeTopPx: Int, fixedToolbarTopPx: Int?, density: Float,
-    isLandscape: Boolean, editingEndpoint: Boolean,
 ): Float {
     val top = safeTopPx.coerceIn(0, height.coerceAtLeast(0))
-    val bottom = if (editingEndpoint) (fixedToolbarTopPx ?: height).coerceIn(top, height.coerceAtLeast(top))
-        else height.coerceAtLeast(top)
+    val bottom = (fixedToolbarTopPx ?: height).coerceIn(top, height.coerceAtLeast(top))
     val usableHeight = bottom - top
-    val edge = verticalAutoPanEdgeSize(usableHeight, density, isLandscape, editingEndpoint)
+    val edge = verticalAutoPanEdgeSize(usableHeight, density)
     return edgePanSpeed(y - top, usableHeight, edge, 440f * density)
 }
 
