@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="test_overlay_count">TEST · dočasné kóty: %1$d</string>
+    <string name="diagnostic_timer">Záznam · %1$d s</string>
+    <string name="diagnostic_menu">Diagnostika</string>
+    <string name="diagnostic_enable">Zapnout diagnostiku</string>
+    <string name="diagnostic_disable">Vypnout diagnostiku</string>
+    <string name="diagnostic_start">Zahájit záznam</string>
+    <string name="diagnostic_arm_cold_start">Zaznamenat příští studený start</string>
+    <string name="diagnostic_disarm_cold_start">Zrušit záznam příštího startu</string>
+    <string name="diagnostic_cold_start_armed">Záznam je připraven. Úplně ukončete aplikaci a znovu ji otevřete.</string>
+    <string name="diagnostic_cold_start_disarmed">Záznam příštího startu zrušen.</string>
+    <string name="diagnostic_cold_start_error">Nastavení záznamu se nepodařilo uložit.</string>
+    <string name="diagnostic_stop">Ukončit záznam</string>
+    <string name="diagnostic_reset">Vymazat měření a záznam</string>
+    <string name="diagnostic_ink_isolation_on">Izolační test: odložit kontrolu rukopisu</string>
+    <string name="diagnostic_ink_isolation_off">Izolační test: vypnout</string>
+    <string name="diagnostic_ink_isolation_warning">Pouze test animace na syntetických datech. Během testu nepište perem. Režim skončí se záznamem.</string>
+    <string name="diagnostic_copy">Kopírovat souhrn</string>
+    <string name="diagnostic_export">Exportovat časovou osu</string>
+    <string name="diagnostic_export_done">Diagnostický soubor byl uložen.</string>
+    <string name="diagnostic_export_error">Diagnostický soubor se nepodařilo uložit.</string>
+    <string name="photo_saved_file_info">%1$s · %2$d × %3$d px · %4$s</string>
+</resources>

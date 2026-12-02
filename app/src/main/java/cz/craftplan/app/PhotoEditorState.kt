@@ -26,6 +26,7 @@ internal enum class PhotoListStatus { LOADING, READY, FAILED }
 
 internal class PhotoEditorState(application: Application) : AndroidViewModel(application) {
     private val editorPreferences = EditorPreferences()
+    val diagnosticPreferences get() = editorPreferences.preferences
     var currentPhoto by mutableStateOf<StoredPhoto?>(null)
         private set
     var importedPhotos by mutableStateOf(PhotoList(emptyList(), emptyList()))
@@ -788,41 +789,21 @@ internal class PhotoEditorState(application: Application) : AndroidViewModel(app
         }
     var history by mutableStateOf(DimensionHistory())
         private set
-    private val diagnosticSession = EditorDiagnosticSession()
+    val diagnosticSession = EditorDiagnosticSession()
     val diagnostics get() = diagnosticSession.diagnostics
-    val testProbe get() = diagnosticSession.testProbe
-    val testProbeSessionId get() = diagnosticSession.testProbeSessionId
     val dimensionTextMode get() = diagnosticSession.dimensionTextMode
-    val testMsdfEnabled get() = diagnosticSession.testMsdfEnabled
-    val testExtendedMsdfRange get() = diagnosticSession.testExtendedMsdfRange
     val msdfTextRange get() = diagnosticSession.msdfTextRange
-    val testReducedZoom get() = diagnosticSession.testReducedZoom
     val editorZoomLimit get() = diagnosticSession.editorZoomLimit
-    val testPerformanceEnabled get() = diagnosticSession.testPerformanceEnabled
-    val testRamEnabled get() = diagnosticSession.testRamEnabled
     val diagnosticsEnabled get() = diagnosticSession.diagnosticsEnabled
     val diagnosticsRecording get() = diagnosticSession.diagnosticsRecording
-    val diagnosticsColdStartArmed get() = diagnosticSession.diagnosticsColdStartArmed
     var diagnosticGripBounds: DiagnosticGripBounds?
         get() = diagnosticSession.diagnosticGripBounds
         set(value) { diagnosticSession.diagnosticGripBounds = value }
     var diagnosticSharedGripBounds: DiagnosticGripBounds?
         get() = diagnosticSession.diagnosticSharedGripBounds
         set(value) { diagnosticSession.diagnosticSharedGripBounds = value }
-    var pendingPerformanceExport: String?
-        get() = diagnosticSession.pendingPerformanceExport
-        set(value) { diagnosticSession.pendingPerformanceExport = value }
-    var pendingDiagnosticExport: String?
-        get() = diagnosticSession.pendingDiagnosticExport
-        set(value) { diagnosticSession.pendingDiagnosticExport = value }
-    var lastDrawnObjects: Int?
-        get() = diagnosticSession.lastDrawnObjects
-        set(value) { diagnosticSession.lastDrawnObjects = value }
-    var visibleDrawCandidates: Int?
-        get() = diagnosticSession.visibleDrawCandidates
-        set(value) { diagnosticSession.visibleDrawCandidates = value }
 
-    private fun probeContext() = EditorProbeContext(
+    fun probeContext() = EditorProbeContext(
         currentPhoto?.id?.takeIf { photo != null }, scene.dimensions.size + testOverlay.size,
     )
 
@@ -830,33 +811,7 @@ internal class PhotoEditorState(application: Application) : AndroidViewModel(app
 
     fun setTestProbeForeground(active: Boolean) = diagnosticSession.setTestProbeForeground(active, probeContext())
 
-    fun updateTestReducedZoom(enabled: Boolean) = diagnosticSession.updateTestReducedZoom(enabled, probeContext())
-
-    fun updateTestExtendedMsdfRange(enabled: Boolean) = diagnosticSession.updateTestExtendedMsdfRange(enabled, probeContext())
-
-    fun updateTestMsdfEnabled(enabled: Boolean) =
-        diagnosticSession.updateTestMsdfEnabled(enabled, editorPreferences.preferences, probeContext())
-
-    fun chooseDimensionTextMode(mode: DimensionTextMode) =
-        diagnosticSession.chooseDimensionTextMode(mode, scene.photoId, probeContext())
-
-    fun updateTestPerformanceEnabled(enabled: Boolean) =
-        diagnosticSession.updateTestPerformanceEnabled(enabled, editorPreferences.preferences, probeContext())
-
-    fun updateTestRamEnabled(enabled: Boolean) =
-        diagnosticSession.updateTestRamEnabled(enabled, editorPreferences.preferences, probeContext())
-
-    fun clearTestProbeResults() = diagnosticSession.clearTestProbeResults(probeContext())
-
-    fun toggleColdStartDiagnostics(): Boolean = diagnosticSession.toggleColdStartDiagnostics(editorPreferences.preferences)
-
-    fun toggleDiagnostics() = diagnosticSession.toggleDiagnostics()
-
-    fun startDiagnostics() = diagnosticSession.startDiagnostics()
-
     fun stopDiagnostics() = diagnosticSession.stopDiagnostics()
-
-    fun resetDiagnostics() = diagnosticSession.resetDiagnostics()
 
     val stressSession = EditorStressSession(viewModelScope, diagnostics)
     val testOverlay get() = stressSession.testOverlay
@@ -988,23 +943,6 @@ internal class PhotoEditorState(application: Application) : AndroidViewModel(app
         val changed = history !== previousHistory
         if (changed) queueCompletedChange()
         return changed
-    }
-
-    fun writeDiagnosticExport(resolver: ContentResolver, uri: Uri, data: String, finished: (Boolean) -> Unit) {
-        viewModelScope.launch {
-            val saved = withContext(Dispatchers.IO) {
-                try {
-                    val output = resolver.openOutputStream(uri) ?: throw IOException("No output stream")
-                    output.bufferedWriter(Charsets.UTF_8).use { it.write(data) }
-                    true
-                } catch (_: IOException) {
-                    false
-                } catch (_: SecurityException) {
-                    false
-                }
-            }
-            finished(saved)
-        }
     }
 
     fun undo() {

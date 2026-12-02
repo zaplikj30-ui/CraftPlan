@@ -5,9 +5,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 
-/** The ViewModel supplies the identity of the open photo only when its bitmap is ready. */
-internal data class EditorProbeContext(val photoId: PhotoId?, val dimensionCount: Int)
-
 /** Coordinates the recorder and probe for one ViewModel without owning editor data or Android views. */
 internal class EditorDiagnosticSession {
     val diagnostics = EditorDiagnostics()

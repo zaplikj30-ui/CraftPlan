@@ -4,7 +4,6 @@ import java.util.ArrayDeque
 
 /** Aggregate-only, main-thread probe. No document IDs, text, coordinates or media. */
 internal enum class ProbeScope { PHOTO, SYNTHETIC, CLOSED }
-internal enum class ProbePhase { IDLE, PAN, ZOOM, OTHER, UNKNOWN }
 
 internal class EditorPerformanceProbe(private val now: () -> Long = System::nanoTime) {
     private class Timing {

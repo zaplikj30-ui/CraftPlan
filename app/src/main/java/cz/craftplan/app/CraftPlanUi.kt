@@ -2,7 +2,6 @@ package cz.craftplan.app
 
 import android.content.res.Configuration
 import android.graphics.Bitmap
-import android.text.format.Formatter
 import android.view.Window
 import android.view.WindowInsets as AndroidWindowInsets
 import android.view.WindowInsetsController
@@ -57,7 +56,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
@@ -235,10 +233,7 @@ internal fun CraftPlan(
                 diagnostics = editorState.diagnostics.takeIf {
                     BuildConfig.ENABLE_STRESS_TOOLS && editorState.scene.photoId == PhotoId.SYNTHETIC_WORKBENCH
                 },
-                onDrawCounts = { drawn, visible ->
-                    editorState.lastDrawnObjects = drawn
-                    editorState.visibleDrawCandidates = visible
-                },
+                onDrawCounts = diagnosticDrawCounts(editorState),
                 overlays = {
                     if (BuildConfig.ENABLE_STRESS_TOOLS && editorState.scene.photoId == PhotoId.SYNTHETIC_WORKBENCH) {
                         DiagnosticsOverlay(editorState)
@@ -430,10 +425,7 @@ private fun SamplePhoto(
                 view.onEditValue = onEditValue
                 view.onGestureEditing = onGestureEditing
                 view.editable = editable
-                view.testProbeSessionId = toolbarState.testProbeSessionId
-                view.testProbe = toolbarState.testProbe.takeIf {
-                    BuildConfig.ENABLE_STRESS_TOOLS && toolbarState.testProbeSessionId != 0L
-                }
+                configureEditorProbe(view, toolbarState)
                 view.updateZoomLimit(toolbarState.editorZoomLimit)
                 view.msdfTextRange = toolbarState.msdfTextRange
                 view.dimensionTextMode = toolbarState.dimensionTextMode
@@ -445,7 +437,7 @@ private fun SamplePhoto(
                 view.testAppearances = testAppearances
                 view.automaticSizeFactor = automaticSizeFactor
                 view.scene = scene
-                view.testOverlay = toolbarState.testOverlay
+                configureEditorTestOverlay(view, toolbarState)
                 view.fitRequest = fitRequest
             },
         )
@@ -461,24 +453,8 @@ private fun SamplePhoto(
             .padding(start = 4.dp, top = with(density) { safeOverlayTopPx.toDp() } + 4.dp)) {
             Column {
                 storageStatus()
-                if (BuildConfig.ENABLE_STRESS_TOOLS && toolbarState.testOverlay.isNotEmpty()) {
-                    Text(stringResource(R.string.test_overlay_count, toolbarState.testOverlay.size),
-                        Modifier.background(MaterialTheme.colorScheme.errorContainer, MaterialTheme.shapes.small)
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                        style = MaterialTheme.typography.labelSmall)
-                }
-                // Temporary M1 comparison aid: use the verified stored raster, never the preview.
-                if (BuildConfig.ENABLE_STRESS_TOOLS && media.id != PhotoId.SYNTHETIC_WORKBENCH) {
-                    val (width, height) = photoDimensions(media.width, media.height, media.storedOrientation)
-                    val quality = requireNotNull(PhotoQuality.fromStoredName(media.quality))
-                    Text(
-                        stringResource(R.string.photo_saved_file_info, stringResource(quality.label),
-                            width, height, Formatter.formatFileSize(LocalContext.current, media.size.toLong())),
-                        Modifier.background(MaterialTheme.colorScheme.surface, MaterialTheme.shapes.small)
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                        style = MaterialTheme.typography.labelSmall,
-                    )
-                }
+                EditorTestOverlayStatus(toolbarState)
+                SavedPhotoTestInfo(media)
             }
         }
         Box(Modifier.align(Alignment.TopEnd)
