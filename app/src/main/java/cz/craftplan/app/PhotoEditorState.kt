@@ -1,6 +1,5 @@
 package cz.craftplan.app
 
-import android.app.ActivityManager
 import android.app.Application
 import android.content.ContentResolver
 import android.content.SharedPreferences
@@ -144,7 +143,7 @@ internal class PhotoEditorState(application: Application) : AndroidViewModel(app
     private fun enterEditor(document: OpenDocument, bitmap: Bitmap) {
         val snapshot = document.snapshot
         if (snapshot.photo.id != PhotoId.SYNTHETIC_WORKBENCH) stopDiagnostics()
-        resetTestOverlay()
+        stressSession.resetTestOverlay()
         diagnosticSession.resetTextMode(photoOpen = true)
         clearTestAppearances()
         currentPhoto = snapshot.photo
@@ -708,8 +707,8 @@ internal class PhotoEditorState(application: Application) : AndroidViewModel(app
     fun closePhoto() {
         clearToolbarHint()
         check(saveJob?.isActive != true)
-        cancelStressGeneration()
-        resetTestOverlay()
+        stressSession.cancelStressGeneration()
+        stressSession.resetTestOverlay()
         stopDiagnostics()
         diagnosticGripBounds = null
         diagnosticSharedGripBounds = null
@@ -827,7 +826,7 @@ internal class PhotoEditorState(application: Application) : AndroidViewModel(app
         currentPhoto?.id?.takeIf { photo != null }, scene.dimensions.size + testOverlay.size,
     )
 
-    private fun refreshTestProbeSession() = diagnosticSession.refreshTestProbeSession(probeContext())
+    fun refreshTestProbeSession() = diagnosticSession.refreshTestProbeSession(probeContext())
 
     fun setTestProbeForeground(active: Boolean) = diagnosticSession.setTestProbeForeground(active, probeContext())
 
@@ -859,35 +858,8 @@ internal class PhotoEditorState(application: Application) : AndroidViewModel(app
 
     fun resetDiagnostics() = diagnosticSession.resetDiagnostics()
 
-    private val stressSession = EditorStressSession(viewModelScope, diagnostics)
-    val stressBusy get() = stressSession.stressBusy
-    val stressGenerationMs get() = stressSession.stressGenerationMs
+    val stressSession = EditorStressSession(viewModelScope, diagnostics)
     val testOverlay get() = stressSession.testOverlay
-    val testOverlayBusy get() = stressSession.testOverlayBusy
-    val testOverlayFailed get() = stressSession.testOverlayFailed
-
-    fun generateStressBatch(photoId: PhotoId, count: Int, varied: Boolean = false) =
-        stressSession.generateStressBatch(photoId, count, varied, { scene }, ::applyDimensionChange)
-
-    fun clearStressBatch(photoId: PhotoId) =
-        stressSession.clearStressBatch(photoId, scene, ::applyDimensionChange)
-
-    fun cancelStressGeneration() = stressSession.cancelStressGeneration()
-
-    private fun overlayOwner(): PhotoId? = currentPhoto?.id?.takeIf { photo != null && scene.photoId == it }
-
-    fun generateTestOverlay(count: Int) =
-        stressSession.generateTestOverlay(count, ::overlayOwner, ::isOverlayMemoryLow, ::refreshTestProbeSession)
-
-    private fun isOverlayMemoryLow(): Boolean {
-        val memory = ActivityManager.MemoryInfo()
-        getApplication<Application>().getSystemService(ActivityManager::class.java)?.getMemoryInfo(memory)
-        return memory.lowMemory
-    }
-
-    fun clearTestOverlay() = stressSession.clearTestOverlay(::refreshTestProbeSession)
-
-    private fun resetTestOverlay() = stressSession.resetTestOverlay()
 
     val inkController = InkDraftController(viewModelScope)
     var valueDraft by mutableStateOf<DimensionValueDraft?>(null)

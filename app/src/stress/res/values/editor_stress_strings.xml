@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="editor_settings_msdf">Vykreslovat popisky MSDF</string>
+    <string name="editor_settings_msdf_detail">V M1 výchozí. Ruční vývojová volba pro srovnání s Canvasem se pamatuje; v syntetickém editoru ji lze dočasně přebít volbou režimu.</string>
+    <string name="test_tools_section">Testovací nástroje</string>
+    <string name="test_performance_title">Diagnostika plynulosti</string>
+    <string name="test_performance_detail">Měří snímky, CPU kreslení a dostupné časy GPU a dalších fází, zvlášť posun a zoom. Nová relace při změně fotografie, režimu nebo testovací dávky.</string>
+    <string name="test_ram_title">Měření spotřeby RAM</string>
+    <string name="test_ram_detail">Vzorky RAM a systémového odhadu grafické paměti přibližně po 2 sekundách i po zavření editoru. Nejde o přesné maximum ani celkovou paměť GPU.</string>
+    <string name="test_performance_export">Exportovat měření výkonu a RAM</string>
+    <string name="test_performance_clear">Vymazat měření výkonu a RAM</string>
+    <string name="test_overlay_help">Pouze na nahraditelných fotografiích. Testovací kóty slouží k měření vykreslování, nelze je vybrat a neukládají se.</string>
+    <string name="test_overlay_custom">Vlastní počet (1–10 000)</string>
+    <string name="test_overlay_generate">Vygenerovat vlastní počet</string>
+    <string name="test_overlay_failed">Testovací dávku se nepodařilo připravit. Zkus menší počet.</string>
+    <string name="test_overlay_clear">Zrušit generování a odstranit dočasné kóty</string>
+    <string name="stress_toolbar">Test · %1$d</string>
+    <string name="stress_generate">Vygenerovat %1$d kót</string>
+    <string name="stress_clear">Odstranit vygenerované kóty</string>
+    <string name="stress_counts">Celkem %1$d · vygenerováno %2$d</string>
+    <string name="stress_working">Generuji syntetické kóty…</string>
+    <string name="stress_generation_ms">Generování %1$.2f ms</string>
+    <string name="stress_draw">CPU kreslení max. %1$.2f ms (%2$d měření)</string>
+    <string name="stress_hit">Detekce dotyku max. %1$.2f ms (%2$d měření)</string>
+    <string name="diagnostic_dimension_text_a">A – Text s obrysem</string>
+    <string name="diagnostic_dimension_text_b">B – Text bez obrysu</string>
+    <string name="diagnostic_dimension_text_c">C – Bez vykreslení textu</string>
+    <string name="diagnostic_dimension_text_d">D – Text s obrysem (RenderNode)</string>
+    <string name="diagnostic_dimension_text_e">E – Text s obrysem (bitmapa)</string>
+    <string name="stress_profile_reference">Dávka: referenční hodnoty</string>
+    <string name="stress_profile_varied">Dávka: různé hodnoty</string>
+    <string name="diagnostic_dimension_text_f">F – MSDF</string>
+    <string name="diagnostic_dimension_text_f_reference">A – referenční písmo F</string>
+    <string name="diagnostic_dimension_text_g">G – Vektorové číselné popisky</string>
+    <string name="diagnostic_dimension_text_h">H – sdílený atlas popisků</string>
+    <string name="diagnostic_dimension_text_i">I – sdílený atlas glyfů</string>
+    <string name="test_msdf_extended_title">Rozšířený rozsah MSDF</string>
+    <string name="test_msdf_extended_detail">Zapnuto: do 2 048 px. Vypnuto: původních 192 px. Pouze srovnávací test; volba platí do restartu procesu.</string>
+    <string name="test_reduced_zoom_title">Omezit přiblížení na 24×</string>
+    <string name="test_reduced_zoom_detail">Zapnuto: 24× oproti celé fotografii. Vypnuto: původních 64×. Lupa beze změny; volba platí do restartu procesu.</string>
+</resources>
