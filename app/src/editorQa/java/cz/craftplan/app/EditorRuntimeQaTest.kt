@@ -671,6 +671,91 @@ class EditorRuntimeQaTest {
     }
 
     @Test
+    fun diagnosticSessionPreservesProbeTransitionsAndConsumesColdStart() = main {
+        val context = instrumentation.targetContext
+        val name = "editor-diagnostics-qa-" + UUID.randomUUID()
+        val source = context.getSharedPreferences(name, Context.MODE_PRIVATE)
+        val closed = EditorProbeContext(null, 99)
+        val synthetic = EditorProbeContext(PhotoId.SYNTHETIC_WORKBENCH, 12)
+        val importedId = PhotoId(UUID.randomUUID().toString())
+        val photo = EditorProbeContext(importedId, 8)
+        try {
+            val session = EditorDiagnosticSession()
+            assertTrue(source.edit().putBoolean("test_msdf_enabled", true)
+                .putBoolean("test_performance_enabled", true).commit())
+            session.restorePreferences(source, closed)
+            assertEquals(0L, session.testProbeSessionId)
+            session.setTestProbeForeground(true, closed)
+            assertEquals(0L, session.testProbeSessionId)
+
+            session.updateTestRamEnabled(true, source, closed)
+            val closedId = session.testProbeSessionId
+            assertTrue(closedId > 0L)
+            assertTrue(session.testProbe.export().contains(
+                "session=$closedId scope=CLOSED mode=NA performance=false ram=true",
+            ))
+            assertTrue(session.testProbe.export().contains("count_initial=0"))
+
+            session.resetTextMode(photoOpen = true)
+            assertEquals(closedId, session.testProbeSessionId)
+            session.refreshTestProbeSession(synthetic)
+            val openId = session.testProbeSessionId
+            assertTrue(openId > closedId)
+            assertFalse(session.testProbe.renderDetailsEnabled(closedId, DimensionTextMode.F))
+            assertTrue(session.testProbe.renderDetailsEnabled(openId, DimensionTextMode.F))
+            assertTrue(session.testProbe.export().contains("count_initial=12"))
+            session.setTestProbeForeground(true, synthetic)
+            session.updateTestPerformanceEnabled(true, source, synthetic)
+            assertEquals(openId, session.testProbeSessionId)
+
+            session.toggleDiagnostics()
+            session.startDiagnostics()
+            assertTrue(session.diagnosticsRecording)
+            session.chooseDimensionTextMode(DimensionTextMode.B, PhotoId.SYNTHETIC_WORKBENCH, synthetic)
+            assertEquals(openId, session.testProbeSessionId)
+            assertEquals(DimensionTextMode.F, session.dimensionTextMode)
+            val defaultReducedZoom = session.testReducedZoom
+            session.updateTestReducedZoom(!defaultReducedZoom, synthetic)
+            assertFalse(session.diagnosticsRecording)
+            val zoomId = session.testProbeSessionId
+            assertTrue(zoomId > openId)
+            session.chooseDimensionTextMode(DimensionTextMode.B, PhotoId.SYNTHETIC_WORKBENCH, synthetic)
+            assertTrue(session.testProbe.renderDetailsEnabled(session.testProbeSessionId, DimensionTextMode.B))
+            session.chooseDimensionTextMode(DimensionTextMode.B, importedId, photo)
+            assertEquals(DimensionTextMode.A, session.dimensionTextMode)
+            assertTrue(session.testProbe.export().contains("scope=PHOTO mode=A performance=true ram=true"))
+
+            val photoId = session.testProbeSessionId
+            session.setTestProbeForeground(false, photo)
+            assertEquals(0L, session.testProbeSessionId)
+            assertFalse(session.testProbe.renderDetailsEnabled(photoId, DimensionTextMode.A))
+            session.resetTextMode(photoOpen = false)
+            session.refreshTestProbeSession(closed)
+            assertEquals(0L, session.testProbeSessionId)
+
+            assertTrue(session.toggleColdStartDiagnostics(source))
+            assertTrue(source.getBoolean(COLD_START_DIAGNOSTICS_KEY, false))
+            val restarted = EditorDiagnosticSession()
+            restarted.restorePreferences(source, closed)
+            assertFalse(source.contains(COLD_START_DIAGNOSTICS_KEY))
+            assertFalse(restarted.diagnosticsColdStartArmed)
+            assertTrue(restarted.diagnosticsRecording)
+            assertTrue(restarted.diagnostics.recording)
+            assertTrue(restarted.testPerformanceEnabled)
+            assertTrue(restarted.testRamEnabled)
+            assertTrue(restarted.testMsdfEnabled)
+            assertEquals(defaultReducedZoom, restarted.testReducedZoom)
+            assertEquals(0L, restarted.testProbeSessionId)
+            restarted.resetDiagnostics()
+            assertFalse(restarted.diagnosticsRecording)
+            assertFalse(restarted.diagnostics.recording)
+        } finally {
+            source.edit().clear().commit()
+            context.deleteSharedPreferences(name)
+        }
+    }
+
+    @Test
     fun editorPreferencesRestoreLegacyValuesAndRetainTheOriginalSource() = main {
         val context = instrumentation.targetContext
         val name = "editor-preferences-qa-" + UUID.randomUUID()

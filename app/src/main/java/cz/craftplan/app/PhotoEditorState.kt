@@ -146,7 +146,7 @@ internal class PhotoEditorState(application: Application) : AndroidViewModel(app
         val snapshot = document.snapshot
         if (snapshot.photo.id != PhotoId.SYNTHETIC_WORKBENCH) stopDiagnostics()
         resetTestOverlay()
-        dimensionTextMode = if (BuildConfig.ENABLE_STRESS_TOOLS && testMsdfEnabled) DimensionTextMode.F else DimensionTextMode.A
+        diagnosticSession.resetTextMode(photoOpen = true)
         clearTestAppearances()
         currentPhoto = snapshot.photo
         scene = DimensionScene(snapshot.dimensions, photoId = snapshot.photo.id)
@@ -720,7 +720,7 @@ internal class PhotoEditorState(application: Application) : AndroidViewModel(app
         gestureEditing = false
         photo = null
         currentPhoto = null
-        dimensionTextMode = DimensionTextMode.A
+        diagnosticSession.resetTextMode(photoOpen = false)
         clearTestAppearances()
         storageDiagnostic = null
         scene = DimensionScene()
@@ -790,155 +790,76 @@ internal class PhotoEditorState(application: Application) : AndroidViewModel(app
         }
     var history by mutableStateOf(DimensionHistory())
         private set
-    val diagnostics = EditorDiagnostics()
-    var diagnosticGripBounds: DiagnosticGripBounds? = null
-    var diagnosticSharedGripBounds: DiagnosticGripBounds? = null
-    var dimensionTextMode by mutableStateOf(DimensionTextMode.A)
-        private set
+    private val diagnosticSession = EditorDiagnosticSession()
+    val diagnostics get() = diagnosticSession.diagnostics
+    val testProbe get() = diagnosticSession.testProbe
+    val testProbeSessionId get() = diagnosticSession.testProbeSessionId
+    val dimensionTextMode get() = diagnosticSession.dimensionTextMode
+    val testMsdfEnabled get() = diagnosticSession.testMsdfEnabled
+    val testExtendedMsdfRange get() = diagnosticSession.testExtendedMsdfRange
+    val msdfTextRange get() = diagnosticSession.msdfTextRange
+    val testReducedZoom get() = diagnosticSession.testReducedZoom
+    val editorZoomLimit get() = diagnosticSession.editorZoomLimit
+    val testPerformanceEnabled get() = diagnosticSession.testPerformanceEnabled
+    val testRamEnabled get() = diagnosticSession.testRamEnabled
+    val diagnosticsEnabled get() = diagnosticSession.diagnosticsEnabled
+    val diagnosticsRecording get() = diagnosticSession.diagnosticsRecording
+    val diagnosticsColdStartArmed get() = diagnosticSession.diagnosticsColdStartArmed
+    var diagnosticGripBounds: DiagnosticGripBounds?
+        get() = diagnosticSession.diagnosticGripBounds
+        set(value) { diagnosticSession.diagnosticGripBounds = value }
+    var diagnosticSharedGripBounds: DiagnosticGripBounds?
+        get() = diagnosticSession.diagnosticSharedGripBounds
+        set(value) { diagnosticSession.diagnosticSharedGripBounds = value }
+    var pendingPerformanceExport: String?
+        get() = diagnosticSession.pendingPerformanceExport
+        set(value) { diagnosticSession.pendingPerformanceExport = value }
+    var pendingDiagnosticExport: String?
+        get() = diagnosticSession.pendingDiagnosticExport
+        set(value) { diagnosticSession.pendingDiagnosticExport = value }
+    var lastDrawnObjects: Int?
+        get() = diagnosticSession.lastDrawnObjects
+        set(value) { diagnosticSession.lastDrawnObjects = value }
+    var visibleDrawCandidates: Int?
+        get() = diagnosticSession.visibleDrawCandidates
+        set(value) { diagnosticSession.visibleDrawCandidates = value }
 
-    // M1 defaults to MSDF independently of diagnostic recording. Explicit test overrides persist.
-    // The legacy synthetic mode menu remains a per-session override.
-    var testMsdfEnabled by mutableStateOf(BuildConfig.DEFAULT_MSDF_ENABLED)
-        private set
+    private fun probeContext() = EditorProbeContext(
+        currentPhoto?.id?.takeIf { photo != null }, scene.dimensions.size + testOverlay.size,
+    )
 
-    // Independent, process-local test variant; signed M1 starts with the proposed range.
-    var testExtendedMsdfRange by mutableStateOf(BuildConfig.DEFAULT_EXTENDED_MSDF_RANGE)
-        private set
-    val msdfTextRange get() = if (testExtendedMsdfRange) MsdfTextRange.EXTENDED else MsdfTextRange.LEGACY
+    private fun refreshTestProbeSession() = diagnosticSession.refreshTestProbeSession(probeContext())
 
-    var testReducedZoom by mutableStateOf(BuildConfig.DEFAULT_REDUCED_EDITOR_ZOOM)
-        private set
-    val editorZoomLimit get() = if (testReducedZoom) EditorZoomLimit.REDUCED else EditorZoomLimit.LEGACY
+    fun setTestProbeForeground(active: Boolean) = diagnosticSession.setTestProbeForeground(active, probeContext())
 
-    fun updateTestReducedZoom(enabled: Boolean) {
-        if (!BuildConfig.ENABLE_STRESS_TOOLS || testReducedZoom == enabled) return
-        if (diagnosticsRecording) stopDiagnostics()
-        testReducedZoom = enabled
-        refreshTestProbeSession()
-    }
+    fun updateTestReducedZoom(enabled: Boolean) = diagnosticSession.updateTestReducedZoom(enabled, probeContext())
 
-    fun updateTestExtendedMsdfRange(enabled: Boolean) {
-        if (!BuildConfig.ENABLE_STRESS_TOOLS || testExtendedMsdfRange == enabled) return
-        if (diagnosticsRecording) stopDiagnostics()
-        testExtendedMsdfRange = enabled
-        refreshTestProbeSession()
-    }
+    fun updateTestExtendedMsdfRange(enabled: Boolean) = diagnosticSession.updateTestExtendedMsdfRange(enabled, probeContext())
 
-    fun updateTestMsdfEnabled(enabled: Boolean) {
-        if (!BuildConfig.ENABLE_STRESS_TOOLS) return
-        if (diagnosticsRecording) stopDiagnostics()
-        testMsdfEnabled = enabled
-        preferences?.edit()?.putBoolean("test_msdf_enabled", enabled)?.apply()
-        dimensionTextMode = if (enabled) DimensionTextMode.F else DimensionTextMode.A
-        refreshTestProbeSession()
-    }
+    fun updateTestMsdfEnabled(enabled: Boolean) =
+        diagnosticSession.updateTestMsdfEnabled(enabled, editorPreferences.preferences, probeContext())
 
-    fun chooseDimensionTextMode(mode: DimensionTextMode) {
-        if (diagnosticsRecording) return
-        val next = mode.forPhoto(scene.photoId, BuildConfig.ENABLE_STRESS_TOOLS)
-        if (dimensionTextMode == next) return
-        dimensionTextMode = next
-        refreshTestProbeSession()
-    }
+    fun chooseDimensionTextMode(mode: DimensionTextMode) =
+        diagnosticSession.chooseDimensionTextMode(mode, scene.photoId, probeContext())
 
-    var testPerformanceEnabled by mutableStateOf(false)
-        private set
-    var testRamEnabled by mutableStateOf(false)
-        private set
-    val testProbe = EditorPerformanceProbe()
-    var testProbeSessionId by mutableStateOf(0L)
-        private set
-    var pendingPerformanceExport: String? = null
-    private var testProbeForeground = false
+    fun updateTestPerformanceEnabled(enabled: Boolean) =
+        diagnosticSession.updateTestPerformanceEnabled(enabled, editorPreferences.preferences, probeContext())
 
-    fun setTestProbeForeground(active: Boolean) {
-        if (!BuildConfig.ENABLE_STRESS_TOOLS || testProbeForeground == active) return
-        testProbeForeground = active
-        refreshTestProbeSession()
-    }
+    fun updateTestRamEnabled(enabled: Boolean) =
+        diagnosticSession.updateTestRamEnabled(enabled, editorPreferences.preferences, probeContext())
 
-    fun updateTestPerformanceEnabled(enabled: Boolean) {
-        if (!BuildConfig.ENABLE_STRESS_TOOLS || testPerformanceEnabled == enabled) return
-        testPerformanceEnabled = enabled
-        preferences?.edit()?.putBoolean("test_performance_enabled", enabled)?.apply()
-        refreshTestProbeSession()
-    }
+    fun clearTestProbeResults() = diagnosticSession.clearTestProbeResults(probeContext())
 
-    fun updateTestRamEnabled(enabled: Boolean) {
-        if (!BuildConfig.ENABLE_STRESS_TOOLS || testRamEnabled == enabled) return
-        testRamEnabled = enabled
-        preferences?.edit()?.putBoolean("test_ram_enabled", enabled)?.apply()
-        refreshTestProbeSession()
-    }
+    fun toggleColdStartDiagnostics(): Boolean = diagnosticSession.toggleColdStartDiagnostics(editorPreferences.preferences)
 
-    fun clearTestProbeResults() {
-        testProbe.clear()
-        refreshTestProbeSession()
-    }
+    fun toggleDiagnostics() = diagnosticSession.toggleDiagnostics()
 
-    private fun refreshTestProbeSession() {
-        if (!BuildConfig.ENABLE_STRESS_TOOLS) return
-        if (!testProbeForeground) {
-            testProbe.stop()
-            testProbeSessionId = 0L
-            return
-        }
-        val owner = currentPhoto?.id?.takeIf { photo != null }
-        val scope = when (owner) {
-            null -> ProbeScope.CLOSED
-            PhotoId.SYNTHETIC_WORKBENCH -> ProbeScope.SYNTHETIC
-            else -> ProbeScope.PHOTO
-        }
-        testProbeSessionId = testProbe.start(scope, dimensionTextMode.takeIf { owner != null },
-            testPerformanceEnabled && owner != null, testRamEnabled,
-            if (owner == null) 0 else scene.dimensions.size + testOverlay.size,
-            msdfRange = msdfTextRange.takeIf { owner != null },
-            zoomLimit = editorZoomLimit.takeIf { owner != null })
-    }
+    fun startDiagnostics() = diagnosticSession.startDiagnostics()
 
-    var diagnosticsEnabled by mutableStateOf(false)
-        private set
-    var diagnosticsRecording by mutableStateOf(false)
-        private set
-    var diagnosticsColdStartArmed by mutableStateOf(false)
-        private set
+    fun stopDiagnostics() = diagnosticSession.stopDiagnostics()
 
-    fun toggleColdStartDiagnostics(): Boolean {
-        if (!BuildConfig.ENABLE_STRESS_TOOLS) return false
-        val source = preferences ?: return false
-        val next = !diagnosticsColdStartArmed
-        // Persist before confirming the request: the user may force-stop immediately.
-        if (!source.edit().putBoolean(COLD_START_DIAGNOSTICS_KEY, next).commit()) return false
-        diagnosticsColdStartArmed = next
-        return true
-    }
+    fun resetDiagnostics() = diagnosticSession.resetDiagnostics()
 
-    fun toggleDiagnostics() {
-        if (diagnosticsEnabled) stopDiagnostics()
-        diagnosticsEnabled = !diagnosticsEnabled
-    }
-
-    fun startDiagnostics() {
-        if (!BuildConfig.ENABLE_STRESS_TOOLS || !diagnosticsEnabled || diagnosticsRecording) return
-        lastDrawnObjects = null
-        visibleDrawCandidates = null
-        diagnostics.start()
-        diagnosticsRecording = true
-    }
-
-    fun stopDiagnostics() {
-        diagnostics.stop()
-        diagnosticsRecording = false
-    }
-
-    fun resetDiagnostics() {
-        stopDiagnostics()
-        diagnostics.reset()
-    }
-
-    var pendingDiagnosticExport: String? = null
-    var lastDrawnObjects: Int? = null
-    var visibleDrawCandidates: Int? = null
     var stressBusy by mutableStateOf(false)
         private set
     var stressGenerationMs by mutableStateOf<Double?>(null)
@@ -1086,28 +1007,8 @@ internal class PhotoEditorState(application: Application) : AndroidViewModel(app
 
     fun setDefaultPhotoQuality(forCamera: Boolean, quality: PhotoQuality) = editorPreferences.setDefaultPhotoQuality(forCamera, quality)
 
-    private val preferences get() = editorPreferences.preferences
-
     fun restorePreferences(source: SharedPreferences) {
-        editorPreferences.restore(source) { restoreDiagnosticPreferences(source) }
-    }
-
-    private fun restoreDiagnosticPreferences(source: SharedPreferences) {
-        if (BuildConfig.ENABLE_STRESS_TOOLS) {
-            testMsdfEnabled = source.getBoolean("test_msdf_enabled", BuildConfig.DEFAULT_MSDF_ENABLED)
-            testPerformanceEnabled = source.getBoolean("test_performance_enabled", false)
-            testRamEnabled = source.getBoolean("test_ram_enabled", false)
-            refreshTestProbeSession()
-            diagnosticsColdStartArmed = source.getBoolean(COLD_START_DIAGNOSTICS_KEY, false)
-            if (consumeColdStartDiagnosticRequest(diagnosticsColdStartArmed) {
-                    source.edit().remove(COLD_START_DIAGNOSTICS_KEY).commit()
-                }) {
-                diagnosticsColdStartArmed = false
-                diagnosticsEnabled = true
-                startDiagnostics()
-                diagnostics.coldStart()
-            }
-        }
+        editorPreferences.restore(source) { diagnosticSession.restorePreferences(source, probeContext()) }
     }
 
     fun moveToolbarIcon(icon: ToolbarIcon, drop: ToolbarDrop) = editorPreferences.moveToolbarIcon(icon, drop)
