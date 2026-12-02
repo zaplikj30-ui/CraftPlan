@@ -111,20 +111,3 @@ internal class DimensionTextNodeCache {
         const val RECORD_LIMIT = 16
     }
 }
-
-internal fun drawDimensionText(
-    canvas: Canvas, text: String, paint: Paint, fill: Int, outline: Int, strokeWidth: Float, mode: DimensionTextMode,
-) {
-    if (mode.drawOutline) {
-        paint.color = outline
-        paint.style = Paint.Style.STROKE
-        paint.strokeJoin = Paint.Join.ROUND
-        paint.strokeWidth = strokeWidth
-        canvas.drawText(text, 0f, 0f, paint)
-    }
-    if (mode.drawFill) {
-        paint.style = Paint.Style.FILL
-        paint.color = fill
-        canvas.drawText(text, 0f, 0f, paint)
-    }
-}

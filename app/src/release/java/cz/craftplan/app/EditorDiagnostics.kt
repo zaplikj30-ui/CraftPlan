@@ -14,10 +14,6 @@ internal class EditorDiagnostics {
 
     fun dimensionTextModeDrawn(mode: DimensionTextMode, count: Int, scale: Float, left: Float, top: Float) = Unit
 
-    fun dimensionTextCacheFrame(entries: Int, bytes: Int, hits: Int, records: Int, fallbacks: Int) = Unit
-
-    fun dimensionVectorFrame(entries: Int, hits: Int, builds: Int, fallbacks: Int, duringGesture: Boolean) = Unit
-
     fun dimensionAtlasFrame(entries: Int, bytes: Int, buildNs: Long, hits: Int, fallbacks: Int, duringGesture: Boolean) = Unit
 
     fun action(
@@ -88,8 +84,6 @@ internal class EditorDiagnostics {
     fun finishExternalImportPicker() = Unit
 
     fun beginPhotoImportTiming(): PhotoImportTiming? = null
-
-    fun rasterDetailsForRecording(): DimensionRasterDetails? = null
 
     fun inkCandidateObserver(field: DimensionField, strokeCount: Int, endMs: Long?,
         preContext: String): ((List<String>) -> Unit)? = null

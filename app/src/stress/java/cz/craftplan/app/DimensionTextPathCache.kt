@@ -65,10 +65,3 @@ internal class DimensionTextPathCache {
         const val MIN_TEXT_PX = 12f
     }
 }
-
-// One simple LTR run, using the original Paint's shaping, alignment and baseline.
-// Any prefix, suffix or note outside this subset falls back as a whole.
-private val VECTOR_NUMERIC_LABEL = Regex("""≈?[0-9]+(?:[.,/][0-9]+)?(?: (?:µm|mm|cm|m|in|ft))?""")
-
-internal fun supportsVectorDimensionText(text: String): Boolean =
-    text.length in 1..32 && VECTOR_NUMERIC_LABEL.matches(text)

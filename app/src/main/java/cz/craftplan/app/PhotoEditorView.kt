@@ -18,11 +18,6 @@ import android.view.View
 import android.view.ViewConfiguration
 import java.util.UUID
 import kotlin.math.hypot
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 internal class PhotoEditorView(context: Context, photo: Bitmap, media: StoredPhoto) : View(context) {
     private var photo: Bitmap? = photo
@@ -93,14 +88,7 @@ internal class PhotoEditorView(context: Context, photo: Bitmap, media: StoredPho
         }
     // Fixed toolbar top in this View's pixels; the extra row is deliberately ignored.
     var fixedToolbarTopPx: Int? = null
-    private var dimensionTextCache: DimensionTextNodeCache? = null
-    private var dimensionTextCacheSession: Any? = null
-    private var dimensionTextRasterCache: DimensionTextRasterCache? = null
-    private var dimensionTextPathCache: DimensionTextPathCache? = null
-    private var dimensionTextAtlas: DimensionLabelTexture? = null
-    private var atlasJob: Job? = null
-    private var atlasLabels: Map<UUID, DimensionLabel>? = null
-    private var atlasColor: DimensionColor? = null
+    private val experimentalText = ExperimentalDimensionTextRenderer(labelPaint, density, ::invalidate)
     private var msdfAtlasResource: Lazy<MsdfDimensionAtlas?>? = lazy { MsdfDimensionAtlas.load(context.assets) }
     private val msdfAtlas get() = msdfAtlasResource?.value
     private var msdfPaintResource: Lazy<TextPaint?>? = lazy {
@@ -128,8 +116,9 @@ internal class PhotoEditorView(context: Context, photo: Bitmap, media: StoredPho
         !touchStream.pinchOnly && !ownsDimensionStream && dragging -> ProbePhase.PAN
         else -> ProbePhase.OTHER
     }
-    internal val dimensionTextAtlasReady: Boolean get() = dimensionTextAtlas != null
-    internal val dimensionTextAtlasLastFrameHits: Int get() = atlasHits
+    internal val dimensionTextAtlasReady: Boolean get() = experimentalText.atlasReady
+    internal val dimensionTextAtlasLastFrameHits: Int
+        get() = if (dimensionTextMode == DimensionTextMode.F) atlasHits else experimentalText.atlasHits
     internal fun motionTestViewport(): Triple<Float, Float, Float> =
         Triple(viewport.scale, viewport.left, viewport.top)
     var dimensionTextMode = EditorRenderingDefaults.configured.textMode
@@ -139,9 +128,10 @@ internal class PhotoEditorView(context: Context, photo: Bitmap, media: StoredPho
             val fontChanged = field.usesMsdfFont != mode.usesMsdfFont
             if (field == DimensionTextMode.F && msdfAtlasInitialized) msdfAtlas?.clearMeshes()
             field = mode
-            clearDimensionTextCache()
+            experimentalText.clear()
             atlasHits = 0
             atlasFallbacks = 0
+            experimentalText.resetAtlasCounters()
             if (fontChanged) {
                 clearDimensionGesture()
                 updateDimensionLabels()
@@ -325,23 +315,10 @@ internal class PhotoEditorView(context: Context, photo: Bitmap, media: StoredPho
         if (visibility != VISIBLE && !isReleased) endTouchSequence(canceled = true)
     }
 
-    private fun clearDimensionTextCache() {
-        dimensionTextCache?.clear()
-        dimensionTextCache = null
-        // HWUI may still hold references in a submitted display list. Never recycle drawn bitmaps.
-        dimensionTextRasterCache = null
-        dimensionTextPathCache = null
-        atlasJob?.cancel()
-        atlasLabels = null
-        atlasColor = null
-        dimensionTextAtlas = null
-        dimensionTextCacheSession = null
-    }
-
     private fun stopTransientWork() {
         endTouchSequence(canceled = true)
         if (msdfAtlasInitialized) msdfAtlas?.clearMeshes()
-        clearDimensionTextCache()
+        experimentalText.clear()
     }
 
     override fun onDetachedFromWindow() {
@@ -359,7 +336,7 @@ internal class PhotoEditorView(context: Context, photo: Bitmap, media: StoredPho
         photo = null
         msdfPaintResource = null
         msdfAtlasResource = null
-        atlasJob = null
+        experimentalText.release()
         testProbe = null
         testProbeSessionId = 0L
         diagnostics = null
@@ -390,29 +367,10 @@ internal class PhotoEditorView(context: Context, photo: Bitmap, media: StoredPho
         frameRenderDetails = if (probe?.renderDetailsEnabled(probeId, dimensionTextMode) == true) {
             renderDetailsBuffer.apply { beginFrame(viewport.scale) }
         } else null
-        if (dimensionTextMode == DimensionTextMode.D || dimensionTextMode == DimensionTextMode.E ||
-            dimensionTextMode == DimensionTextMode.G
-        ) {
-            val session = recorder?.recordingIdentity
-            if (session != null && session !== dimensionTextCacheSession) {
-                // Start each measured run with an empty application cache.
-                clearDimensionTextCache()
-                dimensionTextCacheSession = session
-            }
-            if (dimensionTextMode == DimensionTextMode.D) {
-                val cache = dimensionTextCache ?: DimensionTextNodeCache().also { dimensionTextCache = it }
-                cache.beginFrame()
-            } else if (dimensionTextMode == DimensionTextMode.E) {
-                val cache = dimensionTextRasterCache ?: DimensionTextRasterCache().also { dimensionTextRasterCache = it }
-                cache.beginFrame(recorder?.rasterDetailsForRecording())
-            } else {
-                val cache = dimensionTextPathCache ?: DimensionTextPathCache().also { dimensionTextPathCache = it }
-                cache.beginFrame()
-            }
-        }
-        if (dimensionTextMode.usesAtlas || dimensionTextMode == DimensionTextMode.F) {
-            if (dimensionTextMode.usesAtlas && canvas.isHardwareAccelerated) prepareDimensionTextAtlas()
-            if (dimensionTextMode == DimensionTextMode.F && canvas.isHardwareAccelerated) msdfAtlas?.beginFrame()
+        experimentalText.beginFrame(dimensionTextMode, canvas.isHardwareAccelerated,
+            recorder, appearance.labelColor, preparedLabels.rendered)
+        if (dimensionTextMode == DimensionTextMode.F) {
+            if (canvas.isHardwareAccelerated) msdfAtlas?.beginFrame()
             atlasHits = 0
             atlasFallbacks = 0
         }
@@ -480,53 +438,15 @@ internal class PhotoEditorView(context: Context, photo: Bitmap, media: StoredPho
             onDrawCounts(rendered, visibleCommitted)
             it.metrics.draw(started, finished, touchInProgress)
             it.operation(DiagnosticAction.DRAW, finished - started)
-            dimensionTextCache?.let { cache ->
-                it.dimensionTextCacheFrame(cache.entries, cache.chargedBytes, cache.hits, cache.records, cache.fallbacks)
-            }
-            dimensionTextRasterCache?.let { cache ->
-                it.dimensionTextCacheFrame(cache.entries, cache.bytes, cache.hits, cache.rasterizations, cache.fallbacks)
-            }
-            dimensionTextPathCache?.let { cache ->
-                it.dimensionVectorFrame(cache.entries, cache.hits, cache.builds, cache.fallbacks, touchInProgress)
-            }
+            experimentalText.recordFrame(dimensionTextMode, it, touchInProgress)
             if (dimensionTextMode == DimensionTextMode.F) {
                 val atlas = msdfAtlas
                 it.dimensionAtlasFrame(atlas?.entries ?: 0, atlas?.bytes ?: 0, atlas?.buildNs ?: 0L,
-                    atlasHits, atlasFallbacks, touchInProgress)
-            } else if (dimensionTextMode.usesAtlas) {
-                val atlas = dimensionTextAtlas
-                it.dimensionAtlasFrame(atlas?.size ?: 0, atlas?.bytes ?: 0, atlas?.buildNs ?: 0L,
                     atlasHits, atlasFallbacks, touchInProgress)
             }
         }
         if (dimensionTextMode == DimensionTextMode.F && canvas.isHardwareAccelerated &&
             msdfAtlas?.needsAnotherFrame == true) postInvalidateOnAnimation()
-    }
-
-    private fun prepareDimensionTextAtlas() {
-        val color = appearance.labelColor
-        val current = preparedLabels.rendered
-        if (atlasLabels === current && atlasColor == color) return
-        val previous = atlasJob
-        previous?.cancel()
-        dimensionTextAtlas = null
-        atlasLabels = current
-        atlasColor = color
-        if (current.isEmpty()) return
-        val font = Paint(labelPaint)
-        val mode = dimensionTextMode
-        atlasJob = CoroutineScope(Dispatchers.Main.immediate).launch {
-            previous?.join()
-            dimensionTextAtlas = withContext(Dispatchers.Default) {
-                val text = current.values.asSequence().mapNotNull { it.text }
-                if (mode == DimensionTextMode.I) {
-                    DimensionGlyphAtlas.build(text, font, color.argb, color.contrastArgb, 2f * density)
-                } else {
-                    DimensionTextAtlas.build(text, font, color.argb, color.contrastArgb, 2f * density)
-                }
-            }
-            invalidate()
-        }
     }
 
     private fun drawWorkspaceGrid(canvas: Canvas) {
@@ -637,32 +557,21 @@ internal class PhotoEditorView(context: Context, photo: Bitmap, media: StoredPho
             val strokeWidth = 2f * density
             frameRenderDetails?.label(
                 textPaint.textSize * labelScale * if (inMagnifier) MAGNIFIER_ZOOM else 1f, inMagnifier)
-            val cached = when (dimensionTextMode) {
-                DimensionTextMode.D -> dimensionTextCache?.draw(canvas, label, labelPaint, fill, outline, strokeWidth)
-                DimensionTextMode.E -> dimensionTextRasterCache?.draw(canvas, label, labelPaint, fill, outline,
-                    strokeWidth, labelScale * if (inMagnifier) MAGNIFIER_ZOOM else 1f)
-                DimensionTextMode.G -> dimensionTextPathCache?.draw(canvas, label, labelPaint, fill, outline,
-                    strokeWidth, labelPaint.textSize * labelScale * if (inMagnifier) MAGNIFIER_ZOOM else 1f)
-                DimensionTextMode.F -> {
-                    val result = if (decoration.usesMsdfFont) {
-                        msdfAtlas?.draw(canvas, label, textPaint.textSize,
-                            textPaint.textSize * labelScale * if (inMagnifier) MAGNIFIER_ZOOM else 1f,
-                            strokeWidth, fill, outline, msdfTextRange) ?: MsdfDrawOutcome.ATLAS_UNAVAILABLE
-                    } else if (frameRenderDetails != null &&
-                        (!msdfAtlasInitialized || msdfAtlas == null)
-                    ) MsdfDrawOutcome.ATLAS_UNAVAILABLE else MsdfDrawOutcome.UNSUPPORTED_LABEL
-                    frameRenderDetails?.outcome(result)
-                    val drawn = result == MsdfDrawOutcome.DRAWN
-                    if (drawn) atlasHits++ else atlasFallbacks++
-                    drawn
-                }
-                DimensionTextMode.H, DimensionTextMode.I -> {
-                    val drawn = dimensionTextAtlas?.draw(canvas, label, fill, outline,
-                        labelScale * if (inMagnifier) MAGNIFIER_ZOOM else 1f) == true
-                    if (drawn) atlasHits++ else atlasFallbacks++
-                    drawn
-                }
-                else -> false
+            val magnifierScale = if (inMagnifier) MAGNIFIER_ZOOM else 1f
+            val cached = if (dimensionTextMode == DimensionTextMode.F) {
+                val result = if (decoration.usesMsdfFont) {
+                    msdfAtlas?.draw(canvas, label, textPaint.textSize,
+                        textPaint.textSize * labelScale * magnifierScale,
+                        strokeWidth, fill, outline, msdfTextRange) ?: MsdfDrawOutcome.ATLAS_UNAVAILABLE
+                } else if (frameRenderDetails != null &&
+                    (!msdfAtlasInitialized || msdfAtlas == null)
+                ) MsdfDrawOutcome.ATLAS_UNAVAILABLE else MsdfDrawOutcome.UNSUPPORTED_LABEL
+                frameRenderDetails?.outcome(result)
+                val drawn = result == MsdfDrawOutcome.DRAWN
+                if (drawn) atlasHits++ else atlasFallbacks++
+                drawn
+            } else {
+                experimentalText.draw(dimensionTextMode, canvas, label, fill, outline, strokeWidth, labelScale, magnifierScale)
             }
             if (cached != true) {
                 if (testProbe != null) canvasTextDraws++
