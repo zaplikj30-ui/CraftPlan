@@ -105,3 +105,51 @@ jobs:
             app/build/outputs/apk/m1/SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 7
+
+  release-check:
+    if: github.event.head_commit.message == '[publish m1 release check]' && github.run_attempt == 1
+    concurrency:
+      group: craftplan-m1-release-check
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout M1 branch
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          check-latest: true
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: platform-tools
+
+      - name: Install Android SDK 37.1
+        run: sdkmanager --install "platforms;android-37.1" "build-tools;36.0.0"
+
+      - name: Validate Gradle Wrapper and set up caching
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: false
+
+      - name: JVM tests and lint
+        run: ./gradlew --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx4g -XX:MaxMetaspaceSize=1g" --dependency-verification=strict :app:testDebugUnitTest :app:lintDebug
+
+      - name: Build and verify isolated release APK
+        run: bash .github/scripts/build-m1-release-check.sh
+
+      - name: Retain verified control APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: CraftPlan-release-check-${{ github.sha }}
+          path: |
+            app/build/outputs/apk/release-check/CraftPlan-release-check.apk
+            app/build/outputs/apk/release-check/SHA256SUMS.txt
+            app/build/outputs/apk/release-check/verification.txt
+          if-no-files-found: error
+          retention-days: 7

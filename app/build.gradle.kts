@@ -26,6 +26,11 @@ val verifiedBuildNumber = m1BuildNumber?.let {
 // Android instrumentation sources/dependencies are opt-in, never part of ordinary APK builds.
 val androidQaEnabled = providers.gradleProperty("craftplanAndroidQa").orNull == "true"
 val jvmCoverageEnabled = providers.gradleProperty("craftplanJvmCoverage").orNull == "true"
+// One-off, isolated release verification; never changes the normal M1 identity.
+val releaseCheck = providers.gradleProperty("craftplanReleaseCheck").orNull == "true"
+require(!releaseCheck || (!configureM1 && !androidQaEnabled && !jvmCoverageEnabled)) {
+    "Release check must not use M1 signing, Android QA or coverage configuration."
+}
 
 android {
     namespace = "cz.craftplan.app"
@@ -36,6 +41,7 @@ android {
 
     defaultConfig {
         applicationId = "cz.craftplan.app"
+        manifestPlaceholders["craftplanLauncherLabel"] = "@string/app_name"
         if (androidQaEnabled) testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         minSdk = 33
         targetSdk = 36
@@ -44,6 +50,13 @@ android {
         buildConfigField("boolean", "ENABLE_STRESS_TOOLS", "false")
         buildConfigField("boolean", "USE_LEGACY_EDITOR_DEFAULTS", "false")
         buildConfigField("int", "M1_BUILD_NUMBER", "0")
+    }
+
+    if (releaseCheck) {
+        buildTypes.getByName("release") {
+            applicationIdSuffix = ".releasecheck"
+            manifestPlaceholders["craftplanLauncherLabel"] = "CraftPlan – kontrolní"
+        }
     }
 
     buildTypes.getByName("debug").buildConfigField("boolean", "ENABLE_STRESS_TOOLS", "true")
