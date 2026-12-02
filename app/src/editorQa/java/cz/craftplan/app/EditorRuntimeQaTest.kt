@@ -1,6 +1,7 @@
 package cz.craftplan.app
 
 import android.app.Instrumentation
+import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -20,6 +21,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.view.Window
+import androidx.compose.runtime.derivedStateOf
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.After
@@ -665,6 +667,125 @@ class EditorRuntimeQaTest {
         fun reset() = synchronized(frames) { frames.clear() }
         fun between(start: Long,end: Long): List<Frame> = synchronized(frames) {
             frames.filter { it.vsync in start..end && it.duration > 0 && it.first == 0L }
+        }
+    }
+
+    @Test
+    fun editorPreferencesRestoreLegacyValuesAndRetainTheOriginalSource() = main {
+        val context = instrumentation.targetContext
+        val name = "editor-preferences-qa-" + UUID.randomUUID()
+        val source = context.getSharedPreferences(name, Context.MODE_PRIVATE)
+        val other = context.getSharedPreferences("$name-other", Context.MODE_PRIVATE)
+        try {
+            val defaults = EditorPreferences()
+            defaults.restore(other) {}
+            assertNull(defaults.photoCamera)
+            assertEquals(PhotoQualityPreferences(), defaults.photoQualityPreferences)
+            assertEquals(ToolbarLayout.Default, defaults.toolbarLayout)
+            assertEquals(EditorStatusBarSettings(), defaults.statusBarSettings)
+            assertEquals(DimensionAppearance(), defaults.dimensionAppearance)
+            assertFalse(defaults.toolbarExpanded)
+            assertFalse(defaults.toolbarExtraExpanded)
+            assertFalse(defaults.dimensionsRequireSelection)
+            assertFalse(defaults.labelsLocked)
+            assertTrue(defaults.cameraPreviewEnabled)
+            assertTrue(defaults.toolbarHintsEnabled)
+
+            val customLayout = ToolbarLayout.Default.move(ToolbarIcon.SETTINGS, ToolbarDrop(ToolbarRow.EXTRA))
+            assertTrue(source.edit()
+                .putString("photo_camera", "phone")
+                .putString("photo_camera_quality", "medium")
+                .putString("photo_import_quality", "economy")
+                .putBoolean("toolbar_expanded", true)
+                .putBoolean("toolbar_extra_expanded", true)
+                .putString("toolbar_icon_layout", customLayout.toPreference())
+                .putBoolean("dimensions_require_selection", true)
+                .putBoolean("camera_preview_enabled", false)
+                .putBoolean("toolbar_hints_enabled", false)
+                .putBoolean("labels_locked", true)
+                .putBoolean("status_bar_hide_landscape", false)
+                .putBoolean("dimension_label_inline", false)
+                .putBoolean("dimension_label_transparent", false)
+                .putInt("dimension_geometry_size", 165)
+                .putInt("dimension_label_size", 180)
+                .putInt("dimension_inline_drag_tolerance_degrees", 20)
+                .putString("dimension_geometry_color", "RED")
+                .putString("dimension_label_color", "BLUE")
+                .commit())
+
+            val owner = EditorPreferences()
+            val observedExpansion = derivedStateOf { owner.toolbarExpanded to owner.toolbarExtraExpanded }
+            assertEquals(false to false, observedExpansion.value)
+            val originalQualities = PhotoQualityPreferences(PhotoQuality.MEDIUM, PhotoQuality.ECONOMY)
+            owner.restore(source) {
+                assertSame(source, owner.preferences)
+                assertEquals(PhotoCamera.PHONE, owner.photoCamera)
+                assertEquals(originalQualities, owner.photoQualityPreferences)
+                assertFalse(owner.toolbarExpanded)
+                assertFalse(source.contains("dimension_appearance_calibration"))
+            }
+            assertEquals(true to true, observedExpansion.value)
+            assertEquals(customLayout, owner.toolbarLayout)
+            assertTrue(owner.dimensionsRequireSelection)
+            assertTrue(owner.labelsLocked)
+            assertFalse(owner.cameraPreviewEnabled)
+            assertFalse(owner.toolbarHintsEnabled)
+            assertEquals(EditorStatusBarSettings(landscapeOverride = false), owner.statusBarSettings)
+
+            val migrated = DimensionAppearance(
+                inline = false, geometryPercent = 150, labelPercent = 150,
+                geometryColor = DimensionColor.RED, labelColor = DimensionColor.BLUE,
+            )
+            assertEquals(migrated, owner.dimensionAppearance)
+            assertEquals(1, source.getInt("dimension_appearance_calibration", 0))
+            val restored = EditorPreferences()
+            restored.restore(source) {}
+            assertEquals(migrated, restored.dimensionAppearance)
+            assertEquals(customLayout, restored.toolbarLayout)
+
+            owner.restore(other) { fail("Already initialized owner must not restore again") }
+            assertSame(source, owner.preferences)
+            owner.setDefaultPhotoQuality(forCamera = true, quality = PhotoQuality.FULL)
+            assertEquals("full", source.getString("photo_camera_quality", null))
+            assertEquals("economy", source.getString("photo_import_quality", null))
+            owner.setDefaultPhotoQuality(forCamera = false, quality = PhotoQuality.MEDIUM)
+            assertEquals(PhotoQualityPreferences(PhotoQuality.FULL, PhotoQuality.MEDIUM), owner.photoQualityPreferences)
+            assertEquals("medium", source.getString("photo_import_quality", null))
+            assertFalse(other.contains("photo_camera_quality"))
+
+            owner.setToolbarExpansion(false, false) {
+                assertEquals(false to false, observedExpansion.value)
+                assertTrue(source.getBoolean("toolbar_expanded", false))
+                assertTrue(source.getBoolean("toolbar_extra_expanded", false))
+            }
+            assertFalse(source.getBoolean("toolbar_expanded", true))
+            assertFalse(source.getBoolean("toolbar_extra_expanded", true))
+            owner.setToolbarExpansion(false, false) { fail("Unchanged expansion must not notify") }
+            owner.setToolbarExtraExpansion(false) { fail("Unchanged extra expansion must not notify") }
+            owner.toggleLabelLock {
+                assertFalse(owner.labelsLocked)
+                assertTrue(source.getBoolean("labels_locked", false))
+            }
+            assertFalse(source.getBoolean("labels_locked", true))
+
+            // A sentinel distinguishes skipping the write from merely writing the same value again.
+            source.edit().putString("toolbar_icon_layout", "sentinel").putString("dimension_label_color", "PINK").apply()
+            owner.moveToolbarIcon(ToolbarIcon.SETTINGS, ToolbarDrop(ToolbarRow.EXTRA, ToolbarIcon.SETTINGS))
+            owner.updateDimensionAppearance(migrated)
+            assertEquals("sentinel", source.getString("toolbar_icon_layout", null))
+            assertEquals("PINK", source.getString("dimension_label_color", null))
+            owner.resetToolbarLayout()
+            assertEquals(ToolbarLayout.Default.toPreference(), source.getString("toolbar_icon_layout", null))
+
+            owner.setStatusBarHidden(portrait = true, hidden = true)
+            assertEquals(EditorStatusBarSettings(portraitOverride = true, landscapeOverride = false), owner.statusBarSettings)
+            assertTrue(source.getBoolean("status_bar_hide_portrait", false))
+            assertFalse(source.contains("show_notes"))
+        } finally {
+            source.edit().clear().commit()
+            other.edit().clear().commit()
+            context.deleteSharedPreferences(name)
+            context.deleteSharedPreferences("$name-other")
         }
     }
 

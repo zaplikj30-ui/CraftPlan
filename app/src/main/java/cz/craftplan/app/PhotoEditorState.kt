@@ -27,6 +27,7 @@ import java.util.UUID
 internal enum class PhotoListStatus { LOADING, READY, FAILED }
 
 internal class PhotoEditorState(application: Application) : AndroidViewModel(application) {
+    private val editorPreferences = EditorPreferences()
     var currentPhoto by mutableStateOf<StoredPhoto?>(null)
         private set
     var importedPhotos by mutableStateOf(PhotoList(emptyList(), emptyList()))
@@ -1047,29 +1048,20 @@ internal class PhotoEditorState(application: Application) : AndroidViewModel(app
     val inkController = InkDraftController(viewModelScope)
     var valueDraft by mutableStateOf<DimensionValueDraft?>(null)
     var showNotes by mutableStateOf(true)
-    var toolbarExpanded by mutableStateOf(false)
-        private set
-    var toolbarExtraExpanded by mutableStateOf(false)
-        private set
+    val toolbarExpanded get() = editorPreferences.toolbarExpanded
+    val toolbarExtraExpanded get() = editorPreferences.toolbarExtraExpanded
     var fitRequest by mutableStateOf(0)
         private set
-    var dimensionsRequireSelection by mutableStateOf(false)
-        private set
-    var toolbarLayout by mutableStateOf(ToolbarLayout.Default)
-        private set
-    var cameraPreviewEnabled by mutableStateOf(true)
-        private set
-    var toolbarHintsEnabled by mutableStateOf(true)
-        private set
+    val dimensionsRequireSelection get() = editorPreferences.dimensionsRequireSelection
+    val toolbarLayout get() = editorPreferences.toolbarLayout
+    val cameraPreviewEnabled get() = editorPreferences.cameraPreviewEnabled
+    val toolbarHintsEnabled get() = editorPreferences.toolbarHintsEnabled
     var toolbarHint by mutableStateOf<Int?>(null)
         private set
     private var toolbarHintJob: Job? = null
-    var labelsLocked by mutableStateOf(false)
-        private set
-    var statusBarSettings by mutableStateOf(EditorStatusBarSettings())
-        private set
-    var dimensionAppearance by mutableStateOf(DimensionAppearance())
-        private set
+    val labelsLocked get() = editorPreferences.labelsLocked
+    val statusBarSettings get() = editorPreferences.statusBarSettings
+    val dimensionAppearance get() = editorPreferences.dimensionAppearance
     var dimensionTestAppearances by mutableStateOf(DimensionTestAppearances())
         private set
 
@@ -1086,32 +1078,21 @@ internal class PhotoEditorState(application: Application) : AndroidViewModel(app
     fun clearTestAppearances() {
         dimensionTestAppearances = DimensionTestAppearances()
     }
-    var photoQualityPreferences by mutableStateOf(PhotoQualityPreferences())
-        private set
+    val photoQualityPreferences get() = editorPreferences.photoQualityPreferences
     var oneShotCameraQuality by mutableStateOf<PhotoQuality?>(null)
-    var photoCamera by mutableStateOf<PhotoCamera?>(null)
-        private set
+    val photoCamera get() = editorPreferences.photoCamera
 
-    fun choosePhotoCamera(camera: PhotoCamera) {
-        photoCamera = camera
-        preferences?.edit()?.putString("photo_camera", camera.preferenceValue)?.apply()
-    }
+    fun choosePhotoCamera(camera: PhotoCamera) = editorPreferences.choosePhotoCamera(camera)
 
-    fun setDefaultPhotoQuality(forCamera: Boolean, quality: PhotoQuality) {
-        photoQualityPreferences = photoQualityPreferences.update(forCamera, quality)
-        val key = if (forCamera) "photo_camera_quality" else "photo_import_quality"
-        preferences?.edit()?.putString(key, quality.storedName)?.apply()
-    }
+    fun setDefaultPhotoQuality(forCamera: Boolean, quality: PhotoQuality) = editorPreferences.setDefaultPhotoQuality(forCamera, quality)
 
-    private var preferences: SharedPreferences? = null
+    private val preferences get() = editorPreferences.preferences
 
     fun restorePreferences(source: SharedPreferences) {
-        if (preferences != null) return
-        preferences = source
-        photoCamera = PhotoCamera.fromPreference(source.all["photo_camera"] as? String)
-        photoQualityPreferences = PhotoQualityPreferences.fromPreferences(
-            source.all["photo_camera_quality"] as? String, source.all["photo_import_quality"] as? String,
-        )
+        editorPreferences.restore(source) { restoreDiagnosticPreferences(source) }
+    }
+
+    private fun restoreDiagnosticPreferences(source: SharedPreferences) {
         if (BuildConfig.ENABLE_STRESS_TOOLS) {
             testMsdfEnabled = source.getBoolean("test_msdf_enabled", BuildConfig.DEFAULT_MSDF_ENABLED)
             testPerformanceEnabled = source.getBoolean("test_performance_enabled", false)
@@ -1127,68 +1108,16 @@ internal class PhotoEditorState(application: Application) : AndroidViewModel(app
                 diagnostics.coldStart()
             }
         }
-        toolbarExpanded = source.getBoolean("toolbar_expanded", false)
-        toolbarExtraExpanded = source.getBoolean("toolbar_extra_expanded", false)
-        dimensionsRequireSelection = source.getBoolean("dimensions_require_selection", false)
-        toolbarLayout = ToolbarLayout.fromPreference(source.all["toolbar_icon_layout"] as? String)
-        cameraPreviewEnabled = source.getBoolean("camera_preview_enabled", true)
-        toolbarHintsEnabled = source.getBoolean("toolbar_hints_enabled", true)
-        labelsLocked = source.getBoolean("labels_locked", false)
-        val legacyAppearance = source.getInt("dimension_appearance_calibration", 0) < 1
-        val geometryPercent = source.getInt("dimension_geometry_size", 100)
-        val labelPercent = source.getInt("dimension_label_size", 100)
-        val tolerance = source.getInt("dimension_inline_drag_tolerance_degrees", DEFAULT_INLINE_DRAG_TOLERANCE_DEGREES)
-        dimensionAppearance = DimensionAppearance(
-            inline = source.getBoolean("dimension_label_inline", true),
-            background = if (legacyAppearance) DimensionLabelBackground.TRANSPARENT else
-                DimensionLabelBackground.fromPreference(source.getString("dimension_label_background", null),
-                    source.getBoolean("dimension_label_transparent", true)),
-            geometryPercent = if (legacyAppearance) rebaseLegacyDimensionSize(geometryPercent, DIMENSION_GEOMETRY_BASE_PERCENT)
-                else dimensionSizePercent(geometryPercent),
-            labelPercent = if (legacyAppearance) rebaseLegacyDimensionSize(labelPercent, DIMENSION_LABEL_BASE_PERCENT)
-                else dimensionSizePercent(labelPercent),
-            inlineDragToleranceDegrees = if (legacyAppearance && tolerance == 20) DEFAULT_INLINE_DRAG_TOLERANCE_DEGREES
-                else clampInlineDragTolerance(tolerance),
-            geometryColor = DimensionColor.fromPreference(source.getString("dimension_geometry_color", null), DimensionColor.YELLOW),
-            labelColor = DimensionColor.fromPreference(source.getString("dimension_label_color", null), DimensionColor.WHITE),
-        )
-        if (legacyAppearance) {
-            // Old transparency was false by default and was written even when only a size changed.
-            // Adopt the new reference default once; subsequent choices are retained unchanged.
-            source.edit().putString("dimension_label_background", dimensionAppearance.background.name)
-                .putInt("dimension_geometry_size", dimensionAppearance.geometryPercent)
-                .putInt("dimension_label_size", dimensionAppearance.labelPercent)
-                .putInt("dimension_inline_drag_tolerance_degrees", dimensionAppearance.inlineDragToleranceDegrees)
-                .putInt("dimension_appearance_calibration", 1).apply()
-        }
-        statusBarSettings = EditorStatusBarSettings(
-            portraitOverride = if (source.contains("status_bar_hide_portrait")) source.getBoolean("status_bar_hide_portrait", false) else null,
-            landscapeOverride = if (source.contains("status_bar_hide_landscape")) source.getBoolean("status_bar_hide_landscape", false) else null,
-        )
     }
 
-    fun moveToolbarIcon(icon: ToolbarIcon, drop: ToolbarDrop) {
-        updateToolbarLayout(toolbarLayout.move(icon, drop))
-    }
+    fun moveToolbarIcon(icon: ToolbarIcon, drop: ToolbarDrop) = editorPreferences.moveToolbarIcon(icon, drop)
 
-    fun resetToolbarLayout() {
-        updateToolbarLayout(ToolbarLayout.Default)
-    }
+    fun resetToolbarLayout() = editorPreferences.resetToolbarLayout()
 
-    private fun updateToolbarLayout(layout: ToolbarLayout) {
-        if (layout == toolbarLayout) return
-        toolbarLayout = layout
-        preferences?.edit()?.putString("toolbar_icon_layout", layout.toPreference())?.apply()
-    }
-
-    fun updateCameraPreviewEnabled(enabled: Boolean) {
-        cameraPreviewEnabled = enabled
-        preferences?.edit()?.putBoolean("camera_preview_enabled", enabled)?.apply()
-    }
+    fun updateCameraPreviewEnabled(enabled: Boolean) = editorPreferences.updateCameraPreviewEnabled(enabled)
 
     fun updateToolbarHintsEnabled(enabled: Boolean) {
-        toolbarHintsEnabled = enabled
-        preferences?.edit()?.putBoolean("toolbar_hints_enabled", enabled)?.apply()
+        editorPreferences.updateToolbarHintsEnabled(enabled)
         if (!enabled) clearToolbarHint()
     }
 
@@ -1209,31 +1138,11 @@ internal class PhotoEditorState(application: Application) : AndroidViewModel(app
         }
     }
 
-    fun updateDimensionsRequireSelection(enabled: Boolean) {
-        dimensionsRequireSelection = enabled
-        preferences?.edit()?.putBoolean("dimensions_require_selection", enabled)?.apply()
-    }
+    fun updateDimensionsRequireSelection(enabled: Boolean) = editorPreferences.updateDimensionsRequireSelection(enabled)
 
-    fun updateDimensionAppearance(value: DimensionAppearance) {
-        if (dimensionAppearance == value) return
-        dimensionAppearance = value
-        preferences?.edit()
-            ?.putBoolean("dimension_label_inline", value.inline)
-            ?.putString("dimension_label_background", value.background.name)
-            ?.putString("dimension_geometry_color", value.geometryColor.name)
-            ?.putString("dimension_label_color", value.labelColor.name)
-            ?.putInt("dimension_geometry_size", value.geometryPercent)
-            ?.putInt("dimension_label_size", value.labelPercent)
-            ?.putInt("dimension_inline_drag_tolerance_degrees", value.inlineDragToleranceDegrees)
-            ?.apply()
-    }
+    fun updateDimensionAppearance(value: DimensionAppearance) = editorPreferences.updateDimensionAppearance(value)
 
-    fun setStatusBarHidden(portrait: Boolean, hidden: Boolean) {
-        statusBarSettings = statusBarSettings.withHidden(portrait, hidden)
-        preferences?.edit()?.putBoolean(
-            if (portrait) "status_bar_hide_portrait" else "status_bar_hide_landscape", hidden,
-        )?.apply()
-    }
+    fun setStatusBarHidden(portrait: Boolean, hidden: Boolean) = editorPreferences.setStatusBarHidden(portrait, hidden)
 
     private fun recordToolbarState() {
         diagnostics.action(
@@ -1246,22 +1155,11 @@ internal class PhotoEditorState(application: Application) : AndroidViewModel(app
         val (expanded, extraExpanded) = toolbarHorizontalExpansionAfterDrag(
             toolbarExpanded, toolbarExtraExpanded, delta, threshold,
         )
-        if (toolbarExpanded == expanded && toolbarExtraExpanded == extraExpanded) return
-        toolbarExpanded = expanded
-        toolbarExtraExpanded = extraExpanded
-        recordToolbarState()
-        preferences?.edit()
-            ?.putBoolean("toolbar_expanded", expanded)
-            ?.putBoolean("toolbar_extra_expanded", extraExpanded)
-            ?.apply()
+        editorPreferences.setToolbarExpansion(expanded, extraExpanded, ::recordToolbarState)
     }
 
-    fun setToolbarExtraExpansion(expanded: Boolean) {
-        if (toolbarExtraExpanded == expanded) return
-        toolbarExtraExpanded = expanded
-        recordToolbarState()
-        preferences?.edit()?.putBoolean("toolbar_extra_expanded", expanded)?.apply()
-    }
+    fun setToolbarExtraExpansion(expanded: Boolean) =
+        editorPreferences.setToolbarExtraExpansion(expanded, ::recordToolbarState)
 
     fun requestFit() {
         fitRequest++
@@ -1281,9 +1179,9 @@ internal class PhotoEditorState(application: Application) : AndroidViewModel(app
     }
 
     fun toggleLabelLock() {
-        labelsLocked = !labelsLocked
-        diagnostics.action(DiagnosticAction.LABEL_LOCK, DiagnosticResult.APPLIED, detail = if (labelsLocked) 1 else 0)
-        preferences?.edit()?.putBoolean("labels_locked", labelsLocked)?.apply()
+        editorPreferences.toggleLabelLock {
+            diagnostics.action(DiagnosticAction.LABEL_LOCK, DiagnosticResult.APPLIED, detail = if (labelsLocked) 1 else 0)
+        }
     }
 
     fun applyDimensionChange(next: DimensionScene): Boolean {
