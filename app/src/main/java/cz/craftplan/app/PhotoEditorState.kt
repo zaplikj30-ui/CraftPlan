@@ -1,5 +1,6 @@
 package cz.craftplan.app
 
+import android.app.ActivityManager
 import android.app.Application
 import android.content.ContentResolver
 import android.content.SharedPreferences
@@ -19,8 +20,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
 import java.io.IOException
 import java.util.UUID
 
@@ -860,111 +859,35 @@ internal class PhotoEditorState(application: Application) : AndroidViewModel(app
 
     fun resetDiagnostics() = diagnosticSession.resetDiagnostics()
 
-    var stressBusy by mutableStateOf(false)
-        private set
-    var stressGenerationMs by mutableStateOf<Double?>(null)
-        private set
-    private var stressJob: Job? = null
+    private val stressSession = EditorStressSession(viewModelScope, diagnostics)
+    val stressBusy get() = stressSession.stressBusy
+    val stressGenerationMs get() = stressSession.stressGenerationMs
+    val testOverlay get() = stressSession.testOverlay
+    val testOverlayBusy get() = stressSession.testOverlayBusy
+    val testOverlayFailed get() = stressSession.testOverlayFailed
 
-    fun generateStressBatch(photoId: PhotoId, count: Int, varied: Boolean = false) {
-        if (!BuildConfig.ENABLE_STRESS_TOOLS || photoId != PhotoId.SYNTHETIC_WORKBENCH || scene.photoId != photoId ||
-            count !in SyntheticDimensions.counts || stressBusy
-        ) return
-        stressBusy = true
-        diagnostics.action(DiagnosticAction.GENERATE, DiagnosticResult.START, detail = count)
-        stressJob = viewModelScope.launch {
-            try {
-                val (batch, elapsed) = withContext(Dispatchers.Default) {
-                    val start = System.nanoTime()
-                    val dimensions = SyntheticDimensions.generate(photoId, count, varied)
-                    dimensions to (System.nanoTime() - start) / 1_000_000.0
-                }
-                stressGenerationMs = elapsed
-                // Use the current scene: manual edits made while the worker ran must survive.
-                applyDimensionChange(scene.replaceSynthetic(batch))
-                diagnostics.action(DiagnosticAction.GENERATE, DiagnosticResult.APPLIED, detail = elapsed * 1_000_000)
-            } catch (canceled: CancellationException) {
-                diagnostics.action(DiagnosticAction.GENERATE, DiagnosticResult.CANCELED)
-                throw canceled
-            } finally {
-                stressBusy = false
-            }
-        }
+    fun generateStressBatch(photoId: PhotoId, count: Int, varied: Boolean = false) =
+        stressSession.generateStressBatch(photoId, count, varied, { scene }, ::applyDimensionChange)
+
+    fun clearStressBatch(photoId: PhotoId) =
+        stressSession.clearStressBatch(photoId, scene, ::applyDimensionChange)
+
+    fun cancelStressGeneration() = stressSession.cancelStressGeneration()
+
+    private fun overlayOwner(): PhotoId? = currentPhoto?.id?.takeIf { photo != null && scene.photoId == it }
+
+    fun generateTestOverlay(count: Int) =
+        stressSession.generateTestOverlay(count, ::overlayOwner, ::isOverlayMemoryLow, ::refreshTestProbeSession)
+
+    private fun isOverlayMemoryLow(): Boolean {
+        val memory = ActivityManager.MemoryInfo()
+        getApplication<Application>().getSystemService(ActivityManager::class.java)?.getMemoryInfo(memory)
+        return memory.lowMemory
     }
 
-    fun clearStressBatch(photoId: PhotoId) {
-        if (!BuildConfig.ENABLE_STRESS_TOOLS || photoId != PhotoId.SYNTHETIC_WORKBENCH || scene.photoId != photoId || stressBusy) return
-        stressGenerationMs = null
-        applyDimensionChange(scene.replaceSynthetic(emptyList()))
-        diagnostics.action(DiagnosticAction.CLEAR_BATCH, DiagnosticResult.APPLIED)
-    }
+    fun clearTestOverlay() = stressSession.clearTestOverlay(::refreshTestProbeSession)
 
-    fun cancelStressGeneration() { stressJob?.cancel() }
-
-    // Test fixtures intentionally never enter scene, history, autosave or editor callbacks.
-    var testOverlay by mutableStateOf<List<PhotoDimension>>(emptyList())
-        private set
-    var testOverlayBusy by mutableStateOf(false)
-        private set
-    var testOverlayFailed by mutableStateOf(false)
-        private set
-    private var testOverlayJob: Job? = null
-    private var testOverlayEpoch = 0L
-
-    fun generateTestOverlay(count: Int) {
-        val owner = currentPhoto?.id ?: return
-        if (!BuildConfig.ENABLE_STRESS_TOOLS || photo == null || scene.photoId != owner ||
-            count !in 1..SyntheticDimensions.MAX_TRANSIENT_COUNT || testOverlayBusy) return
-        val epoch = ++testOverlayEpoch
-        testOverlayBusy = true
-        testOverlayFailed = false
-        testOverlayJob = viewModelScope.launch {
-            try {
-                val batch = withContext(Dispatchers.Default) {
-                    val context = currentCoroutineContext()
-                    // Refuse a new stress allocation under reported system memory pressure.
-                    val memory = android.app.ActivityManager.MemoryInfo()
-                    getApplication<Application>().getSystemService(android.app.ActivityManager::class.java)
-                        ?.getMemoryInfo(memory)
-                    if (memory.lowMemory) null else SyntheticDimensions.generateTransient(owner, count) { context.ensureActive() }
-                }
-                if (epoch == testOverlayEpoch && currentPhoto?.id == owner && photo != null &&
-                    scene.photoId == owner) {
-                    if (batch == null) testOverlayFailed = true
-                    else {
-                        testOverlay = batch
-                        refreshTestProbeSession()
-                    }
-                }
-            } catch (canceled: CancellationException) {
-                throw canceled
-            } catch (_: RuntimeException) {
-                if (epoch == testOverlayEpoch) testOverlayFailed = true
-            } catch (_: OutOfMemoryError) {
-                if (epoch == testOverlayEpoch) testOverlayFailed = true
-            } finally {
-                if (epoch == testOverlayEpoch) {
-                    testOverlayBusy = false
-                    testOverlayJob = null
-                }
-            }
-        }
-    }
-
-    fun clearTestOverlay() {
-        val hadOverlay = testOverlay.isNotEmpty()
-        resetTestOverlay()
-        if (hadOverlay) refreshTestProbeSession()
-    }
-
-    private fun resetTestOverlay() {
-        testOverlayEpoch++
-        testOverlayJob?.cancel()
-        testOverlayJob = null
-        testOverlayBusy = false
-        testOverlayFailed = false
-        testOverlay = emptyList()
-    }
+    private fun resetTestOverlay() = stressSession.resetTestOverlay()
 
     val inkController = InkDraftController(viewModelScope)
     var valueDraft by mutableStateOf<DimensionValueDraft?>(null)
