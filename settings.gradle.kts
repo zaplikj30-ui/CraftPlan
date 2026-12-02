@@ -1,9 +1,14 @@
 pluginManagement {
     repositories {
         System.getenv("CRAFTPLAN_MAVEN_CACHE")?.let { maven { url = uri(it) } }
-        google()
+        // The Compose marker is verified from Maven Central (or the existing offline cache).
+        google {
+            content { excludeModule("org.jetbrains.kotlin.plugin.compose", "org.jetbrains.kotlin.plugin.compose.gradle.plugin") }
+        }
         mavenCentral()
-        gradlePluginPortal()
+        gradlePluginPortal {
+            content { excludeModule("org.jetbrains.kotlin.plugin.compose", "org.jetbrains.kotlin.plugin.compose.gradle.plugin") }
+        }
     }
 }
 
