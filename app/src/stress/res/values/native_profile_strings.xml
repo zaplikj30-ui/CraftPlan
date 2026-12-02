@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="native_profile_title">Nativní profil paměti</string>
+    <string name="native_profile_help">Pouze nahraditelná testovací data. Android vzorkuje nativní alokace nejvýše po požadované 2 minuty; spuštění může chvíli trvat. Výsledný soubor je soukromý, dokud jej ručně nevyexportujete. Profilování ovlivňuje výkon.</string>
+    <string name="native_profile_idle">Připraveno k záznamu.</string>
+    <string name="native_profile_requested">Záznam vyžádán. Před testem chvíli vyčkejte; Android nepotvrzuje okamžik zahájení.</string>
+    <string name="native_profile_stopping">Vyžádáno ukončení. Čeká se na výsledek Androidu.</string>
+    <string name="native_profile_stop_failed">Ukončení se nepodařilo vyžádat. Čeká se na časový limit Androidu.</string>
+    <string name="native_profile_saving">Přijímá se soukromý výsledek.</string>
+    <string name="native_profile_ready">Profil připraven k exportu. Před novým měřením jej ručně odstraňte.</string>
+    <string name="native_profile_start">Spustit nativní profil</string>
+    <string name="native_profile_stop">Ukončit nativní profil</string>
+    <string name="native_profile_export">Exportovat nativní profil</string>
+    <string name="native_profile_delete">Odstranit soukromý profil</string>
+    <string name="native_profile_unavailable">Profilování nelze spustit.</string>
+    <string name="native_profile_timeout">Android nevrátil výsledek v časovém limitu. Záznam není potvrzen.</string>
+    <string name="native_profile_error">Android neposkytl profil (kód %1$d). Záznam není potvrzen.</string>
+    <string name="native_profile_save_failed">Výsledek se nepodařilo převzít; původní systémový soubor nebyl úmyslně odstraněn.</string>
+    <string name="native_profile_exporting">Exportuje se profil.</string>
+    <string name="native_profile_export_done">Profil vyexportován. Soukromá kopie zůstává.</string>
+    <string name="native_profile_export_failed">Export se nezdařil. Soukromý profil zůstává, cílový soubor může být neúplný.</string>
+    <string name="native_profile_delete_failed">Soukromý profil se nepodařilo odstranit.</string>
+</resources>

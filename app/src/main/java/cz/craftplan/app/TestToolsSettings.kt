@@ -42,6 +42,7 @@ internal fun TestToolsSettings(state: PhotoEditorState) {
     val export = rememberPerformanceProbeExport(state)
     TextButton(onClick = export) { Text(stringResource(R.string.test_performance_export)) }
     TextButton(onClick = state::clearTestProbeResults) { Text(stringResource(R.string.test_performance_clear)) }
+    NativeProfileSettings()
     if (state.currentPhoto == null) return
     Text(stringResource(R.string.test_overlay_help), style = MaterialTheme.typography.bodyMedium)
     Text(stringResource(R.string.test_overlay_count, state.testOverlay.size))
