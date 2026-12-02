@@ -93,6 +93,8 @@ private class NativeProfileController(private val app: Context) {
         // These are the platform Bundle keys used by AndroidX's heap request builder.
         val params = Bundle().apply {
             putInt("KEY_DURATION_MS", 120_000)
+            // Reduce heapprofd backpressure; verify the effective interval in the exported trace.
+            putLong("KEY_SAMPLING_INTERVAL_BYTES", 32_768L)
             putBoolean("KEY_TRACK_JAVA_ALLOCATIONS", false)
         }
         try {
