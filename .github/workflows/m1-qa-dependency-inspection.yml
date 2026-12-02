@@ -61,3 +61,127 @@ jobs:
           path: qa-dependency-report/
           if-no-files-found: error
           retention-days: 7
+
+  qa:
+    if: github.event.head_commit.message == '[diagnose m1 compose cache]' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Record diagnostic revision
+        shell: bash
+        run: |
+          mkdir -p compose-cache-report
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          printf '%s\n' "$GITHUB_SHA" > compose-cache-report/revision.txt
+          sha256sum gradle/verification-metadata.xml > compose-cache-report/original.sha256
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: platform-tools
+      - name: Install SDK for configuration only
+        run: sdkmanager --install "platforms;android-37.1" "build-tools;36.0.0"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: true
+      - name: Inspect approved Compose plugin artifacts
+        shell: bash
+        run: |
+          python3 - <<'PY' | tee compose-cache-report/artifacts.tsv
+          import hashlib
+          import pathlib
+          import urllib.error
+          import urllib.request
+          import xml.etree.ElementTree as ET
+          import os
+
+          root = ET.parse("gradle/verification-metadata.xml").getroot()
+          cache = pathlib.Path(os.environ.get("GRADLE_USER_HOME", str(pathlib.Path.home() / ".gradle")))
+          targets = {
+              ("org.jetbrains.kotlin.plugin.compose", "org.jetbrains.kotlin.plugin.compose.gradle.plugin"),
+              ("org.jetbrains.kotlin", "compose-compiler-gradle-plugin"),
+          }
+          print("source\tartifact\tstatus\tsha256\tverification")
+          mismatches = 0
+          artifacts = 0
+          for component in root.findall(".//{*}component"):
+              group, name, version = (component.get(k) for k in ("group", "name", "version"))
+              if (group, name) not in targets or version != "2.4.21":
+                  continue
+              for artifact in component.findall("{*}artifact"):
+                  filename = artifact.get("name")
+                  approved = {a.get("value") for a in artifact.findall("{*}sha256")}
+                  if not approved:
+                      raise SystemExit("Missing approved SHA-256")
+                  artifacts += 1
+                  base = cache / "caches" / "modules-2" / "files-2.1" / group / name / version
+                  files = sorted(base.glob("*/" + filename))
+                  if not files:
+                      print(f"restored-cache\t{filename}\tMISSING\t-\tNOT_RUN")
+                  for path in files:
+                      digest = hashlib.sha256(path.read_bytes()).hexdigest()
+                      verdict = "MATCH" if digest in approved else "MISMATCH"
+                      mismatches += verdict == "MISMATCH"
+                      print(f"restored-cache\t{filename}\tPRESENT\t{digest}\t{verdict}")
+                  suffix = f"{group.replace('.', '/')}/{name}/{version}/{filename}"
+                  for label, repository in (
+                      ("maven-central", "https://repo.maven.apache.org/maven2/"),
+                      ("plugin-portal", "https://plugins.gradle.org/m2/"),
+                  ):
+                      try:
+                          with urllib.request.urlopen(repository + suffix, timeout=20) as response:
+                              digest = hashlib.sha256(response.read()).hexdigest()
+                              verdict = "MATCH" if digest in approved else "MISMATCH"
+                              mismatches += verdict == "MISMATCH"
+                              print(f"{label}\t{filename}\t{response.status}\t{digest}\t{verdict}")
+                      except urllib.error.HTTPError as exc:
+                          print(f"{label}\t{filename}\tHTTP_{exc.code}\t-\tNOT_RUN")
+                      except OSError as exc:
+                          print(f"{label}\t{filename}\t{type(exc).__name__}\t-\tNOT_RUN")
+          if artifacts != 3:
+              raise SystemExit(f"Expected exactly three approved artifacts; got {artifacts}")
+          if mismatches:
+              raise SystemExit("Observed SHA-256 mismatch; do not approve or execute changed artifacts")
+          PY
+      - name: Resolve classpath only with restored and fresh cache
+        shell: bash
+        run: |
+          report="$PWD/compose-cache-report"
+          scratch="$(mktemp -d "$RUNNER_TEMP/compose-cache.XXXXXX")"
+          git archive HEAD | tar -x -C "$scratch"
+          unset CRAFTPLAN_MAVEN_CACHE
+          restored="${GRADLE_USER_HOME:-$HOME/.gradle}"
+          fresh="$(mktemp -d "$RUNNER_TEMP/compose-clean.XXXXXX")"
+          printf 'scope\tstatus\n' > "$report/resolution.tsv"
+          probe() {
+            local scope="$1" home="$2" status=0
+            shift 2
+            (
+              cd "$scratch"
+              export GRADLE_USER_HOME="$home"
+              timeout 300 ./gradlew --no-daemon --no-build-cache --dependency-verification strict --max-workers=2 --info --project-cache-dir "$scratch/project-cache-$scope" -PcraftplanAndroidQa=false "$@" :app:dependencies --configuration debugCompileClasspath
+            ) > "$report/$scope.log" 2>&1 || status=$?
+            if (( status == 0 )) && grep -q ' FAILED' "$report/$scope.log"; then status=1; fi
+            if (( status == 0 )) && ! grep -q '^debugCompileClasspath - ' "$report/$scope.log"; then status=1; fi
+            printf '%s\t%s\n' "$scope" "$status" | tee -a "$report/resolution.tsv"
+            grep -E '(^BUILD (SUCCESSFUL|FAILED)|Plugin \[id:|Could not resolve|Resource missing|Verification failed)' "$report/$scope.log" | tail -n 20 || true
+            cmp gradle/verification-metadata.xml "$scratch/gradle/verification-metadata.xml"
+          }
+          probe restored-offline "$restored" --offline
+          probe restored-online "$restored" --refresh-dependencies
+          probe fresh-online "$fresh"
+          sha256sum -c "$report/original.sha256"
+          grep -Fx $'fresh-online\t0' "$report/resolution.tsv"
+      - name: Upload diagnostic evidence only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: CraftPlan-M1-compose-cache-${{ github.sha }}
+          path: compose-cache-report/
+          if-no-files-found: error
+          retention-days: 7
