@@ -450,6 +450,31 @@ class EditorRuntimeQaTest {
         }
     }
 
+    @Test
+    fun closingEditorPermanentlyReleasesViewAndReopenUsesNewView() {
+        val old = main { editor() }
+        val bitmap = main { checkNotNull(state.photo) }
+        main { state.closePhoto() }
+        try {
+            waitFor("permanent release") { old.isReleased && findEditor(activity.window.decorView) == null }
+            main {
+                old.releaseEditor() // Idempotent.
+                assertFalse("Shared photo must not be recycled", bitmap.isRecycled)
+                assertTrue(old.scene.dimensions.isEmpty())
+                assertTrue(old.testOverlay.isEmpty())
+                assertNull(old.diagnostics)
+                assertNull(old.testProbe)
+            }
+        } finally {
+            openSynthetic()
+        }
+        main {
+            assertNotSame(old, editor())
+            assertFalse(editor().isReleased)
+            assertFalse(checkNotNull(state.photo).isRecycled)
+        }
+    }
+
     private data class Frame(
         val vsync: Long, val duration: Long, val deadline: Long, val first: Long, val dropped: Int,
         val phases: List<Long>,

@@ -25,7 +25,10 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-internal class PhotoEditorView(context: Context, private val photo: Bitmap, media: StoredPhoto) : View(context) {
+internal class PhotoEditorView(context: Context, photo: Bitmap, media: StoredPhoto) : View(context) {
+    private var photo: Bitmap? = photo
+    internal var isReleased = false
+        private set
     private val photoId = media.id
     private val viewport = photoDimensions(media.width, media.height, media.storedOrientation).let { (w, h) ->
         PhotoViewport(w, h)
@@ -99,11 +102,13 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
     private var atlasJob: Job? = null
     private var atlasLabels: Map<UUID, DimensionLabel>? = null
     private var atlasColor: DimensionColor? = null
-    private val msdfAtlasResource = lazy { MsdfDimensionAtlas.load(context.assets) }
-    private val msdfAtlas by msdfAtlasResource
-    private val msdfPaint by lazy {
+    private var msdfAtlasResource: Lazy<MsdfDimensionAtlas?>? = lazy { MsdfDimensionAtlas.load(context.assets) }
+    private val msdfAtlas get() = msdfAtlasResource?.value
+    private var msdfPaintResource: Lazy<TextPaint?>? = lazy {
         msdfAtlas?.let { atlas -> TextPaint(labelPaint).apply { typeface = atlas.typeface } }
     }
+    private val msdfPaint get() = msdfPaintResource?.value
+    private val msdfAtlasInitialized get() = msdfAtlasResource?.isInitialized() == true
     internal val msdfLastFrameHits: Int get() = if (dimensionTextMode == DimensionTextMode.F) atlasHits else 0
     private var atlasHits = 0
     private var atlasFallbacks = 0
@@ -133,7 +138,7 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
             val mode = value.forPhoto(photoId, BuildConfig.ENABLE_STRESS_TOOLS)
             if (field == mode) return
             val fontChanged = field.usesMsdfFont != mode.usesMsdfFont
-            if (field == DimensionTextMode.F && msdfAtlasResource.isInitialized()) msdfAtlas?.clearMeshes()
+            if (field == DimensionTextMode.F && msdfAtlasInitialized) msdfAtlas?.clearMeshes()
             field = mode
             clearDimensionTextCache()
             atlasHits = 0
@@ -314,6 +319,7 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
     }
 
     override fun onSizeChanged(width: Int, height: Int, oldWidth: Int, oldHeight: Int) {
+        if (isReleased) return
         updateDimensionLabels()
         if (touchInProgress && ownsDimensionStream) recordGestureCancellation()
         clearDimensionGesture()
@@ -324,7 +330,7 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
 
     override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
         super.onWindowFocusChanged(hasWindowFocus)
-        if (!hasWindowFocus) {
+        if (!hasWindowFocus && !isReleased) {
             testProbe?.phase(testProbeSessionId, ProbePhase.IDLE)
             if (touchInProgress) recordGestureCancellation()
             touchInProgress = false
@@ -334,7 +340,7 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
 
     override fun onWindowVisibilityChanged(visibility: Int) {
         super.onWindowVisibilityChanged(visibility)
-        if (visibility != VISIBLE) {
+        if (visibility != VISIBLE && !isReleased) {
             testProbe?.phase(testProbeSessionId, ProbePhase.IDLE)
             if (touchInProgress) recordGestureCancellation()
             touchInProgress = false
@@ -355,15 +361,50 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
         dimensionTextCacheSession = null
     }
 
-    override fun onDetachedFromWindow() {
+    private fun stopTransientWork() {
         testProbe?.phase(testProbeSessionId, ProbePhase.IDLE)
-        if (msdfAtlasResource.isInitialized()) msdfAtlas?.clearMeshes()
+        if (msdfAtlasInitialized) msdfAtlas?.clearMeshes()
         clearDimensionTextCache()
         clearDimensionGesture()
+    }
+
+    override fun onDetachedFromWindow() {
+        if (!isReleased) stopTransientWork()
         super.onDetachedFromWindow()
     }
 
+    /** Permanent AndroidView release, not a temporary window detach. Main thread only. */
+    internal fun releaseEditor() {
+        if (isReleased) return
+        isReleased = true
+        stopTransientWork()
+        // The renderer or another owner may still use submitted bitmaps.
+        // Drop only our references; never recycle the shared photo or atlas.
+        photo = null
+        msdfPaintResource = null
+        msdfAtlasResource = null
+        atlasJob = null
+        testProbe = null
+        testProbeSessionId = 0L
+        diagnostics = null
+        frameRenderDetails = null
+        onDrawCounts = { _, _ -> }
+        onCreateDimension = { false }
+        onChangeDimension = { _, _ -> false }
+        onSelectDimension = {}
+        onEditValue = {}
+        onGestureEditing = {}
+        touchInProgress = false
+        testOverlay = emptyList()
+        scene = DimensionScene()
+        labels = emptyMap()
+        testLabels = emptyMap()
+        renderLabels = emptyMap()
+    }
+
     override fun onDraw(canvas: Canvas) {
+        if (isReleased) return
+        val image = photo ?: return
         val recorder = activeDiagnostics
         recorder?.dimensionTextModeDrawn(
             dimensionTextMode, scene.dimensions.size + testOverlay.size, viewport.scale, viewport.left, viewport.top,
@@ -414,7 +455,7 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
             viewport.photoRight,
             viewport.photoBottom,
         )
-        canvas.drawBitmap(photo, null, photoBounds, paint)
+        canvas.drawBitmap(image, null, photoBounds, paint)
         val drag = dimensionDrag
         val edit = dimensionEdit
         val edited = edit?.preview
@@ -452,7 +493,7 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
         }
         canvas.restoreToCount(saveCount)
         if (probe != null) {
-            val atlas = if (msdfAtlasResource.isInitialized()) msdfAtlas else null
+            val atlas = if (msdfAtlasInitialized) msdfAtlas else null
             frameRenderDetails?.finishFrame(visibleCommitted,
                 if (dimensionTextMode == DimensionTextMode.F && canvas.isHardwareAccelerated) atlas?.uniformWritesThisFrame ?: 0 else 0)
             probe.draw(probeId, dimensionTextMode, phase, started, System.nanoTime() - started,
@@ -635,7 +676,7 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
                             textPaint.textSize * labelScale * if (inMagnifier) MAGNIFIER_ZOOM else 1f,
                             strokeWidth, fill, outline, msdfTextRange) ?: MsdfDrawOutcome.ATLAS_UNAVAILABLE
                     } else if (frameRenderDetails != null &&
-                        (!msdfAtlasResource.isInitialized() || msdfAtlas == null)
+                        (!msdfAtlasInitialized || msdfAtlas == null)
                     ) MsdfDrawOutcome.ATLAS_UNAVAILABLE else MsdfDrawOutcome.UNSUPPORTED_LABEL
                     frameRenderDetails?.outcome(result)
                     val drawn = result == MsdfDrawOutcome.DRAWN
@@ -805,6 +846,7 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
     private fun drawMagnifier(
         canvas: Canvas, target: EditorPoint, start: PhotoAnchor, end: PhotoAnchor?, editedId: UUID?,
     ) {
+        val image = photo ?: return
         val contact = lensContact ?: return
         val margin = 8f * density
         val top = safeOverlayTopPx + margin
@@ -832,7 +874,7 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
         canvas.translate(centerX, centerY)
         canvas.scale(zoom, zoom)
         canvas.translate(-target.x, -target.y)
-        canvas.drawBitmap(photo, null, photoBounds, paint)
+        canvas.drawBitmap(image, null, photoBounds, paint)
         for (dimension in testOverlay) drawTestDimension(canvas, dimension, inMagnifier = true)
         for (dimension in scene.dimensions) {
             // The active preview replaces its committed geometry; never show both.
@@ -877,7 +919,7 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
         return !overlaps(target) && !overlaps(contact)
     }
 
-    override fun onTouchEvent(event: MotionEvent): Boolean = try {
+    override fun onTouchEvent(event: MotionEvent): Boolean = if (isReleased) false else try {
         handleEditorTouchEvent(event)
     } finally {
         testProbe?.phase(testProbeSessionId, probePhase())
@@ -1071,6 +1113,7 @@ internal class PhotoEditorView(context: Context, private val photo: Bitmap, medi
     // Read-only arbitration before Compose claims the top grip. Reuse the
     // normal editor resolver and input profile; do not broaden hit tolerances.
     internal fun hasToolbarGesturePriority(x: Float, y: Float, input: EditorPointerKind): Boolean {
+        if (isReleased) return true
         if (!editable || x !in 0f..width.toFloat() || y !in 0f..height.toFloat()) return false
         if (scene.tool != DimensionTool.SELECT) return true
         return targetAt(EditorPoint(x, y), editorInputProfile(input, density), recordDiagnostics = false) != null

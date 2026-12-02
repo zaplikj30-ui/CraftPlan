@@ -1949,6 +1949,10 @@ private fun SamplePhoto(
             modifier = Modifier.fillMaxSize().onGloballyPositioned { coordinates ->
                 editorOrigin = coordinates.positionInRoot()
             },
+            onRelease = { view ->
+                if (editorView === view) editorView = null
+                view.releaseEditor()
+            },
             update = { view ->
                 view.safeOverlayTopPx = safeOverlayTopPx
                 view.fixedToolbarTopPx = fixedToolbarTopPx
