@@ -175,13 +175,14 @@ class CameraPreviewActivity : ComponentActivity() {
             return
         }
         attempt = id
-        initialFastRoute = fastCameraReopenCache.take(
-            savedInstanceState == null && intent.getBooleanExtra(BUILT_IN_CAPTURE_CONTINUATION, false),
-            BuildConfig.ENABLE_STRESS_TOOLS && FastCameraTestSelection.enabled &&
-                CameraShutterTrialSession.current == CameraShutterTrial.OFF,
-            SystemClock.elapsedRealtime(),
-        )
         permitted = hasCameraPermission()
+        val nowMs = SystemClock.elapsedRealtime()
+        val fastEnabled = permitted && BuildConfig.ENABLE_STRESS_TOOLS && FastCameraTestSelection.enabled &&
+            CameraShutterTrialSession.current == CameraShutterTrial.OFF
+        val freshLaunch = savedInstanceState == null
+        initialFastRoute = fastCameraReopenCache.take(
+            freshLaunch && intent.getBooleanExtra(BUILT_IN_CAPTURE_CONTINUATION, false), fastEnabled, nowMs,
+        ) ?: if (freshLaunch) fastCameraOpenCache.get(fastEnabled, nowMs) else null
         loadCaptureQuality()
         enableEdgeToEdge()
         setContent {
@@ -760,12 +761,15 @@ class CameraPreviewActivity : ComponentActivity() {
                 fastReady = ready && !fastClosing
                 if (fastReady && !reportedReady) {
                     reportedReady = true
+                    if (!direct) fastCameraOpenCache.remember(route, SystemClock.elapsedRealtime())
                     Log.i("CraftPlanPrivateZsl", "viewfinder ready direct=$direct camera2Ms=${SystemClock.elapsedRealtime() - begin} activityMs=${SystemClock.elapsedRealtime() - diagnosticStart}")
                 }
             }, {
                 val failedBeforeSwitch = !fastClosing && !writing && active && !isDestroyed && !isFinishing
-                if (failedBeforeSwitch)
+                if (failedBeforeSwitch) {
+                    fastCameraOpenCache.invalidate()
                     pendingZoom = (fastZoomTarget ?: fastZoom?.zoomRatio)?.takeUnless { it == 1f }
+                }
                 fastZoomTarget = null
                 zoomRequest++
                 fastSuppressed = true
@@ -784,6 +788,7 @@ class CameraPreviewActivity : ComponentActivity() {
                 val route = initialFastRoute
                 initialFastRoute = null
                 val defaultId = runCatching { readyProvider.getCameraInfo(selector).cameraId }.getOrNull()
+                if (route != null && !route.matches(defaultId)) fastCameraOpenCache.invalidate()
                 if (route != null && route.matches(defaultId) && active && hasCameraPermission() &&
                     lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
                     fastCameraEligible(BuildConfig.ENABLE_STRESS_TOOLS, fastSelected, facingBack, 1f,
@@ -1338,7 +1343,10 @@ class CameraPreviewActivity : ComponentActivity() {
                             fastSuppressed = false
                             CameraShutterTrialSession.current = CameraShutterTrial.OFF
                             shutterTrial = CameraShutterTrial.OFF
-                        } else if (fastPort != null) returnToCameraX()
+                        } else {
+                            fastCameraOpenCache.invalidate()
+                            if (fastPort != null) returnToCameraX()
+                        }
                     }
                 },
                 shutterTrial = shutterTrial,

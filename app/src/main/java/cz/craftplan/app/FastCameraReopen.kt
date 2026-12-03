@@ -27,3 +27,26 @@ internal class FastCameraReopenCache {
 }
 
 internal val fastCameraReopenCache = FastCameraReopenCache()
+
+/** A recent route verified by CameraX and an actually running Camera2 session.
+ * The age is not refreshed by direct starts; no persisted data or camera resources. */
+internal class FastCameraOpenCache {
+    private var last: Pair<FastCameraReopenRoute, Long>? = null
+
+    fun remember(route: FastCameraReopenRoute, nowMs: Long) {
+        last = route to nowMs
+    }
+
+    fun get(enabled: Boolean, nowMs: Long): FastCameraReopenRoute? {
+        val (route, at) = last ?: return null
+        if (!enabled || nowMs - at !in 0L..120_000L) {
+            invalidate()
+            return null
+        }
+        return route
+    }
+
+    fun invalidate() { last = null }
+}
+
+internal val fastCameraOpenCache = FastCameraOpenCache()
