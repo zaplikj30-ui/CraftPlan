@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.captionBar
 import androidx.compose.foundation.layout.displayCutout
@@ -143,6 +144,10 @@ internal fun CraftPlan(
 ) {
     val photo = editorState.photo
     val photoOpen = photo != null
+    val productEditorVisible = photoOpen && editorState.scene.photoId != PhotoId.SYNTHETIC_WORKBENCH
+    LaunchedEffect(editorState, productEditorVisible) {
+        editorState.setProductDiagnosticsEditorVisible(productEditorVisible)
+    }
     LaunchedEffect(photoOpen) { if (!photoOpen) editorState.refreshImports() }
     var confirmLeave by remember { mutableStateOf(false) }
     if (BuildConfig.ENABLE_STRESS_TOOLS) {
@@ -195,139 +200,145 @@ internal fun CraftPlan(
     } else {
         WindowInsets.safeDrawing
     }
-    Scaffold(contentWindowInsets = contentInsets) { insets ->
-        val screen = Modifier.fillMaxSize().padding(insets)
-        if (photo != null) {
-            val direction = LocalLayoutDirection.current
-            val density = LocalDensity.current
-            val statusTop = WindowInsets.statusBarsIgnoringVisibility.getTop(density)
-            val cutoutTop = WindowInsets.displayCutout.getTop(density)
-            val contentTop = with(density) { insets.calculateTopPadding().roundToPx() }
-            val safeOverlayTop = editorOverlayTop(statusTop, cutoutTop, contentTop)
-            val statusScrimHeight = if (!hideStatusBar) {
-                (statusTop - contentTop).coerceAtLeast(0)
-            } else 0
-            val repeatHintOffset = toolbarHintCenterOffset(
-                insets.calculateLeftPadding(direction), insets.calculateRightPadding(direction),
-            )
-            SamplePhoto(
-                modifier = screen,
-                safeOverlayTopPx = safeOverlayTop,
-                statusScrimHeightPx = statusScrimHeight,
-                photo = photo,
-                media = checkNotNull(editorState.currentPhoto),
-                editable = editorState.saveStatus != DocumentSaveStatus.RECOVERED,
-                scene = editorState.scene,
-                onCreateDimension = { editorState.applyDimensionChange(editorState.scene.create(it)) },
-                onChangeDimension = { old, new -> editorState.applyDimensionChange(editorState.scene.edit(old, new)) },
-                onSelectDimension = { editorState.scene = editorState.scene.select(it) },
-                onEditValue = editorState::openValue,
-                onGestureEditing = editorState::editGesture,
-                showNotes = editorState.showNotes,
-                labelsLocked = editorState.labelsLocked,
-                dimensionsRequireSelection = editorState.dimensionsRequireSelection,
-                appearance = editorState.dimensionAppearance,
-                testAppearances = editorState.dimensionTestAppearances,
-                automaticSizeFactor = automaticDimensionSizeFactor(configuration.smallestScreenWidthDp),
-                fitRequest = editorState.fitRequest,
-                diagnostics = editorState.diagnostics.takeIf {
-                    BuildConfig.ENABLE_STRESS_TOOLS && editorState.scene.photoId == PhotoId.SYNTHETIC_WORKBENCH
-                },
-                onDrawCounts = diagnosticDrawCounts(editorState),
-                overlays = {
-                    if (BuildConfig.ENABLE_STRESS_TOOLS && editorState.scene.photoId == PhotoId.SYNTHETIC_WORKBENCH) {
-                        DiagnosticsOverlay(editorState)
-                    }
-                },
-                storageStatus = {
-                    DocumentStatus(editorState.saveStatus, editorState.storageDiagnostic, editorState::retrySave,
-                        recoveredFromMedia = editorState.recoveredFromMedia)
-                },
-                toolbarState = editorState,
-                toolbar = { modifier, onFixedToolbarTop, onGripRegion ->
-                    if (editorState.saveStatus != DocumentSaveStatus.RECOVERED) EditorToolbar(
-                        editorState, repeatHintOffset,
-                        modifier.alpha(if (editorState.valueDraft == null) 1f else 0f),
-                        onFixedToolbarTop = onFixedToolbarTop,
-                        onGripRegion = onGripRegion,
-                    )
-                },
-            )
-            editorState.valueDraft?.let { draft ->
-                DimensionValueDialog(
-                    draft = draft,
-                    ink = editorState.inkController,
-                    onChange = { update -> editorState.valueDraft = editorState.valueDraft?.let(update) },
-                    onConfirm = editorState::confirmValue,
-                    onCancel = {
-                        editorState.diagnostics.action(DiagnosticAction.CANCEL_VALUE, DiagnosticResult.CANCELED)
-                        editorState.valueDraft = null
-                    },
+    Box {
+        Scaffold(contentWindowInsets = contentInsets) { insets ->
+            val screen = Modifier.fillMaxSize().padding(insets)
+            if (photo != null) {
+                val direction = LocalLayoutDirection.current
+                val density = LocalDensity.current
+                val statusTop = WindowInsets.statusBarsIgnoringVisibility.getTop(density)
+                val cutoutTop = WindowInsets.displayCutout.getTop(density)
+                val contentTop = with(density) { insets.calculateTopPadding().roundToPx() }
+                val safeOverlayTop = editorOverlayTop(statusTop, cutoutTop, contentTop)
+                val statusScrimHeight = if (!hideStatusBar) {
+                    (statusTop - contentTop).coerceAtLeast(0)
+                } else 0
+                val repeatHintOffset = toolbarHintCenterOffset(
+                    insets.calculateLeftPadding(direction), insets.calculateRightPadding(direction),
+                )
+                SamplePhoto(
+                    modifier = screen,
+                    safeOverlayTopPx = safeOverlayTop,
+                    statusScrimHeightPx = statusScrimHeight,
+                    photo = photo,
+                    media = checkNotNull(editorState.currentPhoto),
+                    editable = editorState.saveStatus != DocumentSaveStatus.RECOVERED,
+                    scene = editorState.scene,
+                    onCreateDimension = { editorState.applyDimensionChange(editorState.scene.create(it)) },
+                    onChangeDimension = { old, new -> editorState.applyDimensionChange(editorState.scene.edit(old, new)) },
+                    onSelectDimension = { editorState.scene = editorState.scene.select(it) },
+                    onEditValue = editorState::openValue,
+                    onGestureEditing = editorState::editGesture,
                     showNotes = editorState.showNotes,
-                    onToggleNotes = editorState::toggleNotes,
-                    hideStatusBarPortrait = editorState.statusBarSettings.hidden(true, isTablet),
-                    hideStatusBarLandscape = editorState.statusBarSettings.hidden(false, isTablet),
-                    onStatusBarHidden = editorState::setStatusBarHidden,
+                    labelsLocked = editorState.labelsLocked,
+                    dimensionsRequireSelection = editorState.dimensionsRequireSelection,
                     appearance = editorState.dimensionAppearance,
-                    onAppearanceChange = editorState::updateDimensionAppearance,
-                    testAppearance = editorState.dimensionTestAppearances.values[draft.targetId]
-                        .takeIf { editorState.dimensionTestAppearances.photoId == editorState.scene.photoId },
-                    onTestAppearanceChange = { editorState.updateTestAppearance(draft.targetId, it) },
-                    diagnostics = editorState.diagnostics.takeIf { BuildConfig.ENABLE_STRESS_TOOLS && editorState.diagnosticsRecording },
+                    testAppearances = editorState.dimensionTestAppearances,
+                    automaticSizeFactor = automaticDimensionSizeFactor(configuration.smallestScreenWidthDp),
+                    fitRequest = editorState.fitRequest,
+                    diagnostics = editorState.diagnostics.takeIf {
+                        BuildConfig.ENABLE_STRESS_TOOLS && editorState.scene.photoId == PhotoId.SYNTHETIC_WORKBENCH
+                    },
+                    onDrawCounts = diagnosticDrawCounts(editorState),
+                    overlays = {
+                        if (BuildConfig.ENABLE_STRESS_TOOLS && editorState.scene.photoId == PhotoId.SYNTHETIC_WORKBENCH) {
+                            DiagnosticsOverlay(editorState)
+                        }
+                    },
+                    storageStatus = {
+                        DocumentStatus(editorState.saveStatus, editorState.storageDiagnostic, editorState::retrySave,
+                            recoveredFromMedia = editorState.recoveredFromMedia)
+                    },
+                    toolbarState = editorState,
+                    toolbar = { modifier, onFixedToolbarTop, onGripRegion ->
+                        if (editorState.saveStatus != DocumentSaveStatus.RECOVERED) EditorToolbar(
+                            editorState, repeatHintOffset,
+                            modifier.alpha(if (editorState.valueDraft == null) 1f else 0f),
+                            onFixedToolbarTop = onFixedToolbarTop,
+                            onGripRegion = onGripRegion,
+                        )
+                    },
                 )
-            }
-        } else {
-            var homeSettingsOpen by rememberSaveable { mutableStateOf(false) }
-            var toolsExpanded by rememberSaveable { mutableStateOf(false) }
-            if (homeSettingsOpen) EditorSettingsDialog(editorState) { homeSettingsOpen = false }
-            var homeLayoutRecorded by remember(editorState.diagnosticsRecording) { mutableStateOf(false) }
-            Column(
-                modifier = screen.onGloballyPositioned {
-                    if (editorState.diagnosticsRecording && !homeLayoutRecorded) {
-                        homeLayoutRecorded = true
-                        editorState.diagnostics.photoListStage(PhotoListDiagnosticStage.HOME_LAYOUT)
-                    }
-                }.verticalScroll(rememberScrollState()).padding(24.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.Top),
-            ) {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
+                editorState.valueDraft?.let { draft ->
+                    DimensionValueDialog(
+                        draft = draft,
+                        ink = editorState.inkController,
+                        onChange = { update -> editorState.valueDraft = editorState.valueDraft?.let(update) },
+                        onConfirm = editorState::confirmValue,
+                        onCancel = {
+                            editorState.diagnostics.action(DiagnosticAction.CANCEL_VALUE, DiagnosticResult.CANCELED)
+                            editorState.valueDraft = null
+                        },
+                        showNotes = editorState.showNotes,
+                        onToggleNotes = editorState::toggleNotes,
+                        hideStatusBarPortrait = editorState.statusBarSettings.hidden(true, isTablet),
+                        hideStatusBarLandscape = editorState.statusBarSettings.hidden(false, isTablet),
+                        onStatusBarHidden = editorState::setStatusBarHidden,
+                        appearance = editorState.dimensionAppearance,
+                        onAppearanceChange = editorState::updateDimensionAppearance,
+                        testAppearance = editorState.dimensionTestAppearances.values[draft.targetId]
+                            .takeIf { editorState.dimensionTestAppearances.photoId == editorState.scene.photoId },
+                        onTestAppearanceChange = { editorState.updateTestAppearance(draft.targetId, it) },
+                        diagnostics = editorState.diagnostics.takeIf { BuildConfig.ENABLE_STRESS_TOOLS && editorState.diagnosticsRecording },
+                    )
+                }
+            } else {
+                var homeSettingsOpen by rememberSaveable { mutableStateOf(false) }
+                var toolsExpanded by rememberSaveable { mutableStateOf(false) }
+                if (homeSettingsOpen) EditorSettingsDialog(editorState) { homeSettingsOpen = false }
+                var homeLayoutRecorded by remember(editorState.diagnosticsRecording) { mutableStateOf(false) }
+                Column(
+                    modifier = screen.onGloballyPositioned {
+                        if (editorState.diagnosticsRecording && !homeLayoutRecorded) {
+                            homeLayoutRecorded = true
+                            editorState.diagnostics.photoListStage(PhotoListDiagnosticStage.HOME_LAYOUT)
+                        }
+                    }.verticalScroll(rememberScrollState()).padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.Top),
                 ) {
-                    Text(stringResource(R.string.app_name), Modifier.weight(1f),
-                        style = MaterialTheme.typography.headlineLarge)
-                    IconButton(onClick = { homeSettingsOpen = true },
-                        enabled = !editorState.importBusy && editorState.captureInFlight == null) {
-                        Icon(painterResource(R.drawable.ic_toolbar_settings),
-                            stringResource(R.string.editor_settings))
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(stringResource(R.string.app_name), Modifier.weight(1f),
+                            style = MaterialTheme.typography.headlineLarge)
+                        IconButton(onClick = { homeSettingsOpen = true },
+                            enabled = !editorState.importBusy && editorState.captureInFlight == null) {
+                            Icon(painterResource(R.drawable.ic_toolbar_settings),
+                                stringResource(R.string.editor_settings))
+                        }
                     }
-                }
-                if (BuildConfig.ENABLE_STRESS_TOOLS) DiagnosticsOverlay(editorState)
-                PhotoImportControls(editorState, onCapture, onBuiltInCapture, onCameraSeries, onStopCameraWait)
-                TextButton(onClick = { toolsExpanded = !toolsExpanded }) {
-                    Text(stringResource(if (toolsExpanded) R.string.home_tools_close else R.string.home_tools_open))
-                }
-                if (toolsExpanded) {
-                    Button(onClick = { editorState.openPhoto() },
-                        enabled = !editorState.openingPhoto && !editorState.importBusy) {
-                        Text(stringResource(if (editorState.openingPhoto) R.string.document_opening else R.string.open_sample))
+                    if (BuildConfig.ENABLE_STRESS_TOOLS) DiagnosticsOverlay(editorState)
+                    PhotoImportControls(editorState, onCapture, onBuiltInCapture, onCameraSeries, onStopCameraWait)
+                    TextButton(onClick = { toolsExpanded = !toolsExpanded }) {
+                        Text(stringResource(if (toolsExpanded) R.string.home_tools_close else R.string.home_tools_open))
                     }
-                    if (BuildConfig.ENABLE_STRESS_TOOLS) HomeDiagnosticMenu(editorState)
+                    if (toolsExpanded) {
+                        Button(onClick = { editorState.openPhoto() },
+                            enabled = !editorState.openingPhoto && !editorState.importBusy) {
+                            Text(stringResource(if (editorState.openingPhoto) R.string.document_opening else R.string.open_sample))
+                        }
+                        if (BuildConfig.ENABLE_STRESS_TOOLS) HomeDiagnosticMenu(editorState)
+                    }
+                    editorState.storageDiagnostic?.let { code ->
+                        Text(stringResource(R.string.document_open_failed))
+                        Text(stringResource(R.string.document_storage_diagnostic, code))
+                    }
+                    val number = BuildConfig.M1_BUILD_NUMBER
+                    Text(
+                        if (number > 0) stringResource(R.string.installed_version, BuildConfig.VERSION_NAME, number)
+                        else stringResource(R.string.installed_local_version, BuildConfig.VERSION_NAME),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
                 }
-                editorState.storageDiagnostic?.let { code ->
-                    Text(stringResource(R.string.document_open_failed))
-                    Text(stringResource(R.string.document_storage_diagnostic, code))
-                }
-                val number = BuildConfig.M1_BUILD_NUMBER
-                Text(
-                    if (number > 0) stringResource(R.string.installed_version, BuildConfig.VERSION_NAME, number)
-                    else stringResource(R.string.installed_local_version, BuildConfig.VERSION_NAME),
-                    style = MaterialTheme.typography.bodySmall,
-                )
             }
         }
+        ProductEditorDiagnosticFlag(
+            visible = productEditorVisible && editorState.productDiagnosticsRecording,
+            modifier = Modifier.matchParentSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(8.dp),
+        )
     }
 }
 

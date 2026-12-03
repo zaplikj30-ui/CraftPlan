@@ -160,6 +160,7 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         editorState.setTestProbeForeground(true)
+        editorState.setProductDiagnosticsForeground(true)
     }
 
     override fun onResume() {
@@ -222,6 +223,7 @@ class MainActivity : ComponentActivity() {
             editorState.stopCameraSeries()
         }
         editorState.setTestProbeForeground(false)
+        editorState.setProductDiagnosticsForeground(false)
         // The explicitly launched document picker may cover the whole Activity.
         // Preserve only that bounded recording; ordinary backgrounding still stops it.
         if (!isChangingConfigurations &&

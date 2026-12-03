@@ -2,6 +2,13 @@
 
 ## Aktuální stav a další krok
 
+### M1 – F39: ovládání paměťové diagnostiky v editoru
+
+- Nastavení „Diagnostika editoru“ je při novém spuštění procesu vypnuté. Po výslovném zapnutí se ukáže přesunutelná vlaječka jen v aktivním běžném editoru. Poloha zůstává při zavření editoru, vypnutí diagnostiky a rotaci v téže relaci aplikace; trvalou uživatelskou preferenci zatím nezavádíme. Vývojová diagnostika zůstává oddělená.
+- Paměťový záznam má nejvýše 128 typovaných událostí (vstup do editoru, provedené Undo/Redo), bez obsahu. Zastavení aplikace na pozadí nebo vypnutí relaci vyprázdní. Chyba zastaví pouze záznam a další pokus vyžaduje OFF → ON. Undo/Redo posílá signál až po běžném zařazení uložení; save/ACK, soubory a databáze se nemění.
+- **PASS:** debug/release kompilace, 8 cílených JVM testů F39 a 4 existující testy autosave, strict SHA-256 offline, diff čistý. První kompilace odhalila shodu JVM názvu metody a setteru; po opravě prošla.
+- **NOT RUN:** Android T22 a fyzická zkouška, APK ani Actions nespouštěny. Na testovacím Androidu bez skutečné zakázky ověřit OFF bez vlaječky, ON v editoru, přesun a rotaci, vypnutí a návrat, zavření a nové otevření, přechod na pozadí a čistý restart. Porovnat běžný zápis a opětovné načtení v OFF/ON a při samostatně vyvolané závadě diagnostiky. Trvalou historii připojit až po prokázání izolace. F39 a brána M1 zůstávají otevřené.
+
 ### M1 – F39: oddělený paměťový základ
 
 - Po samostatném GO přidaný izolovaný základ produktové diagnostiky. Bez výslovného spuštění nedělá žádný sběr; při spuštění drží nejvýše 128 typovaných událostí s relativním časem výhradně v paměti. Nepřijímá obsah fotografií, hodnoty kót, identifikátory ani text. Porucha startu nebo sběru relaci zahodí a další sběr nepovolí do explicitního zastavení a nového startu.

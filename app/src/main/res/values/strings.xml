@@ -304,4 +304,8 @@
     <string name="photo_camera_series_finish">Ukončit sérii</string>
     <string name="photo_camera_series_save_finish">Uložit a skončit</string>
     <string name="photo_camera_series_confirm">Uložit a fotit dál</string>
+    <string name="product_diagnostics_title">Diagnostika editoru</string>
+    <string name="product_diagnostics_detail">Dočasný záznam v paměti. Bez fotek a kót. Po ukončení aplikace je vypnutý.</string>
+    <string name="product_diagnostics_fault">Záznam se zastavil. Chceš-li začít znovu, diagnostiku vypni a zapni.</string>
+    <string name="product_diagnostics_recording">Probíhá záznam diagnostiky editoru</string>
 </resources>

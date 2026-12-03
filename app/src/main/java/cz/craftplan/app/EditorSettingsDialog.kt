@@ -82,6 +82,25 @@ internal fun EditorSettingsDialog(state: PhotoEditorState, onDismiss: () -> Unit
                             }
                             Switch(checked = state.toolbarHintsEnabled, onCheckedChange = null)
                         }
+                        Row(
+                            Modifier.fillMaxWidth().toggleable(
+                                value = state.productDiagnosticsEnabled,
+                                role = Role.Switch,
+                                onValueChange = state::updateProductDiagnosticsEnabled,
+                            ).padding(vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(16.dp),
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(stringResource(R.string.product_diagnostics_title),
+                                    style = MaterialTheme.typography.bodyLarge)
+                                Text(stringResource(if (state.productDiagnosticsFaulted)
+                                    R.string.product_diagnostics_fault else R.string.product_diagnostics_detail),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    style = MaterialTheme.typography.bodyMedium)
+                            }
+                            Switch(checked = state.productDiagnosticsEnabled, onCheckedChange = null)
+                        }
                         if (BuildConfig.ENABLE_STRESS_TOOLS) TestToolsSettings(state)
                         Text(
                             stringResource(R.string.editor_settings_toolbar_section),

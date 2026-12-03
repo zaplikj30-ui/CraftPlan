@@ -870,6 +870,41 @@ internal class PhotoEditorState(
         }
     var history by mutableStateOf(DimensionHistory())
         private set
+    private val productDiagnostics = ProductEditorDiagnosticSession()
+    var productDiagnosticsEnabled by mutableStateOf(false)
+        private set
+    var productDiagnosticsRecording by mutableStateOf(false)
+        private set
+    var productDiagnosticsFaulted by mutableStateOf(false)
+        private set
+
+    fun updateProductDiagnosticsEnabled(enabled: Boolean) {
+        productDiagnostics.setEnabled(enabled)
+        productDiagnosticsEnabled = productDiagnostics.enabled
+        refreshProductDiagnosticStatus()
+    }
+
+    fun setProductDiagnosticsForeground(active: Boolean) {
+        productDiagnostics.setForeground(active)
+        refreshProductDiagnosticStatus()
+    }
+
+    fun setProductDiagnosticsEditorVisible(visible: Boolean) {
+        productDiagnostics.setEditorVisible(visible)
+        refreshProductDiagnosticStatus()
+    }
+
+    private fun recordProductDiagnostic(event: ProductEditorDiagnosticBuffer.Event) {
+        if (!productDiagnosticsRecording) return
+        productDiagnostics.record(event)
+        if (productDiagnostics.faulted) refreshProductDiagnosticStatus()
+    }
+
+    private fun refreshProductDiagnosticStatus() {
+        productDiagnosticsRecording = productDiagnostics.recording
+        productDiagnosticsFaulted = productDiagnostics.faulted
+    }
+
     val diagnosticSession = EditorDiagnosticSession()
     val diagnostics get() = diagnosticSession.diagnostics
     val dimensionTextMode get() = diagnosticSession.dimensionTextMode
@@ -1032,6 +1067,7 @@ internal class PhotoEditorState(
         history = nextHistory
         queueCompletedChange()
         diagnostics.action(DiagnosticAction.UNDO, DiagnosticResult.APPLIED)
+        recordProductDiagnostic(ProductEditorDiagnosticBuffer.Event.UNDO_APPLIED)
     }
 
     fun redo() {
@@ -1040,6 +1076,7 @@ internal class PhotoEditorState(
         history = nextHistory
         queueCompletedChange()
         diagnostics.action(DiagnosticAction.REDO, DiagnosticResult.APPLIED)
+        recordProductDiagnostic(ProductEditorDiagnosticBuffer.Event.REDO_APPLIED)
     }
 
     fun openValue(dimension: PhotoDimension) {
