@@ -2,6 +2,13 @@
 
 ## Aktuální stav a další krok
 
+### UI-only QA – Android runtime PASS (3. 12. 2026)
+
+- [Actions 47016778144](https://github.com/zaplikj30-ui/CraftPlan/actions/runs/47016778144), zdroj `8d77006a780562b5047635c258015f0452478ce0` (identický strom s opravou `c8af17f`), job 143948098479, [report 15677217409](https://github.com/zaplikj30-ui/CraftPlan/actions/runs/47016778144/artifacts/15677217409), SHA-256 staženého ZIP ověřen `c7dc2bf190e24521e1a346123caa0cbfdbb00fe2192c1262abb403be28b4e3de`.
+- **PASS** — čistý Gradle home, strict classpath, dočasný debug/test build, čerstvý API35 emulátor, přesný JUnit gate. Stažené XML: 1 test, 0 failures/errors/skipped, metoda `uncertainSaveStayRetryAndDiscardUseRealControls`, 5.747 s. Logcat potvrzuje skutečný SQL trigger, B UNCERTAIN/pending, zachování A i média a stejné ověření po Zůstat; následně C UNCERTAIN s potvrzenou revizí B. Celý scénář včetně přesného indikátoru, Zůstat, Zkusit znovu a výslovného Odejít PASS. Původní neaktuální accessibility čtení se v tomto scénáři neopakovalo; produkční kód nezměněn.
+- 24 dřívějších úspěšných scénářů neopakováno; nově 25 úspěšných Android scénářů dle dosavadní evidence. Ostatní workflow skipped, žádná publikace APK.
+- **NOT RUN / OPEN:** samostatné UI chování během SAVING (bez Odejít), skutečné fyzické ENOSPC a power-cut, finální fyzická regrese a nezávislá závěrečná kontrola M1; M2 záloha a obnova. Samostatně posoudit přiměřený izolovaný test SAVING a fyzických poruch bez ohrožení telefonu, podle [PR #2](https://github.com/zaplikj30-ui/CraftPlan/pull/2#issuecomment-7363083169). F39 a ROZ-28 dle schválených priorit po relevantní bezpečnostní bráně. Pouze syntetická, nahraditelná data. Žádný další build, Actions ani implementace bez GO.
+
 ### UI-only QA – čerstvé uzly přístupnosti (3. 12. 2026)
 
 - Při selhání v běhu 47013726109 zobrazil screenshot NEPOTVRZENO. První výpis stejného okna vrátil zastaralé ULOŽENO a následující výpis NEPOTVRZENO. Přesná příčina původní invalidace cache z dostupných dat nevyplývá.
