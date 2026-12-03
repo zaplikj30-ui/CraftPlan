@@ -83,11 +83,13 @@ jobs:
       - name: Validate Gradle Wrapper and set up caching
         uses: gradle/actions/setup-gradle@v4
         with:
+          # A clean test build does not restore or write the remote Gradle cache.
+          cache-disabled: ${{ contains(github.event.head_commit.message, '[clean gradle cache]') }}
           # The approved M1 branch is not the default branch. Persist dependency cache here.
           cache-read-only: false
 
       - name: JVM tests and lint
-        run: ./gradlew --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx4g -XX:MaxMetaspaceSize=1g" :app:testDebugUnitTest :app:lintDebug
+        run: ./gradlew --no-daemon --dependency-verification=strict --max-workers=2 -Dorg.gradle.jvmargs="-Xmx4g -XX:MaxMetaspaceSize=1g" :app:testDebugUnitTest :app:lintDebug
 
       - name: Build and verify signed M1 APK
         env:
