@@ -2,6 +2,13 @@
 
 ## Aktuální stav a další krok
 
+### M1 – návrat do náhledu a zoom rychlé spouště, zkušební režim (3. 12. 2026)
+
+- Na APK 238 se čekání projevilo také po **Uložit a fotit dál** (pozorování vlastníka, bez časového měření). Při novém pokusu se otevřel CameraX, vzápětí se zavřel a teprve poté se spustila rychlá Camera2 relace. Změna odstraňuje tento první start pouze po úspěšném snímku, při výslovném retake nebo spotřebovaném pokračování série a pouze v zapnutém zkušebním režimu. V paměti se nejvýš dvě minuty drží jednorázově rozměr a konfigurace, nikoli kamera, snímky ani identita pokusu. Znovu se ověří výchozí zadní kamera a konkrétní Camera2 relace; při odmítnutí se spustí CameraX. Samotný start a bezpečné potvrzení tedy nezmizí.
+- Zoom požaduje ve stejné Camera2 relaci jen hodnotu v rozsahu zařízení. Staré snímky nesmí přejít přes změnu požadavku; spoušť se odemkne až po čerstvém snímku se spárovanými metadaty potvrzujícími stejný zoom. Není-li dostupný vhodný předstiskový snímek, bezpečně se čeká na běžnou expozici, nebo se při nepodporované změně přejde na CameraX s požadovaným zoomem. Světlo, plný JPEG, stejný vyhrazený pokus, ochrana revize, obnovy a potvrzení ROZ-28 se nemění. Kontrolní režimy zůstávají. Obrázek fyzického zařízení stále potřeba ověřit, včetně rámečku, změny objektivu a kvality.
+- **Lokálně PASS:** debug i release kompilace a 28 cílených JVM testů offline se striktním ověřením závislostí (návrat do náhledu, čerstvost a generace zoomu i změna objektivu, rezervovaný výstup a identita série). `git diff --check` bez nálezu.
+- **Fyzicky NOT RUN:** na stejném motivu porovnat návrat po „Vyfotit znovu“ a po „Uložit a fotit dál“ proti APK 238, zaznamenat čas uživatelského kroku a `viewfinder ready direct=true` odděleně od trvalého zápisu. Ověřit 0,6×/1×/2× a jeden přechod na teleobjektiv, střídání/pinch, tmu, ostrost při pohybu ihned po stisku, předstiskový čas, plné rozlišení a metadata, návrat z pozadí a retake. Syntetická krátká série musí uchovat předchozí snímek i při chybě nebo stornu; změřit paměť a srovnat i jiné zařízení před rozhodnutím o výchozím zapnutí. Bez nového APK a běhu Actions.
+
 ### M1 – přesné rozlišení rychlé spouště podle zařízení (3. 12. 2026)
 
 - Po měření APK 237 zdroj již netrvá na 4000 × 3000. Pouze zapnutá zkušební cesta převezme velikost běžného CameraX na témže zadním objektivu; Camera2 musí nabídnout stejný plný JPEG, stejně velký vstup i výstup PRIVATE, náhled se shodným poměrem stran a přijmout souběžnou konfiguraci. Rozhodují možnosti kamery, ne značka nebo model. Limit experimentu 12,5 Mpx drží buffery v dosavadní velikostní třídě; nad limit se zůstává u CameraX, fotografie se nezmenší. V izolované diagnostice se dřívější režimy nemění.

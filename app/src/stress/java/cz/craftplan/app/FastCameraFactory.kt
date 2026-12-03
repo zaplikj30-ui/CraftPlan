@@ -61,6 +61,12 @@ internal fun createFastCameraPort(
         }
     }
 
+    override fun changeZoom(ratio: Float, result: (Boolean) -> Unit) {
+        val active = trial
+        if (closing || active == null) context.mainExecutor.execute { result(false) }
+        else active.changeZoom(ratio, result)
+    }
+
     override fun capture(target: File, phoneDegrees: Int, result: (Boolean) -> Unit) {
         val active = trial
         if (closing || active == null) result(false) else active.captureTo(target, phoneDegrees, result)

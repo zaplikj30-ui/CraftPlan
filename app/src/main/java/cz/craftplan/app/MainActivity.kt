@@ -94,7 +94,7 @@ class MainActivity : ComponentActivity() {
         return true
     }
 
-    private fun requestBuiltInPhoto() {
+    private fun requestBuiltInPhoto(continuingSeries: Boolean = false) {
         val request = SystemCameraRequest(
             editorState.importPreview?.candidate.takeIf { editorState.ordinaryCameraReview },
             editorState.nextCaptureQuality(),
@@ -110,15 +110,18 @@ class MainActivity : ComponentActivity() {
             Toast.makeText(this, R.string.camera_permission_denied, Toast.LENGTH_SHORT).show()
             return
         }
-        editorState.requestCapture(request.quality) { id -> systemCamera.launch(id, builtIn = true) }
+        val continuation = continuingSeries || request.expectedRetake != null
+        editorState.requestCapture(request.quality) { id ->
+            systemCamera.launch(id, builtIn = true, continuation = continuation)
+        }
     }
 
     private fun startCameraSeries(camera: PhotoCamera) {
         if (pendingCameraPermission == null && editorState.startCameraSeries(camera)) requestSeriesCapture(camera)
     }
 
-    private fun requestSeriesCapture(camera: PhotoCamera) {
-        if (camera == PhotoCamera.CRAFTPLAN) requestBuiltInPhoto() else requestSystemPhoto()
+    private fun requestSeriesCapture(camera: PhotoCamera, continuing: Boolean = false) {
+        if (camera == PhotoCamera.CRAFTPLAN) requestBuiltInPhoto(continuing) else requestSystemPhoto()
     }
 
     private fun stopWaitingForCamera() {
@@ -138,7 +141,7 @@ class MainActivity : ComponentActivity() {
                 snapshotFlow { editorState.pendingSeriesCamera }.collect { camera ->
                     if (camera != null && pendingCameraPermission == null && !isFinishing && !isDestroyed &&
                         lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && editorState.takeSeriesContinuation(camera)
-                    ) requestSeriesCapture(camera)
+                    ) requestSeriesCapture(camera, continuing = true)
                 }
             }
         }
@@ -147,7 +150,7 @@ class MainActivity : ComponentActivity() {
             val colors = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()
             MaterialTheme(colorScheme = colors) {
                 CraftPlan(
-                    editorState, window, onCapture = ::requestSystemPhoto, onBuiltInCapture = ::requestBuiltInPhoto,
+                    editorState, window, onCapture = ::requestSystemPhoto, onBuiltInCapture = { requestBuiltInPhoto() },
                     onCameraSeries = ::startCameraSeries, onStopCameraWait = ::stopWaitingForCamera,
                 )
             }

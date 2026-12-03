@@ -26,14 +26,17 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.SystemClock
 import android.util.Log
+import android.util.Range
 import android.view.Surface
 import java.io.File
 import java.nio.ByteBuffer
 import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 private const val PRIVATE_TRIAL_TAG = "CraftPlanPrivateZsl"
 private const val MAX_JPEG_BYTES = 25 * 1024 * 1024
+private const val ZOOM_TIMEOUT_MS = 1_200L
 
 internal enum class PrivateTrialState { OPENING, WARMING, READY, CAPTURING, STALE, COMPLETE, CONTROL_COMPLETE, UNVERIFIED, UNAVAILABLE }
 internal data class PrivateTrialUi(
@@ -59,7 +62,7 @@ internal class Camera2PrivateTrial(
         worker.post(action)
     }
     private val closed = AtomicBoolean(false)
-    private var released = false
+    @Volatile private var released = false
     private var openIssued = false
     private var unregisterAvailability: (() -> Unit)? = null
     private val notifiedClosed = AtomicBoolean(false)
@@ -80,6 +83,14 @@ internal class Camera2PrivateTrial(
     private var realtime = false
     private var supportsDeviceZsl = false
     private var supportsZoomRatio = false
+    private var confirmedZoomRange: Range<Float>? = null
+    private var zoomRequest: FastCameraZoomProof? = null
+    private var pendingZoomReport: ((Boolean) -> Unit)? = null
+    private var verifiedZoomGeneration = 0L
+    private val physicalRoute = FastCameraPhysicalRoute()
+    private data class ZoomCommand(val ratio: Float, val report: (Boolean) -> Unit)
+    private val queuedZoom = AtomicReference<ZoomCommand?>(null)
+    private val zoomTimeout = Runnable { declineZoom("timeout") }
     private var supportsContinuousAf = false
     private val modeLabel = if (integratedCamera == null) mode.name else "PRIVATE_NATIVE"
     private val inputFormat = if (mode == Camera2ComparisonMode.YUV) ImageFormat.YUV_420_888 else ImageFormat.PRIVATE
@@ -125,7 +136,8 @@ internal class Camera2PrivateTrial(
         }
         if (!worker.post {
             if (closed.get() || released || !warmed || device == null || session == null ||
-                jpegReader == null || current != null || fileShot != null || integratedCamera == null
+                jpegReader == null || current != null || fileShot != null || integratedCamera == null ||
+                !zoomVerified()
             ) {
                 finishFile(shot, false)
             } else {
@@ -134,6 +146,79 @@ internal class Camera2PrivateTrial(
             }
         }) finishFile(shot, false)
     }
+
+    fun changeZoom(ratio: Float, report: (Boolean) -> Unit) {
+        // A pinch can send updates before the worker reaches the previous one. Only the newest
+        // queued value becomes a Camera2 request; the UI disregards superseded callbacks.
+        val displaced = queuedZoom.getAndSet(ZoomCommand(ratio, report))
+        if (displaced != null) reportZoom(displaced.report, false)
+        else if (!worker.post { queuedZoom.getAndSet(null)?.let(::applyZoom) }) {
+            queuedZoom.getAndSet(null)?.let { reportZoom(it.report, false) }
+        }
+    }
+
+    private fun applyZoom(command: ZoomCommand) {
+        val camera = device
+        val active = session
+        val preview = previewSurface
+        val reader = privateReader
+        if (closed.get() || released || !warmed || integratedCamera == null ||
+            camera == null || active == null || preview == null || reader == null ||
+            current != null || fileShot != null
+        ) {
+            reportZoom(command.report, false)
+            return
+        }
+        finishZoom(false) // Superseded, never reuse the previous request's proof.
+        val generation = (zoomRequest?.generation ?: 0L) + 1
+        val request = FastCameraZoomProof(generation, command.ratio, SystemClock.elapsedRealtimeNanos())
+        zoomRequest = request
+        pendingZoomReport = command.report
+        frames.clear()
+        if (!fastCameraZoomSupported(request.ratio, confirmedZoomRange?.lower, confirmedZoomRange?.upper)) {
+            declineZoom("unsupported")
+            return
+        }
+        guard("set_zoom_repeating") {
+            setRepeating(camera, active, preview, reader, request)
+            worker.postDelayed(zoomTimeout, ZOOM_TIMEOUT_MS)
+        }
+    }
+
+    private fun reportZoom(report: (Boolean) -> Unit, ok: Boolean) {
+        context.mainExecutor.execute { report(ok && !closed.get() && !released) }
+    }
+
+    private fun zoomVerified(): Boolean = (zoomRequest?.generation ?: 0L) == verifiedZoomGeneration
+
+    private fun finishZoom(ok: Boolean) {
+        worker.removeCallbacks(zoomTimeout)
+        val report = pendingZoomReport ?: return
+        pendingZoomReport = null
+        reportZoom(report, ok)
+    }
+
+    private fun declineZoom(reason: String) {
+        Log.i(PRIVATE_TRIAL_TAG, "zoom mode=$modeLabel verified=false reason=$reason")
+        // Keep capture blocked until a fresh request is verified or the UI closes this route.
+        finishZoom(false)
+    }
+
+    private fun checkZoomReady(nowNs: Long) {
+        val requested = zoomRequest ?: return
+        if (pendingZoomReport != null &&
+            frames.hasFreshPairAt(nowNs, MAX_COMPARISON_FRAME_AGE_NS, realtime, ::matchesPhysicalRoute)
+        ) {
+            verifiedZoomGeneration = requested.generation
+            Log.i(PRIVATE_TRIAL_TAG, "zoom mode=$modeLabel verified=true ratio=${requested.ratio}")
+            finishZoom(true)
+        }
+    }
+
+    private fun matchesPhysicalRoute(sensorNs: Long, result: TotalCaptureResult): Boolean =
+        integratedCamera == null || physicalRoute.matches(
+            sensorNs, result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID),
+        )
 
     private fun finishFile(shot: FileShot, ok: Boolean) {
         if (pendingFile.finish(shot)) context.mainExecutor.execute { shot.report(ok) }
@@ -207,6 +292,9 @@ internal class Camera2PrivateTrial(
         if (mode != Camera2ComparisonMode.NORMAL && p.inputs.isEmpty()) return fail("no_test_input_size")
         supportsDeviceZsl = info.availableCaptureRequestKeys?.contains(CaptureRequest.CONTROL_ENABLE_ZSL) == true
         supportsZoomRatio = info.availableCaptureRequestKeys.contains(CaptureRequest.CONTROL_ZOOM_RATIO)
+        if (supportsZoomRatio && info.availableCaptureResultKeys.contains(CaptureResult.CONTROL_ZOOM_RATIO)) {
+            confirmedZoomRange = info.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)
+        }
         fixedFocus = info.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) == 0f
         supportsContinuousAf = info.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES)
             ?.contains(CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE) == true
@@ -328,6 +416,7 @@ internal class Camera2PrivateTrial(
                     images.acquireNextImage()?.let { frame ->
                         frames.offerImage(frame.timestamp, frame, SystemClock.elapsedRealtimeNanos())
                         checkWarm()
+                        checkZoomReady(SystemClock.elapsedRealtimeNanos())
                     }
                 }
             }, worker)
@@ -337,20 +426,42 @@ internal class Camera2PrivateTrial(
                 images.acquireNextImage()?.use { receivedJpeg(it) }
             }
         }, worker)
+        setRepeating(camera, ready, preview, reader, null)
+        Log.i(PRIVATE_TRIAL_TAG, "session mode=$modeLabel reprocessable=${ready.isReprocessable} jpeg=${plan?.jpeg} input=$input sensorRealtime=$realtime")
+        ui(PrivateTrialState.WARMING)
+    }
+
+    private fun setRepeating(
+        camera: CameraDevice, active: CameraCaptureSession, preview: Surface, reader: ImageReader?,
+        zoom: FastCameraZoomProof?,
+    ) {
+        val generation = zoom?.generation ?: 0L
         val template = if (reader == null) CameraDevice.TEMPLATE_PREVIEW else CameraDevice.TEMPLATE_ZERO_SHUTTER_LAG
         val repeating = camera.createCaptureRequest(template).apply {
             addTarget(preview)
             if (reader != null) addTarget(reader.surface)
-            configureLightAndFocus()
+            configureLightAndFocus(zoom?.ratio ?: 1f)
         }.build()
-        ready.setRepeatingRequest(repeating, object : CameraCaptureSession.CaptureCallback() {
+        active.setRepeatingRequest(repeating, object : CameraCaptureSession.CaptureCallback() {
             override fun onCaptureCompleted(s: CameraCaptureSession, r: CaptureRequest, result: TotalCaptureResult) {
-                if (closed.get() || released) return
+                val requested = zoomRequest
+                if (closed.get() || released || s !== session ||
+                    generation != (requested?.generation ?: 0L)
+                ) return
                 if (reader != null) {
                     val ts = result.get(CaptureResult.SENSOR_TIMESTAMP) ?: return
-                    frames.offerResult(ts, result, SystemClock.elapsedRealtimeNanos())
+                    // Observe the active lens even if the device hasn't applied the requested ratio yet.
+                    if (integratedCamera != null) {
+                        physicalRoute.observe(ts, result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID))
+                    }
+                    if (requested != null && !requested.accepts(generation, ts, result.get(CaptureResult.CONTROL_ZOOM_RATIO))) return
+                    val nowNs = SystemClock.elapsedRealtimeNanos()
+                    frames.offerResult(ts, result, nowNs)
+                    checkZoomReady(nowNs)
                     pendingStillPress?.let { press ->
-                        if (ts >= press && focusReady(result) && exposureReady(result)) {
+                        if (ts >= press && zoomVerified() && matchesPhysicalRoute(ts, result) &&
+                            focusReady(result) && exposureReady(result)
+                        ) {
                             pendingStillPress = null
                             worker.removeCallbacks(stillFocusTimeout)
                             guard("submit_ordinary") { submit(press, forceOrdinary = true) }
@@ -360,15 +471,13 @@ internal class Camera2PrivateTrial(
                 checkWarm()
             }
         }, worker)
-        Log.i(PRIVATE_TRIAL_TAG, "session mode=$modeLabel reprocessable=${ready.isReprocessable} jpeg=${plan?.jpeg} input=$input sensorRealtime=$realtime")
-        ui(PrivateTrialState.WARMING)
     }
 
-    private fun CaptureRequest.Builder.configureLightAndFocus() {
+    private fun CaptureRequest.Builder.configureLightAndFocus(zoomRatio: Float) {
         if (supportsContinuousAf) set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
         set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
         set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_OFF)
-        if (integratedCamera != null && supportsZoomRatio) set(CaptureRequest.CONTROL_ZOOM_RATIO, 1f)
+        if (integratedCamera != null && supportsZoomRatio) set(CaptureRequest.CONTROL_ZOOM_RATIO, zoomRatio)
     }
 
     private fun focusReady(result: TotalCaptureResult): Boolean {
@@ -397,9 +506,9 @@ internal class Camera2PrivateTrial(
         val integrated = fileShot
         val frame = if (mode == Camera2ComparisonMode.NORMAL || forceOrdinary) null
         else frames.takeAt(pressNs, MAX_COMPARISON_FRAME_AGE_NS, realtime) { ts, result ->
-            integrated == null || fastCameraFrameEligible(
+            integrated == null || (matchesPhysicalRoute(ts, result) && fastCameraFrameEligible(
                 ts, pressNs, focusReady(result), exposureReady(result), realtime,
-            )
+            ))
         }
         if (mode != Camera2ComparisonMode.NORMAL && frame == null && !forceOrdinary) {
             Log.i(PRIVATE_TRIAL_TAG, "capture mode=$modeLabel no_fresh_qualified_frame")
@@ -417,7 +526,7 @@ internal class Camera2PrivateTrial(
         var imageTransferred = false
         try {
             val builder = if (frame == null) camera.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
-                configureLightAndFocus()
+                configureLightAndFocus(zoomRequest?.ratio ?: 1f)
                 if (supportsDeviceZsl) set(CaptureRequest.CONTROL_ENABLE_ZSL, false)
             } else camera.createReprocessCaptureRequest(frame.result)
             val request = builder.apply {
@@ -512,6 +621,10 @@ internal class Camera2PrivateTrial(
         val output = fileShot
         if (output != null) {
             if (!proof.matched || (shot.sourceNs != null && !proof.prePress)) return fail("unverified_file_timestamp")
+            // Reprocess has already proved its source crop; verify the ordinary still's own reported ratio.
+            if (shot.sourceNs == null && zoomRequest?.matchesRatio(result.get(CaptureResult.CONTROL_ZOOM_RATIO)) == false) {
+                return fail("unverified_still_zoom")
+            }
             val encoded = jpeg.encoded ?: return fail("missing_file_jpeg")
             writeFastCameraOutput(output.target, encoded)
             fileShot = null
@@ -546,6 +659,8 @@ internal class Camera2PrivateTrial(
         worker.removeCallbacksAndMessages(null)
         current = null
         pendingStillPress = null
+        finishZoom(false)
+        queuedZoom.getAndSet(null)?.let { reportZoom(it.report, false) }
         unregisterAvailability?.invoke()
         unregisterAvailability = null
         fileShot = null
