@@ -200,8 +200,10 @@ class StorageRuntimeQaTest {
             assertArrayEquals(photoBytes, recovered.photoBytes)
             verifyUntouched()
             val stale = DocumentSave(a.version, 3, snapshot("12,5 mm"))
-            val failure = failedSave { repo.save(stale) }
-            assertTrue(generateSequence<Throwable>(failure) { it.cause }.any { it is DocumentConflict })
+            val failure = runCatching { repo.save(stale) }.exceptionOrNull()
+            // The inspected stale predecessor is a definitive conflict, not an
+            // uncertain commit. Reject both a successful write and other errors.
+            assertTrue("Expected a definitive DocumentConflict, got $failure", failure is DocumentConflict)
             assertAbsent(db, stale)
             verifyUntouched()
         }
