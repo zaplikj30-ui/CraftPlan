@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.CaptureResult
 import android.hardware.camera2.TotalCaptureResult
@@ -474,9 +475,16 @@ class CameraPreviewActivity : ComponentActivity() {
 
         val readyProvider = provider
         val selector = if (facingBack) CameraSelector.DEFAULT_BACK_CAMERA else CameraSelector.DEFAULT_FRONT_CAMERA
-        val bufferedInfo = remember(readyProvider, selector) {
-            if (BuildConfig.ENABLE_STRESS_TOOLS && readyProvider != null)
-                runCatching { readyProvider.getCameraInfo(selector).takeIf { it.isZslSupported } }.getOrNull()
+        val inspectBufferedInput = shutterTrial == CameraShutterTrial.LATENCY || shutterTrial == CameraShutterTrial.BUFFERED
+        val bufferedInfo = remember(readyProvider, selector, inspectBufferedInput) {
+            if (BuildConfig.ENABLE_STRESS_TOOLS && inspectBufferedInput && readyProvider != null)
+                runCatching {
+                    val manager = getSystemService(CameraManager::class.java)
+                    readyProvider.getCameraInfo(selector).takeIf { info ->
+                        info.isZslSupported && manager != null &&
+                            supportsBufferedJpegInput(info.cameraCharacteristics, manager::getCameraCharacteristics)
+                    }
+                }.getOrNull()
             else null
         }
         var bufferedRejected by remember(readyProvider, selector) { mutableStateOf(false) }

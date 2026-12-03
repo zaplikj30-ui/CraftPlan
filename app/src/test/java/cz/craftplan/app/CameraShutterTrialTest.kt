@@ -61,3 +61,20 @@ class BufferedShutterTrialTest {
         assertEquals(BufferedCaptureEvidence(true, null), probe.finish())
     }
 }
+
+class BufferedInputSizesTest {
+    @Test fun nonemptyIndividualListsDoNotGuaranteeUsableLogicalCameraInput() {
+        val full = 4000 to 3000
+        val wide = 3840 to 2160
+        assertEquals(false, hasCommonBufferedInputSize(listOf(setOf(full), setOf(wide))))
+        assertEquals(false, hasCommonBufferedInputSize(listOf(setOf(full), emptySet())))
+        assertEquals(false, hasCommonBufferedInputSize<Pair<Int, Int>>(emptyList()))
+    }
+
+    @Test fun exactlyOneSharedSizeIsEnoughEvenWhenOtherSizesDiffer() {
+        val full = 4000 to 3000
+        val medium = 1920 to 1080
+        assertEquals(true, hasCommonBufferedInputSize(listOf(setOf(full), setOf(medium, full), setOf(full))))
+        assertEquals(true, hasCommonBufferedInputSize(listOf(setOf(medium))))
+    }
+}
