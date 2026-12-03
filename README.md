@@ -2,6 +2,12 @@
 
 ## Aktuální stav a další krok
 
+### M1 – krátký dotaz Camera2 bez pořízení snímku (3. 12. 2026)
+
+- Schválený diagnostický experiment je pouze v testovacích sestaveních. Z domovské obrazovky **Diagnostika → Test podpory Camera2** krátce otevře první zadní logickou kameru. Ověří kontrolní kombinaci náhledu s JPEG 4000 × 3000 a teprve při kladném výsledku zkusí nejvýše dva stejně velké či větší vstupy PRIVATE, jež zařízení uvádí také jako výstup a podporuje pro převod na JPEG. Rozměr JPEG nepřizpůsobuje nevyhovujícímu zařízení.
+- Dotazy používají [CameraDevice.isSessionConfigurationSupported](https://developer.android.com/reference/android/hardware/camera2/CameraDevice#isSessionConfigurationSupported(android.hardware.camera2.params.SessionConfiguration)). [Referenční implementace Androidu](https://android.googlesource.com/platform/frameworks/av/+/refs/heads/master/services/camera/libcameraservice/utils/SessionConfigurationUtils.cpp) předává HAL i vstupní stream. Test nepouští snímací relaci, nepodává požadavek na snímek, nečte obraz a nic neukládá. Diagnostický log `CraftPlanCamera2` obsahuje pouze rozměry a stav dotazu. Běžné focení, výběr kvality a ukládání ROZ-28 zůstávají beze změny.
+- **Fyzicky NOT RUN.** Úspěch kontrolního dotazu a alespoň jedné plné kombinace dokládá deklarovanou podporu dané konfigurace, nikoli ostrost ani čas expozice. Vrácené `false` při funkční kontrole odmítá jen testovanou kombinaci. Chybná konfigurace, obsazená kamera nebo nedostupný dotaz jsou neprůkazné. Další krok je jeden ruční dotaz na Samsungu, ne přepis fotoaparátu ani experiment s nižším rozlišením.
+
 ### M1 – Camera2 dotaz bez otevření kamery na testovaném Samsungu (3. 12. 2026)
 
 **Předpoklady ověřeny na telefonu; bezotevírací dotaz nepodporován.** Přes USB byla přečtena jen verze Androidu a deklarace kamery. Android hlásí API 37. Zadní logická kamera 0 má hardwarovou úroveň LEVEL_3, deklaruje PRIVATE i YUV reprocessing a jeden vstupní stream, ale verzi dotazování konfigurace `UPSIDE_DOWN_CAKE` (API 34). Veřejný `CameraDeviceSetup.isSessionConfigurationSupported` bez otevření kamery potřebuje hodnotu nejméně `VANILLA_ICE_CREAM` (API 35). Novější operační systém tento konkrétní údaj kamery nenahrazuje. [Android: podmínka dotazu bez otevření](https://developer.android.com/reference/android/hardware/camera2/CameraDevice.CameraDeviceSetup#isSessionConfigurationSupported(android.hardware.camera2.params.SessionConfiguration)).

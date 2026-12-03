@@ -130,11 +130,13 @@ internal fun rememberDiagnosticExport(state: PhotoEditorState): () -> Unit {
 internal fun HomeDiagnosticMenu(state: PhotoEditorState) {
     var expanded by remember { mutableStateOf(false) }
     val export = rememberDiagnosticExport(state)
+    val startCamera2Probe = rememberCamera2ProbeAction()
     Box {
         TextButton(onClick = { expanded = true }, enabled = !state.importBusy && !state.openingPhoto) {
             Text(stringResource(R.string.diagnostic_menu))
         }
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            Camera2ProbeMenuItem { expanded = false; startCamera2Probe() }
             DiagnosticActions(state, export, allowInkIsolation = false) { expanded = false }
         }
     }

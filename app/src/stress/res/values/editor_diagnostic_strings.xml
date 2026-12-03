@@ -21,4 +21,10 @@
     <string name="diagnostic_export_done">Diagnostický soubor byl uložen.</string>
     <string name="diagnostic_export_error">Diagnostický soubor se nepodařilo uložit.</string>
     <string name="photo_saved_file_info">%1$s · %2$d × %3$d px · %4$s</string>
+    <string name="camera2_probe_title">Test podpory Camera2</string>
+    <string name="camera2_probe_running">Ověřuji podporu plného snímku. Test nefotí ani nic neukládá.</string>
+    <string name="camera2_probe_permission">Pro dotaz Camera2 je nutné povolení fotoaparátu.</string>
+    <string name="camera2_probe_supported">Kamera hlásí podporu testované kombinace. Rychlost ani ostrost tím ještě nejsou ověřené.</string>
+    <string name="camera2_probe_rejected">Kamera odmítla testované kombinace pro rychlé zachycení v plném rozlišení.</string>
+    <string name="camera2_probe_unverified">Podporu se tímto dotazem nepodařilo ověřit. Pokus nepořídil žádnou fotografii.</string>
 </resources>
