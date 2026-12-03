@@ -1,0 +1,2 @@
+cz.craftplan.app.SaveFailureUiQaTest#savingBlocksLeavingUntilThePendingRevisionIsConfirmed
+cz.craftplan.app.StorageRuntimeQaTest#damagedConfirmedSnapshotRecoversPreviousWithoutOverwritingHead

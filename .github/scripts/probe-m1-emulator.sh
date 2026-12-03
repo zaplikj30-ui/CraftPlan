@@ -3,7 +3,7 @@ set -euo pipefail
 
 case "${1:-}" in
   '') ;;
-  --editor-qa|--editor-performance|--storage-qa|--save-ui-qa|--save-recovery-qa) ;;
+  --editor-qa|--editor-performance|--storage-qa|--save-ui-qa|--save-recovery-qa|--saving-safety-qa) ;;
   *) echo 'Unknown emulator probe mode'; exit 2 ;;
 esac
 (( $# <= 1 )) || exit 2
@@ -80,7 +80,7 @@ done
 [[ $("$adb" shell getprop sys.boot_completed | tr -d '\r') == 1 ]]
 echo 'ADB and Android boot PASS'
 
-if [[ ${1:-} == --save-recovery-qa ]]; then
+if [[ ${1:-} == --save-recovery-qa || ${1:-} == --saving-safety-qa ]]; then
   # Require a single emulator before any fixture setup or install.
   mapfile -t devices < <("$adb" devices | awk 'NR > 1 && NF {print $1, $2}')
   [[ ${#devices[@]} == 1 ]]
@@ -121,10 +121,11 @@ if [[ -n ${1:-} ]]; then
     expected=.github/scripts/m1-editor-qa-expected.txt
     if [[ $1 == --storage-qa ]]; then expected=.github/scripts/m1-storage-qa-expected.txt; fi
     if [[ $1 == --save-ui-qa || $1 == --save-recovery-qa ]]; then expected=.github/scripts/m1-save-ui-qa-expected.txt; fi
+    if [[ $1 == --saving-safety-qa ]]; then expected=.github/scripts/m1-saving-safety-qa-expected.txt; fi
     classes=$(paste -sd, "$expected")
     test -n "$classes"
     save_ui_evidence=()
-    if [[ $1 == --save-ui-qa || $1 == --save-recovery-qa ]]; then
+    if [[ $1 == --save-ui-qa || $1 == --save-recovery-qa || $1 == --saving-safety-qa ]]; then
       save_ui_evidence=(craftplan-save-ui-failure.png craftplan-save-ui-tree.txt)
       for evidence in "${save_ui_evidence[@]}"; do
         timeout 10 "$adb" shell rm -f "/data/local/tmp/$evidence"

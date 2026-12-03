@@ -2,6 +2,16 @@
 
 ## Aktuální stav a další krok
 
+### M1 ukládání – SAVING a nedestruktivní obnova po poškození potvrzeného záznamu
+
+- **Nové cílené Android QA**, jen syntetická data. SAVING: skutečný editor zastaví svou Room transakci na kontrolním bodu po vložení B a změně hlavy, ještě před commitem. Nezávislá čtecí relace musí dál vidět potvrzené A včetně média; B zůstane rozpracované. Skutečné systémové Zpět nabídne čekání a Zůstat, nikoli Odejít; Zůstat editor nezavře. Druhý pokus o odchod zůstane blokovaný; po uvolnění transakce se dialog zavře až po potvrzení B. Následuje běžné zavření, opětovné otevření B a kontrola právě jedné nové revize a nezměněných bajtů fotografie. Pozastavení je jen v Android QA; běžná cesta ViewModelu a úložné bariéry se nemění.
+- **Poškození potvrzeného B:** jen v oddělené syntetické Room databázi, po opětovném otevření vrátit ověřené A se značkou obnovy; nezměnit poškozený záznam ani ukazatel hlavy a odmítnout přepis z obnoveného A. JVM obdoba už existovala; nový scénář ověřuje skutečné Room/SQLite médium.
+- **Dosavadní důkazy nezaměňovat:** 25 dřívějších scénářů se neopakuje. Skutečný kód SQLite `SQLITE_FULL` na omezené databázi chrání A a dovolí bezpečný retry, ale nedokládá fyzické `ENOSPC` na filesystemu či při zápisu fotografie. OS ukončení procesu před commitem a po commitu před ACK už prošlo; není to výpadek napájení. Dříve prověřené JVM injekce chyb mediální bariéry a synchronizace adresáře jsou doplňkový důkaz, nikoli fyzický test.
+- **PASS místně (Dot):** striktní offline kompilace debug a Android QA, 13 cílených JVM testů autosave/repozitáře, 37 testů validátorů, syntaxe workflow a shell skriptu, kontrola diffu.
+- **Runtime:** samostatný marker `[test m1 saving safety]` spustí jen dva nové scénáře na jediném čerstvém API 35 emulátoru, s čistým Gradle domovem, striktním ověřením a přesným manifestem metod. Uchová JUnit a při chybě bezpečný syntetický výpis/screenshot; bez publikace APK. **NOT RUN** do získání přesného výsledku běhu.
+- **M1 zůstává OPEN.** Skutečné fyzické `ENOSPC` a power-cut nezkoušet na používaném telefonu; pouze samostatně schválené izolované zařízení/omezený svazek a ověřitelný postup pro potvrzenou revizi před a po poruše. Otevřená je i fyzická regrese, závěrečný nezávislý audit a M2 záloha/obnova. [Plán a kritéria](https://github.com/zaplikj30-ui/CraftPlan/pull/2#issuecomment-7363083169) · [Kontrakt revizí a obnovy](https://github.com/zaplikj30-ui/CraftPlan/pull/3)
+
+
 ### UI-only QA – Android runtime PASS (3. 12. 2026)
 
 - [Actions 47016778144](https://github.com/zaplikj30-ui/CraftPlan/actions/runs/47016778144), zdroj `8d77006a780562b5047635c258015f0452478ce0` (identický strom s opravou `c8af17f`), job 143948098479, [report 15677217409](https://github.com/zaplikj30-ui/CraftPlan/actions/runs/47016778144/artifacts/15677217409), SHA-256 staženého ZIP ověřen `c7dc2bf190e24521e1a346123caa0cbfdbb00fe2192c1262abb403be28b4e3de`.
