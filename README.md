@@ -2,6 +2,12 @@
 
 ## Aktuální stav a další krok
 
+### M1 – zavření nastavení a zrychlení dalšího samostatného otevření kamery (3. 12. 2026)
+
+- [Klepnutí mimo panel](https://github.com/zaplikj30-ui/CraftPlan/commit/681d464e90fd9396bfdc828a4b2d1521bbeb28bd) je zachyceno uvnitř modálního okna; fotoaparát pod ním gesto nedostane. Vnitřek panelu a zápis nastavení nadále nelze takto zavřít.
+- [Rychlé opětovné otevření](https://github.com/zaplikj30-ui/CraftPlan/commit/9836435d0bf0f55ad0e075c5e7d8de7e018ac87c) lze nově použít i u samostatného vstupu do vestavěného foťáku: po ověřeném startu CameraX → Camera2 po dobu maximálně 120 sekund v témže procesu zopakuje plně ověřovanou relaci Camera2 pro stejnou výchozí zadní kameru a přesné nativní rozlišení. Žádné fotografie ani relace se nedrží; opětovným použitím se stáří neobnovuje. Bez platné konfigurace nebo při chybě zůstává standardní cesta. Výchozí režim, bezpečnost ukládání ani pravidla 5×, ostření, zoomu mezi snímky a série se nemění.
+- **PASS lokálně:** debug a release kompilace, 23 cílených JVM testů (0 chyb, 0 přeskočených), offline se striktní verifikací; diff čistý. **NOT RUN na telefonu:** klasické první otevření bez cache a samostatné znovuotevření do 2 minut; porovnat s APK 239. Ověřit zavření klepnutím venku bez ostření a zachování panelu po klepnutí uvnitř; zkusit i otočení a akci během zápisu nastavení.
+
 ### APK 239 – fyzická zkouška návratu a rychlé spouště (Samsung, 3. 12. 2026)
 
 - [Podepsané testovací sestavení 239](https://github.com/zaplikj30-ui/CraftPlan/actions/runs/47208401680): JVM a Lint PASS, ověřený SHA-256, podpis a aktualizace 238 → 239 přes USB bez odinstalování. Bez veřejného vydání.
