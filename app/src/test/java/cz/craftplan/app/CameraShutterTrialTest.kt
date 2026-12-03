@@ -34,3 +34,30 @@ class CameraShutterTrialTest {
         assertEquals(CameraShutterIntervals(null, null, null, 3), CameraShutterTiming(10).completed(13))
     }
 }
+
+class BufferedShutterTrialTest {
+    @Test fun bufferedModeRequiresAnOptedInSupportedLensAndNoLightOverride() {
+        val buffered = CameraShutterTrial.BUFFERED
+        assertEquals(CameraShutterTrial.OFF, buffered.allowed(debug = false))
+        assertEquals(CameraShutterTrial.BASELINE, buffered.effective(false, true, false))
+        assertEquals(CameraShutterTrial.BASELINE, buffered.effective(true, false, false))
+        assertEquals(CameraShutterTrial.BASELINE, buffered.effective(true, true, true))
+        assertEquals(buffered, buffered.effective(true, true, false))
+        assertEquals(100, buffered.jpegQualityOverride)
+        assertEquals(CameraShutterTrial.LATENCY, CameraShutterTrial.LATENCY.effective(false, false, true))
+    }
+
+    @Test fun canVerifyBufferedFrameWithoutPretendingClockIsComparable() {
+        val probe = BufferedCaptureProbe()
+        probe.recordReprocess(50L, true) // Outside the capture window.
+        probe.begin(100L)
+        assertEquals(BufferedCaptureEvidence(false, null), probe.finish())
+        probe.begin(200L)
+        probe.recordReprocess(185L, true)
+        probe.recordReprocess(199L, true) // Preserve the first completed reprocess.
+        assertEquals(BufferedCaptureEvidence(true, -15L), probe.finish())
+        probe.begin(300L)
+        probe.recordReprocess(20L, false)
+        assertEquals(BufferedCaptureEvidence(true, null), probe.finish())
+    }
+}

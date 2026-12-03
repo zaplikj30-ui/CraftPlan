@@ -2,9 +2,12 @@ package cz.craftplan.app
 
 /** Diagnostic only. The persisted photo quality setting is independent of this camera request. */
 internal enum class CameraShutterTrial(val jpegQualityOverride: Int? = null) {
-    OFF, BASELINE, LATENCY(100);
+    OFF, BASELINE, LATENCY(100), BUFFERED(100);
 
     fun allowed(debug: Boolean): CameraShutterTrial = if (debug) this else OFF
+
+    fun effective(bufferedSupported: Boolean, flashOff: Boolean, torchActive: Boolean): CameraShutterTrial =
+        if (this == BUFFERED && (!bufferedSupported || !flashOff || torchActive)) BASELINE else this
 }
 
 /** Main-thread selection; never persisted and never used to recover or confirm a photo. */
@@ -41,5 +44,31 @@ internal class CameraShutterTiming(private val pressedNs: Long) {
             exposure?.let { now - it },
             (now - pressedNs).coerceAtLeast(0),
         )
+    }
+}
+
+internal data class BufferedCaptureEvidence(val confirmed: Boolean, val sensorMinusPressNs: Long?)
+
+/** One bound use case, only one shutter request in flight. No timing across incomparable clocks. */
+internal class BufferedCaptureProbe {
+    private var pressedNs: Long? = null
+    private var evidence: BufferedCaptureEvidence? = null
+
+    @Synchronized fun begin(now: Long) {
+        pressedNs = now
+        evidence = null
+    }
+
+    @Synchronized fun recordReprocess(sensorNs: Long?, realtimeClock: Boolean) {
+        val pressed = pressedNs ?: return
+        if (evidence == null) evidence =
+            BufferedCaptureEvidence(true, sensorNs?.takeIf { realtimeClock && it > 0 }?.minus(pressed))
+    }
+
+    @Synchronized fun finish(): BufferedCaptureEvidence {
+        val result = evidence ?: BufferedCaptureEvidence(false, null)
+        pressedNs = null
+        evidence = null
+        return result
     }
 }

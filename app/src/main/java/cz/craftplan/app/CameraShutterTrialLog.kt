@@ -19,6 +19,6 @@ internal inline fun <T> CameraShutterTrial.measureStage(stage: CameraShutterStag
         return run().also { completed = true }
     } finally {
         Log.i(CAMERA_SHUTTER_TRIAL_TAG,
-            "stage=$stage mode=$this success=$completed elapsedNs=${SystemClock.elapsedRealtimeNanos() - started}")
+            "stage=$stage trialSelection=$this success=$completed elapsedNs=${SystemClock.elapsedRealtimeNanos() - started}")
     }
 }

@@ -2,6 +2,11 @@ package cz.craftplan.app
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.hardware.camera2.CameraCaptureSession
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.CaptureResult
+import android.hardware.camera2.TotalCaptureResult
 import android.os.Bundle
 import android.os.SystemClock
 import android.util.Log
@@ -18,7 +23,11 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.camera.camera2.interop.ExperimentalCamera2Interop
+import androidx.camera.camera2.interop.camera2Interop
+import androidx.camera.camera2.interop.cameraCharacteristics
 import androidx.camera.core.Camera
+import androidx.camera.core.ExperimentalZeroShutterLag
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.CameraState
 import androidx.camera.core.FocusMeteringAction
@@ -243,9 +252,11 @@ class CameraPreviewActivity : ComponentActivity() {
         }
     }
 
-    private fun takePhoto(capture: ImageCapture, mirrored: Boolean, trial: CameraShutterTrial) {
-        val timing = if (trial != CameraShutterTrial.OFF) CameraShutterTiming(SystemClock.elapsedRealtimeNanos())
-            else null
+    private fun takePhoto(
+        capture: ImageCapture, mirrored: Boolean, trial: CameraShutterTrial, buffered: BufferedCaptureProbe?,
+    ) {
+        val pressed = if (trial != CameraShutterTrial.OFF) SystemClock.elapsedRealtimeNanos() else null
+        val timing = pressed?.let(::CameraShutterTiming)
         val flash = if (timing != null) capture.flashMode else null
         if (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) || isFinishing ||
             isDestroyed || captureQuality == null || qualityWriting || !hasCameraPermission() || !shutter.begin()
@@ -254,6 +265,7 @@ class CameraPreviewActivity : ComponentActivity() {
         val lease = BuiltInCaptureWrites.claim(attempt)
         fun deliver(code: Int) {
             val completedNs = timing?.let { SystemClock.elapsedRealtimeNanos() }
+            val reprocess = buffered?.finish()
             lease?.close()
             if (!shutter.complete() || isDestroyed || isFinishing) return
             if (timing != null && completedNs != null) {
@@ -261,7 +273,11 @@ class CameraPreviewActivity : ComponentActivity() {
                 Log.i(CAMERA_SHUTTER_TRIAL_TAG,
                     "capture mode=$trial rear=${!mirrored} flash=$flash jpegReady=${code == RESULT_OK}" +
                         " prepareNs=${sample.preparationNs} requestToExposureStartNs=${sample.requestToExposureStartNs}" +
-                        " exposureStartToResultNs=${sample.exposureStartToResultNs} pressToResultNs=${sample.totalNs}")
+                        " exposureStartToResultNs=${sample.exposureStartToResultNs} pressToResultNs=${sample.totalNs}" +
+                        (reprocess?.let {
+                            " reprocess=${if (it.confirmed) "confirmed" else "unconfirmed"}" +
+                                " sensorMinusPressNs=${it.sensorMinusPressNs}"
+                        } ?: ""))
             }
             setResult(code)
             finish()
@@ -271,6 +287,7 @@ class CameraPreviewActivity : ComponentActivity() {
             val target = CameraCaptureStore.unusedOutputFile(filesDir, attempt)
             val metadata = ImageCapture.Metadata().apply { isReversedHorizontal = mirrored }
             val output = ImageCapture.OutputFileOptions.Builder(target).setMetadata(metadata).build()
+            if (buffered != null && pressed != null) buffered.begin(pressed)
             timing?.submitted(SystemClock.elapsedRealtimeNanos())
             capture.takePicture(output,
                 ContextCompat.getMainExecutor(this), object : ImageCapture.OnImageSavedCallback {
@@ -308,6 +325,7 @@ class CameraPreviewActivity : ComponentActivity() {
         }
     }
 
+    @androidx.annotation.OptIn(markerClass = [ExperimentalZeroShutterLag::class, ExperimentalCamera2Interop::class])
     @Composable
     private fun LivePreview(modifier: Modifier) {
         var facingBack by remember { mutableStateOf(true) }
@@ -321,8 +339,6 @@ class CameraPreviewActivity : ComponentActivity() {
         var shutterTrial by remember {
             mutableStateOf(CameraShutterTrialSession.current.allowed(BuildConfig.ENABLE_STRESS_TOOLS))
         }
-        val shutterMode = if (shutterTrial == CameraShutterTrial.LATENCY)
-            ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY else ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY
         var diagnosticsEnabled by remember { mutableStateOf(false) }
         val orientation = rememberCameraControlOrientation(this, diagnosticsEnabled)
         val controlAngle = remember { Animatable(0f) }
@@ -339,6 +355,7 @@ class CameraPreviewActivity : ComponentActivity() {
         var provider by remember { mutableStateOf<ProcessCameraProvider?>(null) }
         var boundCamera by remember { mutableStateOf<Camera?>(null) }
         var imageCapture by remember { mutableStateOf<ImageCapture?>(null) }
+        var bufferedProbe by remember { mutableStateOf<BufferedCaptureProbe?>(null) }
         var active by remember { mutableStateOf(false) }
         var failed by remember { mutableStateOf(false) }
         var streaming by remember { mutableStateOf(false) }
@@ -456,16 +473,51 @@ class CameraPreviewActivity : ComponentActivity() {
         }
 
         val readyProvider = provider
+        val selector = if (facingBack) CameraSelector.DEFAULT_BACK_CAMERA else CameraSelector.DEFAULT_FRONT_CAMERA
+        val bufferedInfo = remember(readyProvider, selector) {
+            if (BuildConfig.ENABLE_STRESS_TOOLS && readyProvider != null)
+                runCatching { readyProvider.getCameraInfo(selector).takeIf { it.isZslSupported } }.getOrNull()
+            else null
+        }
+        var bufferedRejected by remember(readyProvider, selector) { mutableStateOf(false) }
+        val bufferedSupported = bufferedInfo != null && !bufferedRejected
+        val flashOff = flashMode == ImageCapture.FLASH_MODE_OFF
+        val effectiveTrial = shutterTrial.effective(bufferedSupported, flashOff, torchOn || torchPending)
+        val shutterMode = when (effectiveTrial) {
+            CameraShutterTrial.LATENCY -> ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY
+            CameraShutterTrial.BUFFERED -> ImageCapture.CAPTURE_MODE_ZERO_SHUTTER_LAG
+            else -> ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY
+        }
+        val usingBuffered = effectiveTrial == CameraShutterTrial.BUFFERED
         if (readyProvider != null) {
             DisposableEffect(readyProvider, preview, shutterMode) {
                 val resolutions = ResolutionSelector.Builder()
                     .setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
                     .build()
                 val previewOutput = Preview.Builder().setResolutionSelector(resolutions).build()
+                val probe = if (usingBuffered) BufferedCaptureProbe() else null
+                val realtimeClock = probe != null && runCatching {
+                    checkNotNull(bufferedInfo).cameraCharacteristics
+                        .get(CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE) ==
+                        CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME
+                }.getOrDefault(false)
                 val capture = ImageCapture.Builder().setResolutionSelector(resolutions)
                     .setCaptureMode(shutterMode)
                     .setFlashMode(flashMode)
-                    .apply { shutterTrial.jpegQualityOverride?.let { setJpegQuality(it) } }
+                    .apply {
+                        effectiveTrial.jpegQualityOverride?.let { setJpegQuality(it) }
+                        if (probe != null) camera2Interop {
+                            setStillCaptureCallback(mainExecutor, object : CameraCaptureSession.CaptureCallback() {
+                                override fun onCaptureCompleted(
+                                    session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult,
+                                ) {
+                                    if (request.isReprocess) probe.recordReprocess(
+                                        result.get(CaptureResult.SENSOR_TIMESTAMP), realtimeClock,
+                                    )
+                                }
+                            })
+                        }
+                    }
                     .build()
                 // FIT keeps the largest sensor area shared by the two streams. The viewport
                 // stays fixed even as PreviewView fits that area into a different window.
@@ -475,8 +527,6 @@ class CameraPreviewActivity : ComponentActivity() {
                     .setViewPort(viewport)
                     .setAutoRotationEnabled(true)
                     .build()
-                val selector = if (facingBack) CameraSelector.DEFAULT_BACK_CAMERA
-                    else CameraSelector.DEFAULT_FRONT_CAMERA
                 val owner = this@CameraPreviewActivity
                 val camera = try {
                     previewOutput.setSurfaceProvider(preview.surfaceProvider)
@@ -484,11 +534,15 @@ class CameraPreviewActivity : ComponentActivity() {
                 } catch (_: Exception) {
                     if (readyProvider.isBound(session)) readyProvider.unbind(session)
                     previewOutput.setSurfaceProvider(null)
-                    failed = true
+                    if (usingBuffered) {
+                        bufferedRejected = true
+                        Log.i(CAMERA_SHUTTER_TRIAL_TAG, "buffered bind rejected; using baseline")
+                    } else failed = true
                     null
                 }
                 boundCamera = camera
                 imageCapture = if (camera != null) capture else null
+                bufferedProbe = if (camera != null) probe else null
                 val cameraInfo = camera?.cameraInfo
                 recordPreviewEvent(if (camera != null) "bind" else "bind-failed")
                 val streamObserver = Observer<PreviewView.StreamState> { value ->
@@ -497,6 +551,15 @@ class CameraPreviewActivity : ComponentActivity() {
                     zoomState = if (streaming) cameraInfo?.zoomState?.value else null
                     hasFlash = streaming && cameraInfo?.hasFlashUnit() == true
                     recordPreviewEvent("stream")
+                }
+                val configObserver = Observer<CameraState> { state ->
+                    if (usingBuffered && !writing && !bufferedRejected && active &&
+                        boundCamera === camera && state.error?.code == CameraState.ERROR_STREAM_CONFIG
+                    ) {
+                        streaming = false
+                        bufferedRejected = true
+                        Log.i(CAMERA_SHUTTER_TRIAL_TAG, "buffered stream configuration rejected; using baseline")
+                    }
                 }
                 val torchObserver = Observer<Int> { value -> torchOn = value == TorchState.ON }
                 val zoomObserver = Observer<ZoomState> { value ->
@@ -509,6 +572,7 @@ class CameraPreviewActivity : ComponentActivity() {
                 lifecycle.addObserver(focusLifecycle)
                 preview.previewStreamState.observe(owner, streamObserver)
                 cameraInfo?.torchState?.observe(owner, torchObserver)
+                if (usingBuffered) cameraInfo?.cameraState?.observe(owner, configObserver)
                 cameraInfo?.zoomState?.observe(owner, zoomObserver)
 
                 val gestureCleanup = if (camera == null) null else attachPreviewGestures(
@@ -522,6 +586,7 @@ class CameraPreviewActivity : ComponentActivity() {
                 onDispose {
                     boundCamera = null
                     imageCapture = null
+                    bufferedProbe = null
                     streaming = false
                     hasFlash = false
                     torchOn = false
@@ -533,6 +598,7 @@ class CameraPreviewActivity : ComponentActivity() {
                     lifecycle.removeObserver(focusLifecycle)
                     preview.previewStreamState.removeObserver(streamObserver)
                     cameraInfo?.torchState?.removeObserver(torchObserver)
+                    if (usingBuffered) cameraInfo?.cameraState?.removeObserver(configObserver)
                     cameraInfo?.zoomState?.removeObserver(zoomObserver)
                     if (readyProvider.isBound(session)) readyProvider.unbind(session)
                     previewOutput.setSurfaceProvider(null)
@@ -651,10 +717,10 @@ class CameraPreviewActivity : ComponentActivity() {
                     else -> CameraGlyph.FLASH_OFF
                 },
                 enabled = capture != null && active && streaming && !failed && hasFlash &&
-                    !torchOn && !torchPending && !writing,
+                    !torchOn && !torchPending && !writing && !usingBuffered,
                 onClick = {
                     if (capture != null && imageCapture === capture && active && streaming && !failed &&
-                        hasFlash && !torchOn && !torchPending && !writing
+                        hasFlash && !torchOn && !torchPending && !writing && !usingBuffered
                     ) {
                         val next = when (flashMode) {
                             ImageCapture.FLASH_MODE_OFF -> ImageCapture.FLASH_MODE_ON
@@ -675,7 +741,7 @@ class CameraPreviewActivity : ComponentActivity() {
         // Continuous lighting is a separate, explicitly enabled tool; never the flash toggle.
         val onTorchChange: (Boolean) -> Unit = { next ->
             if (camera != null && boundCamera === camera && capture != null && active && streaming &&
-                !failed && hasFlash && !torchPending && !writing && next != torchOn
+                !failed && hasFlash && !torchPending && !writing && !usingBuffered && next != torchOn
             ) {
                 torchPending = true
                 try {
@@ -725,7 +791,7 @@ class CameraPreviewActivity : ComponentActivity() {
         val captureFromEitherShutter: () -> Unit = {
             if (capture != null && imageCapture === capture && active && streaming &&
                 !failed && !torchPending && !writing && capture.captureMode == shutterMode
-            ) takePhoto(capture, mirrored = !facingBack, trial = shutterTrial)
+            ) takePhoto(capture, mirrored = !facingBack, trial = effectiveTrial, buffered = bufferedProbe)
         }
         val shutterButton: @Composable () -> Unit = {
             CameraIconButton(
@@ -927,19 +993,23 @@ class CameraPreviewActivity : ComponentActivity() {
                     if (next != floatingEnabled) saveGuidePreference("floating_shutter", next) { floatingEnabled = next }
                 },
                 torchOn = torchOn,
-                torchEnabled = camera != null && active && streaming && !failed && hasFlash && !torchPending && !writing,
+                torchEnabled = camera != null && active && streaming && !failed && hasFlash &&
+                    !torchPending && !writing && !usingBuffered,
                 onTorchChange = onTorchChange,
                 saving = settingsSaving,
                 error = settingsError,
                 previewEvents = previewEvents,
                 shutterTrial = shutterTrial,
+                bufferedAvailable = bufferedSupported && flashOff,
                 shutterTrialEnabled = !writing && !torchOn && !torchPending,
                 onShutterTrial = { next ->
                     if (BuildConfig.ENABLE_STRESS_TOOLS && !writing && !torchOn && !torchPending) {
-                        if (next != shutterTrial &&
-                            (next == CameraShutterTrial.LATENCY || shutterTrial == CameraShutterTrial.LATENCY)) {
-                            streaming = false
+                        val nextEffective = next.effective(bufferedSupported, flashOff, torchActive = false)
+                        fun rebindMode(trial: CameraShutterTrial) = when (trial) {
+                            CameraShutterTrial.LATENCY, CameraShutterTrial.BUFFERED -> trial
+                            else -> CameraShutterTrial.BASELINE
                         }
+                        if (rebindMode(effectiveTrial) != rebindMode(nextEffective)) streaming = false
                         CameraShutterTrialSession.current = next
                         shutterTrial = next
                     }
@@ -978,6 +1048,7 @@ private fun CameraSettingsDialog(
     error: Boolean,
     previewEvents: List<String>,
     shutterTrial: CameraShutterTrial,
+    bufferedAvailable: Boolean,
     shutterTrialEnabled: Boolean,
     onShutterTrial: (CameraShutterTrial) -> Unit,
     diagnosticsEnabled: Boolean,
@@ -1015,14 +1086,21 @@ private fun CameraSettingsDialog(
                             CameraShutterTrial.OFF -> R.string.camera_x_shutter_trial_off
                             CameraShutterTrial.BASELINE -> R.string.camera_x_shutter_trial_baseline
                             CameraShutterTrial.LATENCY -> R.string.camera_x_shutter_trial_latency
+                            CameraShutterTrial.BUFFERED -> if (bufferedAvailable)
+                                R.string.camera_x_shutter_trial_buffered else R.string.camera_x_shutter_trial_buffered_fallback
                         })))
+                        if (shutterTrial == CameraShutterTrial.LATENCY && !bufferedAvailable) {
+                            Text(stringResource(R.string.camera_x_shutter_trial_buffered_unavailable))
+                        }
                         TextButton(
                             enabled = shutterTrialEnabled && !saving,
                             onClick = {
                                 onShutterTrial(when (shutterTrial) {
                                     CameraShutterTrial.OFF -> CameraShutterTrial.BASELINE
                                     CameraShutterTrial.BASELINE -> CameraShutterTrial.LATENCY
-                                    CameraShutterTrial.LATENCY -> CameraShutterTrial.OFF
+                                    CameraShutterTrial.LATENCY -> if (bufferedAvailable)
+                                        CameraShutterTrial.BUFFERED else CameraShutterTrial.OFF
+                                    CameraShutterTrial.BUFFERED -> CameraShutterTrial.OFF
                                 })
                             },
                         ) { Text(stringResource(R.string.camera_x_shutter_trial_change)) }

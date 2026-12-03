@@ -2,6 +2,14 @@
 
 ## Aktuální stav a další krok
 
+### M1 – zkušební režim C pro okamžik zachycení (3. 12. 2026)
+
+**Připraveno k fyzickému A/B/C; výchozí režim beze změny.** Výchozí měření z APK 229: A 499 ms, B 203 ms (stisk → hlášený začátek expozice). B při okamžitém sklopení stále mázlo nebo zachytilo jiný záběr. Režim C v nabídce zkušebního měření využívá stávající CameraX 1.7.0 `CAPTURE_MODE_ZERO_SHUTTER_LAG` jen při ověřené podpoře zvoleného objektivu a vypnutém blesku i svítilně. Bez podpory nebo při odmítnutí konfigurace zůstane dostupný původní režim; během zápisu nepřepíná. Žádné vypínání pojistek CameraX, nové závislosti ani změny rozlišení, společného výřezu, zrcadlení, způsobu zápisu, stagingu, potvrzení nebo ROZ-28. Kvalita CameraX JPEG opět explicitně 100; rovnost ostrosti a metadat na zařízení se musí prokázat. Volba C není výchozí, při zániku procesu se vypne a v release není dostupná. [CameraX ZSL a omezení](https://developer.android.com/media/camera/camerax/take-photo/zsl).
+
+**Důkaz skutečného zachycení:** log `CraftPlanShutter` u C odliší `reprocess=confirmed` (Camera2 doložil zpracování dříve zachyceného snímku) od `unconfirmed`, což není důkaz rychlého zachycení ani jednoznačný důkaz náhradního režimu. Při hodinách kamery typu REALTIME `sensorMinusPressNs` porovnává čas první exponované řádky vybraného vstupního snímku s časem stisku; záporná hodnota je starší snímek, kladná pozdější. Pokud časové základny nelze srovnat, je údaj `null`. Pro C nepoužívat čas callbacku CameraX jako timestamp snímače. [Camera2 SENSOR_TIMESTAMP](https://developer.android.com/reference/android/hardware/camera2/CaptureResult#SENSOR_TIMESTAMP).
+
+**Fyzické ověření – NOT RUN:** na stejném terči za stejného světla porovnat A/B/C a systémovou kameru s vypnutým bleskem, v každém ověřit, zda po běžném okamžitém sklopení zůstane původní ostrý záběr. U C ověřit log potvrzeného reprocessu, nesměšovat snímky z jeho nedostupnosti a hlídat příliš starý snímek zejména při prvním použití, změně zoomu nebo přeostření. Ověřit rozměry, orientaci, dostupná metadata a krátkou syntetickou sérii. Bez skutečně ostřejšího a včasného záběru C nepovýšit. **Lokálně PASS:** strict offline debug/release Kotlin a 52 cílených JVM testů, bez selhání a přeskočení (včetně politiky způsobilosti a časové základny). Bez změn běžného podepsaného identifikátoru, podpisového postupu, zákaznických dat a brány M1.
+
 ### M1 – prodleva spouště vestavěného fotoaparátu (3. 12. 2026)
 
 **Stav: fyzické měření APK 229 ukazuje medián stisk → hlášený začátek expozice A 499 ms, B 203 ms. B výrazně zkracuje čekání před expozicí, ale při okamžitém sklopení ještě nesplňuje praktické kritérium ostrosti a původního záběru ze systémového Samsungu; zůstává zkušební.**
