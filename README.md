@@ -4,6 +4,7 @@
 
 ### M1 – F39: ovládání paměťové diagnostiky v editoru
 
+- **Testovací APK 242 nevzniklo.** [Actions 47226133304](https://github.com/zaplikj30-ui/CraftPlan/actions/runs/47226133304) skončily před kompilací, testy a podpisem: runner při konfiguraci nenalezl schválený Compose Compiler plugin 2.4.21. Oproti úspěšnému sestavení 241 se obnovil jiný archiv závislostí; log nerozlišuje stav cache, sítě a zdroje, proto cache není potvrzená příčina. Lokální předchozí strict kompilace a cílené testy platí; žádné nové hashe ani oslabení ověření. Před novým sestavením ověřit čisté rozlišení již schváleného pluginu, bez opakování naslepo.
 - Nastavení „Diagnostika editoru“ je při novém spuštění procesu vypnuté. Po výslovném zapnutí se ukáže přesunutelná vlaječka jen v aktivním běžném editoru. Poloha zůstává při zavření editoru, vypnutí diagnostiky a rotaci v téže relaci aplikace; trvalou uživatelskou preferenci zatím nezavádíme. Vývojová diagnostika zůstává oddělená.
 - Paměťový záznam má nejvýše 128 typovaných událostí (vstup do editoru, provedené Undo/Redo), bez obsahu. Zastavení aplikace na pozadí nebo vypnutí relaci vyprázdní. Chyba zastaví pouze záznam a další pokus vyžaduje OFF → ON. Undo/Redo posílá signál až po běžném zařazení uložení; save/ACK, soubory a databáze se nemění.
 - **PASS:** debug/release kompilace, 8 cílených JVM testů F39 a 4 existující testy autosave, strict SHA-256 offline, diff čistý. První kompilace odhalila shodu JVM názvu metody a setteru; po opravě prošla.
