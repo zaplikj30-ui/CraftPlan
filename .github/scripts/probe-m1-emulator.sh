@@ -3,7 +3,7 @@ set -euo pipefail
 
 case "${1:-}" in
   '') ;;
-  --editor-qa|--editor-performance|--storage-qa) ;;
+  --editor-qa|--editor-performance|--storage-qa|--save-ui-qa) ;;
   *) echo 'Unknown emulator probe mode'; exit 2 ;;
 esac
 (( $# <= 1 )) || exit 2
@@ -109,6 +109,7 @@ if [[ -n ${1:-} ]]; then
   else
     expected=.github/scripts/m1-editor-qa-expected.txt
     if [[ $1 == --storage-qa ]]; then expected=.github/scripts/m1-storage-qa-expected.txt; fi
+    if [[ $1 == --save-ui-qa ]]; then expected=.github/scripts/m1-save-ui-qa-expected.txt; fi
     classes=$(paste -sd, "$expected")
     test -n "$classes"
     status=0

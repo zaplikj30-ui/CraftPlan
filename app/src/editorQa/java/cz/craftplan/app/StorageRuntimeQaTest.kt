@@ -206,6 +206,104 @@ class StorageRuntimeQaTest {
         }
     }
 
+    @Test
+    fun killProducer(): Unit = runBlocking {
+        val (fixture, phase) = killFixture(producer = true)
+        val marker = File(fixture.dbFile.parentFile, "state")
+        try {
+            fixture.withDatabase { db ->
+                val repo = fixture.repository(db)
+                val a = fixture.initialRevision(repo)
+                val autosave = DocumentAutosave(a.version)
+                autosave.finishedEdit(snapshot("0 mm"))
+                val b = checkNotNull(autosave.nextRequest())
+                File(fixture.dbFile.parentFile, "operations").writeText(
+                    listOf(a.base.storageGeneration, a.operationId, a.targetId, b.operationId, b.targetId,
+                        b.editGeneration.toString()).joinToString("\n"),
+                )
+                suspend fun ready(): Nothing {
+                    check(autosave.confirmedVersion == a.version && autosave.hasPendingChanges)
+                    marker.writeText("$phase READY ${android.os.Process.myPid()} ${marker.parentFile!!.name}")
+                    kotlinx.coroutines.awaitCancellation()
+                }
+                withTimeout(60_000) {
+                    if (phase == "before-commit") {
+                        val real = RoomDocumentTransactions(db)
+                        val paused = object : DocumentTransactions by real {
+                            override suspend fun <T> write(block: suspend DocumentDao.() -> T): T = real.write {
+                                block()
+                                check(head(SYNTHETIC_DOCUMENT_ID)?.revisionId == b.targetId)
+                                check(operation(b.operationId)?.revisionId == b.targetId)
+                                ready()
+                            }
+                        }
+                        fixture.repository(db, paused).save(b)
+                    } else {
+                        assertEquals(b.ack, repo.save(b))
+                        ready()
+                    }
+                }
+            }
+        } finally {
+            // A real OS kill cannot execute this marker or the Room close above.
+            marker.writeText("$phase CLEANUP ${android.os.Process.myPid()}")
+        }
+        error("Producer returned without being killed")
+    }
+
+    @Test
+    fun killVerifier() = runBlocking {
+        val (fixture, phase) = killFixture(producer = false)
+        val marker = File(fixture.dbFile.parentFile, "state")
+        val (storedPhase, state, oldPid, fixtureName) = marker.readText().split(" ")
+        assertEquals(marker.parentFile!!.name, fixtureName)
+        assertEquals(phase, storedPhase)
+        assertEquals("READY", state)
+        val pid = android.os.Process.myPid()
+        assertNotEquals(oldPid.toInt(), pid)
+        val ids = File(fixture.dbFile.parentFile, "operations").readLines()
+        require(ids.size == 6)
+        val a = DocumentSave(DocumentVersion(ids[0], null), 1, snapshot("1/3 in"), ids[1], ids[2])
+        val b = DocumentSave(a.version, ids[5].toLong(), snapshot("0 mm"), ids[3], ids[4])
+        withTimeout(60_000) {
+            fixture.withDatabase { db ->
+                if (phase == "before-commit") {
+                    fixture.assertRevision(db, a, 1)
+                    fixture.assertAbsent(db, b)
+                } else {
+                    fixture.assertRevision(db, b, 2)
+                }
+                fixture.assertRow(db, a)
+                val repo = fixture.repository(db)
+                assertEquals(b.ack, repo.save(b))
+                assertEquals(b.ack, repo.save(b))
+                fixture.assertRevision(db, b, 2)
+                fixture.assertRow(db, a)
+            }
+        }
+        marker.writeText("$phase VERIFIED $pid $fixtureName")
+    }
+
+    private fun killFixture(producer: Boolean): Pair<Fixture, String> {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val args = InstrumentationRegistry.getArguments()
+        check(args.getString("craftplanDisposableQa") == "true")
+        check(Build.HARDWARE in setOf("ranchu", "goldfish") && BuildConfig.DEBUG && BuildConfig.ENABLE_STRESS_TOOLS)
+        val nonce = checkNotNull(args.getString("craftplanKillNonce"))
+        require(nonce.matches(Regex("[a-f0-9]{32}")))
+        val phase = checkNotNull(args.getString("craftplanKillPhase"))
+        require(phase == "before-commit" || phase == "before-ack")
+        val context = instrumentation.targetContext
+        val directory = File(context.cacheDir, "kill-qa-$nonce")
+        if (producer) {
+            check(directory.mkdir()) { "Expected a new isolated fixture" }
+            syncPrivateDirectory(context.cacheDir)
+        } else {
+            check(directory.isDirectory)
+        }
+        return Fixture(context, instrumentation.context, directory) to phase
+    }
+
     private fun isolated(test: suspend Fixture.() -> Unit) = runBlocking {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         check(InstrumentationRegistry.getArguments().getString("craftplanDisposableQa") == "true")
