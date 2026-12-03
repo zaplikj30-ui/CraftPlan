@@ -2,6 +2,15 @@
 
 ## Aktuální stav a další krok
 
+### M1 – praktická kontrola obou fotoaparátů, APK 224 (3. 12. 2026)
+
+**PASS – vlastník potvrdil oba cílené fyzické scénáře.** Na APK 224 (versionCode 1224), zdroj [6269852](https://github.com/zaplikj30-ui/CraftPlan/commit/62698524274555ab80450557dd3536201d48ee72), [Actions 47082662798](https://github.com/zaplikj30-ui/CraftPlan/actions/runs/47082662798) prošly JVM testy, lint, sestavení a ověření podpisu. SHA-256 staženého APK `c4269acdc6625e95f0bdfeda4a2f8eda07b64404f6143e4179ae21ac0b4b4970` ověřeno.
+
+- Vestavěný fotoaparát: jednotlivý snímek, potvrzení, dvě kóty s hodnotami, ULOŽENO, návrat a opětovné otevření — vlastník „Vše ok“.
+- Systémový fotoaparát: jiný snímek, dvě kóty, ULOŽENO, zavření a nové spuštění aplikace, kontrola obou fotografií a jejich kót — vlastník „Vše ok“.
+- Jde o praktické uživatelské potvrzení běžného toku, nikoli samostatné měření hashů fotografií na telefonu, řízený power-cut ani úplnou regresi. 29 automatických Android QA PASS zůstává samostatnou evidencí.
+- **ROZ-28:** vstupní kontrola běžného focení oběma cestami a cílených ENOSPC scénářů splněna v uvedeném rozsahu. Další krok: implementace série podle PR #4 a § ROZ-28 až po GO, nejdřív syntetická data, s ochranou každého trvale potvrzeného snímku a testy přerušení. M1 zůstává OPEN; závěrečné fyzické kontroly, power-cut a nezávislý audit nejsou tímto uzavřeny. M2 záloha/obnova nadále podmínkou nenahraditelných dat.
+
 ### M1 ukládání – skutečné ENOSPC na izolovaném Androidu PASS (3. 12. 2026)
 
 **Android QA: 2/2 PASS, 0 failures, 0 errors, 0 skipped. ENOSPC je ověřeno pro dvě cílené cesty na izolovaném Androidu; celá brána M1 zůstává OPEN.** [Actions 47080124148](https://github.com/zaplikj30-ui/CraftPlan/actions/runs/47080124148), zdroj `2cfc66b3a5dae728e7959474bad113f6615290a1`, [JUnit a diagnostický report 15706836076](https://github.com/zaplikj30-ui/CraftPlan/actions/runs/47080124148/artifacts/15706836076). Stažený ZIP ověřen proti GitHub SHA-256 `1da62aa935f4d94924a0d8d35a9db5176e6520b6b64fcababbda07197b1a2526`; zkontrolovány přesné identifikátory metod, výstupy a obsah archivu (žádné APK ani ext4 obrazy). Původních 27 úspěšných scénářů se neopakovalo; evidováno celkem 29 odlišných Android scénářů. Produkční kód, závislosti a bezpečnostní bariéry beze změny.
