@@ -48,9 +48,19 @@ jobs:
       - name: Install Android SDK
         shell: bash
         run: sdkmanager --install "platforms;android-37.1" "build-tools;36.0.0"
+      - name: STORAGE - start with a clean Gradle user home
+        if: github.event.head_commit.message == '[test m1 storage]'
+        shell: bash
+        run: |
+          test -z "${CRAFTPLAN_MAVEN_CACHE+x}"
+          fresh="$(mktemp -d "$RUNNER_TEMP/storage-gradle.XXXXXX")"
+          test -z "$(ls -A "$fresh")"
+          printf 'GRADLE_USER_HOME=%s\n' "$fresh" >> "$GITHUB_ENV"
+          printf '%s\n' 'Fresh disposable Gradle user home; no remote cache' > emulator-report/gradle-cache-scope.txt
       - uses: gradle/actions/setup-gradle@v4
         with:
           cache-read-only: false
+          cache-disabled: ${{ github.event.head_commit.message == '[test m1 storage]' }}
       - name: QUICK - JVM regression tests and lint
         if: github.event.head_commit.message == '[test m1 quick]'
         shell: bash
