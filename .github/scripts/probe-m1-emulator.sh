@@ -123,8 +123,26 @@ if [[ -n ${1:-} ]]; then
     if [[ $1 == --save-ui-qa || $1 == --save-recovery-qa ]]; then expected=.github/scripts/m1-save-ui-qa-expected.txt; fi
     classes=$(paste -sd, "$expected")
     test -n "$classes"
+    save_ui_evidence=()
+    if [[ $1 == --save-ui-qa || $1 == --save-recovery-qa ]]; then
+      save_ui_evidence=(craftplan-save-ui-failure.png craftplan-save-ui-tree.txt)
+      for evidence in "${save_ui_evidence[@]}"; do
+        timeout 10 "$adb" shell rm -f "/data/local/tmp/$evidence"
+      done
+    fi
     status=0
     ./gradlew --no-daemon --no-build-cache --max-workers=2 -Dorg.gradle.jvmargs='-Xmx4g -XX:MaxMetaspaceSize=1g' -PcraftplanAndroidQa=true -Pandroid.testInstrumentationRunnerArguments.craftplanDisposableQa=true "-Pandroid.testInstrumentationRunnerArguments.class=$classes" :app:connectedDebugAndroidTest 2>&1 | tee "$report/android-test.log" || status=$?
+    if (( status != 0 )); then
+      for evidence in "${save_ui_evidence[@]}"; do
+        if timeout 20 "$adb" pull "/data/local/tmp/$evidence" "$report/$evidence" &&
+            [[ -s "$report/$evidence" ]]; then
+          sha256sum "$report/$evidence"
+        else
+          rm -f "$report/$evidence"
+          printf 'Save UI failure evidence unavailable: %s\n' "$evidence"
+        fi
+      done
+    fi
     timeout 30 "$adb" logcat -d -v threadtime >"$report/android-logcat.txt" 2>&1 || true
     if [[ $1 == --save-recovery-qa ]]; then
       # UI and process tests use separate fixtures; keep evidence even if UI fails.

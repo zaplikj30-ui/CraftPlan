@@ -1,6 +1,9 @@
 package cz.craftplan.app
 
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.Intent
+import android.graphics.Rect
+import android.os.ParcelFileDescriptor
 import android.os.Build
 import android.os.SystemClock
 import android.util.Log
@@ -126,6 +129,7 @@ class SaveFailureUiQaTest {
                 automation.executeShellCommand("input keyevent 4"),
             ).use { it.readBytes() }
         }
+        var primaryFailure: Throwable? = null
         try {
             open()
             check(main { state.scene.dimensions.isEmpty() })
@@ -175,12 +179,124 @@ class SaveFailureUiQaTest {
             open()
             assertEquals(listOf(b), main { state.scene.dimensions })
             checkSaved(savedB, count + 1)
+        } catch (failure: Throwable) {
+            primaryFailure = failure
+            captureFailure(activity, state)
+            throw failure
         } finally {
             try {
-                fault(false)
+                try {
+                    fault(false)
+                } finally {
+                    try {
+                        observed.close()
+                    } finally {
+                        main { activity.finish() }
+                    }
+                }
+            } catch (cleanupFailure: Throwable) {
+                val failure = primaryFailure ?: throw cleanupFailure
+                failure.addSuppressed(cleanupFailure)
+            }
+        }
+    }
+
+    private fun captureFailure(activity: MainActivity, state: PhotoEditorState) {
+        // Called only inside the guarded disposable synthetic fixture, before cleanup.
+        runCatching {
+            // UiAutomation invokes the executable directly, without shell syntax.
+            val command = "screencap -p /data/local/tmp/craftplan-save-ui-failure.png"
+            ParcelFileDescriptor.AutoCloseInputStream(automation.executeShellCommand(command)).use {
+                it.readBytes()
+            }
+        }.onFailure { Log.w("CraftPlanSaveUiQa", "Screenshot capture failed: ${it.javaClass.simpleName}") }
+
+        runCatching {
+            val tree = failureTree(activity, state)
+            val (output, input) = automation.executeShellCommandRw(
+                "dd of=/data/local/tmp/craftplan-save-ui-tree.txt",
+            )
+            ParcelFileDescriptor.AutoCloseInputStream(output).use { response ->
+                ParcelFileDescriptor.AutoCloseOutputStream(input).bufferedWriter().use { it.write(tree) }
+                response.readBytes()
+            }
+        }.onFailure { Log.w("CraftPlanSaveUiQa", "Tree capture failed: ${it.javaClass.simpleName}") }
+    }
+
+    private fun failureTree(activity: MainActivity, state: PhotoEditorState): String {
+        val context = instrumentation.targetContext
+        val labels = listOf(
+            R.string.document_saved, R.string.document_save_uncertain, R.string.document_retry,
+            R.string.document_leave_warning, R.string.document_stay, R.string.document_leave,
+        ).associate { context.resources.getResourceEntryName(it) to context.getString(it) }
+        fun describe(value: CharSequence?): String {
+            if (value.isNullOrEmpty()) return "absent"
+            val matches = labels.mapNotNull { (name, label) ->
+                when {
+                    value.toString() == label -> "$name:exact"
+                    value.contains(label) -> "$name:contained"
+                    else -> null
+                }
+            }
+            return matches.ifEmpty { listOf("redacted") }.joinToString(",")
+        }
+
+        return buildString {
+            appendLine(main {
+                val decor = activity.window.decorView
+                val insets = decor.rootWindowInsets
+                val safe = insets?.getInsetsIgnoringVisibility(
+                    android.view.WindowInsets.Type.statusBars() or android.view.WindowInsets.Type.displayCutout(),
+                )
+                "status=${state.saveStatus} pending=${state.hasUnsavedChanges} photoOpen=${state.photo != null} " +
+                    "windowFocused=${decor.hasWindowFocus()} decor=${decor.width}x${decor.height} " +
+                    "safeInsetsIgnoringVisibility=$safe orientation=${context.resources.configuration.orientation}"
+            })
+            fun dump(root: AccessibilityNodeInfo?) {
+                if (root == null || root.packageName?.toString() != context.packageName) {
+                    appendLine(if (root == null) "root=absent" else "root=foreign")
+                    return
+                }
+                val queue = ArrayDeque<Pair<Int, AccessibilityNodeInfo>>()
+                queue.addLast(-1 to root)
+                var visited = 0
+                var next = 1
+                while (queue.isNotEmpty() && visited < 300) {
+                    val (parent, node) = queue.removeFirst()
+                    val bounds = Rect().also(node::getBoundsInScreen)
+                    val index = visited++
+                    appendLine("node=$index parent=$parent class=${node.className} bounds=$bounds " +
+                        "visible=${node.isVisibleToUser} enabled=${node.isEnabled} clickable=${node.isClickable} " +
+                        "children=${node.childCount} text=${describe(node.text)} desc=${describe(node.contentDescription)}")
+                    for (child in 0 until node.childCount) {
+                        if (next >= 300) break
+                        node.getChild(child)?.let {
+                            queue.addLast(index to it)
+                            next++
+                        }
+                    }
+                }
+                appendLine("nodes=$visited capReached=${next >= 300}")
+            }
+
+            appendLine("activeRoot")
+            dump(automation.rootInActiveWindow)
+            val info = automation.serviceInfo
+            val originalFlags = info.flags
+            try {
+                info.flags = originalFlags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or
+                    AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS
+                automation.serviceInfo = info
+                appendLine("interactive windows including nodes not marked important")
+                for (window in automation.windows.take(12)) {
+                    val bounds = Rect().also(window::getBoundsInScreen)
+                    appendLine("window=${window.id} type=${window.type} layer=${window.layer} " +
+                        "active=${window.isActive} focused=${window.isFocused} bounds=$bounds")
+                    dump(window.root)
+                }
             } finally {
-                observed.close()
-                main { activity.finish() }
+                info.flags = originalFlags
+                automation.serviceInfo = info
             }
         }
     }
