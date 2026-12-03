@@ -3,7 +3,7 @@ set -euo pipefail
 
 case "${1:-}" in
   '') ;;
-  --editor-qa|--editor-performance|--storage-qa|--save-ui-qa) ;;
+  --editor-qa|--editor-performance|--storage-qa|--save-ui-qa|--save-recovery-qa) ;;
   *) echo 'Unknown emulator probe mode'; exit 2 ;;
 esac
 (( $# <= 1 )) || exit 2
@@ -80,6 +80,17 @@ done
 [[ $("$adb" shell getprop sys.boot_completed | tr -d '\r') == 1 ]]
 echo 'ADB and Android boot PASS'
 
+if [[ ${1:-} == --save-recovery-qa ]]; then
+  # Require a single emulator before any fixture setup or install.
+  mapfile -t devices < <("$adb" devices | awk 'NR > 1 && NF {print $1, $2}')
+  [[ ${#devices[@]} == 1 ]]
+  read -r serial device_state <<< "${devices[0]}"
+  [[ $serial =~ ^emulator-[0-9]+$ && $device_state == device ]]
+  [[ $("$adb" -s "$serial" shell getprop ro.kernel.qemu | tr -d '\r') == 1 ]]
+  [[ $("$adb" -s "$serial" shell getprop ro.build.version.sdk | tr -d '\r') == 35 ]]
+  export ANDROID_SERIAL="$serial"
+fi
+
 "$adb" shell am start -W -a android.settings.SETTINGS >"$report/settings.txt"
 "$adb" shell dumpsys SurfaceFlinger >"$report/surfaceflinger.txt"
 "$adb" shell dumpsys gfxinfo com.android.settings >"$report/gfxinfo.txt"
@@ -109,14 +120,35 @@ if [[ -n ${1:-} ]]; then
   else
     expected=.github/scripts/m1-editor-qa-expected.txt
     if [[ $1 == --storage-qa ]]; then expected=.github/scripts/m1-storage-qa-expected.txt; fi
-    if [[ $1 == --save-ui-qa ]]; then expected=.github/scripts/m1-save-ui-qa-expected.txt; fi
+    if [[ $1 == --save-ui-qa || $1 == --save-recovery-qa ]]; then expected=.github/scripts/m1-save-ui-qa-expected.txt; fi
     classes=$(paste -sd, "$expected")
     test -n "$classes"
     status=0
     ./gradlew --no-daemon --no-build-cache --max-workers=2 -Dorg.gradle.jvmargs='-Xmx4g -XX:MaxMetaspaceSize=1g' -PcraftplanAndroidQa=true -Pandroid.testInstrumentationRunnerArguments.craftplanDisposableQa=true "-Pandroid.testInstrumentationRunnerArguments.class=$classes" :app:connectedDebugAndroidTest 2>&1 | tee "$report/android-test.log" || status=$?
     timeout 30 "$adb" logcat -d -v threadtime >"$report/android-logcat.txt" 2>&1 || true
-    (( status == 0 )) || exit "$status"
-    python3 .github/scripts/check-m1-qa-results.py app/build/outputs/androidTest-results/connected "$expected"
+    if [[ $1 == --save-recovery-qa ]]; then
+      # UI and process tests use separate fixtures; keep evidence even if UI fails.
+      ui_status=$status
+      if (( ui_status == 0 )); then
+        python3 .github/scripts/check-m1-qa-results.py app/build/outputs/androidTest-results/connected "$expected" || ui_status=$?
+      fi
+      printf 'UI_EXIT=%s\n' "$ui_status" | tee "$report/save-recovery-status.txt"
+      # AGP may remove packages after connected tests. Install exactly the
+      # already-built debug/test pair once, before either kill phase.
+      mapfile -t app_apks < <(find app/build/outputs/apk/debug -type f -name '*.apk' | sort)
+      mapfile -t test_apks < <(find app/build/outputs/apk/androidTest/debug -type f -name '*.apk' | sort)
+      [[ ${#app_apks[@]} == 1 && ${#test_apks[@]} == 1 ]]
+      sha256sum "${app_apks[0]}" "${test_apks[0]}" > "$report/kill-apk-identities.txt"
+      timeout 90 "$adb" -s "$serial" install -r -t "${app_apks[0]}" | tee "$report/kill-app-install.txt"
+      timeout 90 "$adb" -s "$serial" install -r -t "${test_apks[0]}" | tee "$report/kill-test-install.txt"
+      kill_status=0
+      bash .github/scripts/run-m1-kill-qa.sh "$serial" "$report/kill" --disposable || kill_status=$?
+      printf 'KILL_EXIT=%s\n' "$kill_status" | tee -a "$report/save-recovery-status.txt"
+      (( ui_status == 0 && kill_status == 0 )) || exit 1
+    else
+      (( status == 0 )) || exit "$status"
+      python3 .github/scripts/check-m1-qa-results.py app/build/outputs/androidTest-results/connected "$expected"
+    fi
   fi
 fi
 (cd "$report" && sha256sum ./*.txt ./*.pftrace > SHA256SUMS)
