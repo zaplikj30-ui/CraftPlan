@@ -52,6 +52,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -1418,10 +1419,9 @@ private fun CameraSettingsDialog(
             dismissOnClickOutside = false,
         ),
     ) {
-        BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding(), contentAlignment = Alignment.Center) {
-            val available = (minOf(maxWidth, maxHeight, 380.dp) - 24.dp).coerceAtLeast(0.dp)
+        CameraSettingsLayout(saving, onDismiss) { available ->
             Surface(
-                modifier = Modifier.width(available).heightIn(max = available),
+                modifier = Modifier.width(available).heightIn(max = available).pointerInput(Unit) {},
                 shape = MaterialTheme.shapes.large,
                 color = MaterialTheme.colorScheme.surface,
             ) {
@@ -1566,6 +1566,25 @@ private fun CameraSettingsDialog(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun CameraSettingsLayout(
+    saving: Boolean,
+    onDismiss: () -> Unit,
+    content: @Composable (androidx.compose.ui.unit.Dp) -> Unit,
+) {
+    val dismiss by rememberUpdatedState(onDismiss)
+    Box(Modifier.fillMaxSize()) {
+        // The dialog window fills the screen. Handle outside taps inside the modal
+        // so the viewfinder never receives the same gesture.
+        Box(Modifier.matchParentSize().pointerInput(saving) {
+            detectTapGestures { if (!saving) dismiss() }
+        })
+        BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding(), contentAlignment = Alignment.Center) {
+            content((minOf(maxWidth, maxHeight, 380.dp) - 24.dp).coerceAtLeast(0.dp))
         }
     }
 }
