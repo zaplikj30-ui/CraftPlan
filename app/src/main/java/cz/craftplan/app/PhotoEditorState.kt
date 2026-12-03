@@ -450,6 +450,7 @@ internal class PhotoEditorState(
     private fun loadCameraResult(id: PhotoId, mode: CameraResultMode, fresh: Boolean = false, builtIn: Boolean = false) {
         if (captureInFlight == id) return
         val timing = diagnostics.beginPhotoImportTiming()
+        val shutterTrial = cameraShutterTrialFor(builtIn && fresh)
         runImport(StoragePhase.CAMERA_CAPTURE, timing = timing) {
             cameraReviewHidden = mode == CameraResultMode.DIRECT_AFTER_SUCCESS
             try {
@@ -457,11 +458,15 @@ internal class PhotoEditorState(
                 cameraPreviewId = id
                 builtInCameraReview = builtIn
                 try {
-                    val candidate = withContext(Dispatchers.IO) {
-                        revokeCameraOutput(getApplication(), id)
-                        storage.imports.stageCapture(id)
+                    val candidate = shutterTrial.measureStage(CameraShutterStage.STAGING) {
+                        withContext(Dispatchers.IO) {
+                            revokeCameraOutput(getApplication(), id)
+                            storage.imports.stageCapture(id)
+                        }
                     }
-                    loadPreview(candidate, completedCamera = fresh, timing = timing)
+                    shutterTrial.measureStage(CameraShutterStage.PREVIEW_MODEL) {
+                        loadPreview(candidate, completedCamera = fresh, timing = timing)
+                    }
                 } catch (error: CancellationException) {
                     throw error
                 } catch (error: Exception) {
@@ -683,16 +688,21 @@ internal class PhotoEditorState(
         stayOnHome: Boolean = false,
     ) {
         confirmationAttempts = confirmationAttempts + preview.candidate
+        val shutterTrial = cameraShutterTrialFor(builtInCameraReview)
         val (document, bitmap) = try {
             withContext(Dispatchers.IO) {
-                val saved = timing.measure(PhotoImportDiagnosticStage.CONFIRM_TOTAL) {
-                    storage.imports.confirmPreview(preview, confirmation, source, timing)
+                val saved = shutterTrial.measureStage(CameraShutterStage.VERIFIED_CONFIRMATION) {
+                    val result = timing.measure(PhotoImportDiagnosticStage.CONFIRM_TOTAL) {
+                        storage.imports.confirmPreview(preview, confirmation, source, timing)
+                    }
+                    val stored = result.snapshot.photo
+                    check(stored.id == preview.candidate.photoId && stored.quality == preview.quality.storedName &&
+                        (stored.sourceSha256 ?: stored.sha256) == preview.candidate.digest)
+                    check(!result.recovered && result.version.revisionId != null)
+                    result
                 }
                 val stored = saved.snapshot.photo
-                check(stored.id == preview.candidate.photoId && stored.quality == preview.quality.storedName &&
-                    (stored.sourceSha256 ?: stored.sha256) == preview.candidate.digest)
                 // A previously decoded bitmap is reusable only if it represents these same verified bytes.
-                check(!saved.recovered && saved.version.revisionId != null)
                 val image = if (stayOnHome) null
                     else if (stored == preview.photo) preview.bitmap else decodePhoto(saved.photoBytes, stored)
                 saved to image

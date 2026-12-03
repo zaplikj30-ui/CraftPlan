@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Bundle
 import android.os.SystemClock
+import android.util.Log
 import android.util.Rational
 import android.view.GestureDetector
 import android.view.MotionEvent
@@ -242,15 +243,26 @@ class CameraPreviewActivity : ComponentActivity() {
         }
     }
 
-    private fun takePhoto(capture: ImageCapture, mirrored: Boolean) {
+    private fun takePhoto(capture: ImageCapture, mirrored: Boolean, trial: CameraShutterTrial) {
+        val timing = if (trial != CameraShutterTrial.OFF) CameraShutterTiming(SystemClock.elapsedRealtimeNanos())
+            else null
+        val flash = if (timing != null) capture.flashMode else null
         if (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) || isFinishing ||
             isDestroyed || captureQuality == null || qualityWriting || !hasCameraPermission() || !shutter.begin()
         ) return
         writing = true
         val lease = BuiltInCaptureWrites.claim(attempt)
         fun deliver(code: Int) {
+            val completedNs = timing?.let { SystemClock.elapsedRealtimeNanos() }
             lease?.close()
             if (!shutter.complete() || isDestroyed || isFinishing) return
+            if (timing != null && completedNs != null) {
+                val sample = timing.completed(completedNs)
+                Log.i(CAMERA_SHUTTER_TRIAL_TAG,
+                    "capture mode=$trial rear=${!mirrored} flash=$flash jpegReady=${code == RESULT_OK}" +
+                        " prepareNs=${sample.preparationNs} requestToExposureStartNs=${sample.requestToExposureStartNs}" +
+                        " exposureStartToResultNs=${sample.exposureStartToResultNs} pressToResultNs=${sample.totalNs}")
+            }
             setResult(code)
             finish()
         }
@@ -259,8 +271,12 @@ class CameraPreviewActivity : ComponentActivity() {
             val target = CameraCaptureStore.unusedOutputFile(filesDir, attempt)
             val metadata = ImageCapture.Metadata().apply { isReversedHorizontal = mirrored }
             val output = ImageCapture.OutputFileOptions.Builder(target).setMetadata(metadata).build()
+            timing?.submitted(SystemClock.elapsedRealtimeNanos())
             capture.takePicture(output,
                 ContextCompat.getMainExecutor(this), object : ImageCapture.OnImageSavedCallback {
+                    override fun onCaptureStarted() {
+                        timing?.exposureStarted(SystemClock.elapsedRealtimeNanos())
+                    }
                     override fun onImageSaved(results: ImageCapture.OutputFileResults) = deliver(RESULT_OK)
                     override fun onError(exception: ImageCaptureException) = deliver(BUILT_IN_WRITE_FAILED)
                 })
@@ -302,6 +318,11 @@ class CameraPreviewActivity : ComponentActivity() {
                 scaleType = PreviewView.ScaleType.FIT_CENTER
             }
         }
+        var shutterTrial by remember {
+            mutableStateOf(CameraShutterTrialSession.current.allowed(BuildConfig.ENABLE_STRESS_TOOLS))
+        }
+        val shutterMode = if (shutterTrial == CameraShutterTrial.LATENCY)
+            ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY else ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY
         var diagnosticsEnabled by remember { mutableStateOf(false) }
         val orientation = rememberCameraControlOrientation(this, diagnosticsEnabled)
         val controlAngle = remember { Animatable(0f) }
@@ -436,14 +457,15 @@ class CameraPreviewActivity : ComponentActivity() {
 
         val readyProvider = provider
         if (readyProvider != null) {
-            DisposableEffect(readyProvider, preview) {
+            DisposableEffect(readyProvider, preview, shutterMode) {
                 val resolutions = ResolutionSelector.Builder()
                     .setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
                     .build()
                 val previewOutput = Preview.Builder().setResolutionSelector(resolutions).build()
                 val capture = ImageCapture.Builder().setResolutionSelector(resolutions)
-                    .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
-                    .setFlashMode(ImageCapture.FLASH_MODE_OFF)
+                    .setCaptureMode(shutterMode)
+                    .setFlashMode(flashMode)
+                    .apply { shutterTrial.jpegQualityOverride?.let { setJpegQuality(it) } }
                     .build()
                 // FIT keeps the largest sensor area shared by the two streams. The viewport
                 // stays fixed even as PreviewView fits that area into a different window.
@@ -699,11 +721,11 @@ class CameraPreviewActivity : ComponentActivity() {
             )
         }
         val captureEnabled = capture != null && active && streaming && !failed && !torchPending && !writing &&
-            captureQuality != null && !qualityWriting
+            captureQuality != null && !qualityWriting && capture.captureMode == shutterMode
         val captureFromEitherShutter: () -> Unit = {
             if (capture != null && imageCapture === capture && active && streaming &&
-                !failed && !torchPending && !writing
-            ) takePhoto(capture, mirrored = !facingBack)
+                !failed && !torchPending && !writing && capture.captureMode == shutterMode
+            ) takePhoto(capture, mirrored = !facingBack, trial = shutterTrial)
         }
         val shutterButton: @Composable () -> Unit = {
             CameraIconButton(
@@ -910,6 +932,18 @@ class CameraPreviewActivity : ComponentActivity() {
                 saving = settingsSaving,
                 error = settingsError,
                 previewEvents = previewEvents,
+                shutterTrial = shutterTrial,
+                shutterTrialEnabled = !writing && !torchOn && !torchPending,
+                onShutterTrial = { next ->
+                    if (BuildConfig.ENABLE_STRESS_TOOLS && !writing && !torchOn && !torchPending) {
+                        if (next != shutterTrial &&
+                            (next == CameraShutterTrial.LATENCY || shutterTrial == CameraShutterTrial.LATENCY)) {
+                            streaming = false
+                        }
+                        CameraShutterTrialSession.current = next
+                        shutterTrial = next
+                    }
+                },
                 diagnosticsEnabled = diagnosticsEnabled,
                 onDiagnosticsChange = { enabled ->
                     diagnosticsEnabled = enabled
@@ -943,6 +977,9 @@ private fun CameraSettingsDialog(
     saving: Boolean,
     error: Boolean,
     previewEvents: List<String>,
+    shutterTrial: CameraShutterTrial,
+    shutterTrialEnabled: Boolean,
+    onShutterTrial: (CameraShutterTrial) -> Unit,
     diagnosticsEnabled: Boolean,
     onDiagnosticsChange: (Boolean) -> Unit,
     onGridChange: (Boolean) -> Unit,
@@ -974,6 +1011,21 @@ private fun CameraSettingsDialog(
                 ) {
                     Text(stringResource(R.string.camera_x_settings), style = MaterialTheme.typography.titleLarge)
                     if (BuildConfig.ENABLE_STRESS_TOOLS) {
+                        Text(stringResource(R.string.camera_x_shutter_trial, stringResource(when (shutterTrial) {
+                            CameraShutterTrial.OFF -> R.string.camera_x_shutter_trial_off
+                            CameraShutterTrial.BASELINE -> R.string.camera_x_shutter_trial_baseline
+                            CameraShutterTrial.LATENCY -> R.string.camera_x_shutter_trial_latency
+                        })))
+                        TextButton(
+                            enabled = shutterTrialEnabled && !saving,
+                            onClick = {
+                                onShutterTrial(when (shutterTrial) {
+                                    CameraShutterTrial.OFF -> CameraShutterTrial.BASELINE
+                                    CameraShutterTrial.BASELINE -> CameraShutterTrial.LATENCY
+                                    CameraShutterTrial.LATENCY -> CameraShutterTrial.OFF
+                                })
+                            },
+                        ) { Text(stringResource(R.string.camera_x_shutter_trial_change)) }
                         val diagnosticsLabel = stringResource(R.string.camera_x_orientation_diagnostics_toggle)
                         Row(
                             Modifier.fillMaxWidth(),

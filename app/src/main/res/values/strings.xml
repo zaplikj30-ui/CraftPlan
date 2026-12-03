@@ -55,6 +55,11 @@
     <string name="camera_x_torch_failed">Světlo se nepodařilo přepnout.</string>
     <string name="camera_x_torch_label">Trvalé světlo</string>
     <string name="camera_x_floating_shutter">Plovoucí spoušť</string>
+    <string name="camera_x_shutter_trial">Zkušební měření spouště: %1$s</string>
+    <string name="camera_x_shutter_trial_off">vypnuto</string>
+    <string name="camera_x_shutter_trial_baseline">A – původní režim</string>
+    <string name="camera_x_shutter_trial_latency">B – rychlejší režim, ověřuje se</string>
+    <string name="camera_x_shutter_trial_change">Přepnout režim měření spouště</string>
     <string name="camera_x_orientation_diagnostics_toggle">Diagnostika orientace</string>
     <string name="camera_x_orientation_diagnostics">Diagnostika náhledu (ms, V/A: displej, velikost v px, stream: živý obraz)</string>
     <string name="camera_x_flash_off">Blesk vypnutý</string>
