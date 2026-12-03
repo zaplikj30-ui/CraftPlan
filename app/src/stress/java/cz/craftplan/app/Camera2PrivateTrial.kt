@@ -8,7 +8,6 @@ import android.graphics.Bitmap
 import android.graphics.ImageDecoder
 import android.graphics.ImageFormat
 import android.graphics.SurfaceTexture
-import android.hardware.HardwareBuffer
 import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraDevice
@@ -33,17 +32,20 @@ import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicBoolean
 
 private const val PRIVATE_TRIAL_TAG = "CraftPlanPrivateZsl"
-private const val MAX_FRAME_AGE_NS = 150_000_000L
 private const val MAX_JPEG_BYTES = 25 * 1024 * 1024
 
-internal enum class PrivateTrialState { OPENING, WARMING, READY, CAPTURING, STALE, COMPLETE, UNVERIFIED, UNAVAILABLE }
-internal data class PrivateTrialUi(val state: PrivateTrialState, val bitmap: Bitmap? = null, val sensorDeltaMs: Long? = null)
+internal enum class PrivateTrialState { OPENING, WARMING, READY, CAPTURING, STALE, COMPLETE, CONTROL_COMPLETE, UNVERIFIED, UNAVAILABLE }
+internal data class PrivateTrialUi(
+    val state: PrivateTrialState, val bitmap: Bitmap? = null, val sensorDeltaMs: Long? = null,
+    val gpuBitmap: Bitmap? = null, val diagnostic: String? = null,
+)
 
 /** Test builds only. Owns camera, session and buffers; no file, provider, editor or gallery integration. */
 internal class Camera2PrivateTrial(
     private val context: Context,
     private val texture: SurfaceTexture,
     private val displayDegrees: Int,
+    private val mode: Camera2ComparisonMode,
     private val updateUi: (PrivateTrialUi) -> Unit,
 ) : AutoCloseable {
     private val thread = HandlerThread("CraftPlanPrivateZsl").apply { start() }
@@ -63,6 +65,9 @@ internal class Camera2PrivateTrial(
     private var plan: Camera2ProbePlan? = null
     private var input: ProbeSize? = null
     private var realtime = false
+    private var supportsDeviceZsl = false
+    private var supportsContinuousAf = false
+    private val inputFormat = if (mode == Camera2ComparisonMode.YUV) ImageFormat.YUV_420_888 else ImageFormat.PRIVATE
     private var jpegOrientation = 0
     private var warmed = false
     private var current: Shot? = null
@@ -71,11 +76,11 @@ internal class Camera2PrivateTrial(
     private val shotTimeout = Runnable { fail("jpeg_or_result_timeout") }
 
     private data class Shot(
-        val pressNs: Long, val sourceNs: Long, val submittedNs: Long, val af: Int?, val ae: Int?,
+        val pressNs: Long, val sourceNs: Long?, val submittedNs: Long, val af: Int?, val ae: Int?,
         var result: TotalCaptureResult? = null, var jpeg: PreviewJpeg? = null,
     )
 
-    private data class PreviewJpeg(val bitmap: Bitmap, val timestampNs: Long, val bytes: Int)
+    private data class PreviewJpeg(val bitmap: Bitmap, val gpuBitmap: Bitmap?, val timestampNs: Long, val bytes: Int)
 
     fun start() {
         worker.post {
@@ -92,8 +97,13 @@ internal class Camera2PrivateTrial(
         }
     }
 
-    private fun ui(state: PrivateTrialState, bitmap: Bitmap? = null, sensorDeltaMs: Long? = null) {
-        context.mainExecutor.execute { if (!closed.get()) updateUi(PrivateTrialUi(state, bitmap, sensorDeltaMs)) }
+    private fun ui(
+        state: PrivateTrialState, bitmap: Bitmap? = null, sensorDeltaMs: Long? = null,
+        gpuBitmap: Bitmap? = null, diagnostic: String? = null,
+    ) {
+        context.mainExecutor.execute {
+            if (!closed.get()) updateUi(PrivateTrialUi(state, bitmap, sensorDeltaMs, gpuBitmap, diagnostic))
+        }
     }
 
     @SuppressLint("MissingPermission") // Check immediately before opening.
@@ -112,20 +122,27 @@ internal class Camera2PrivateTrial(
         } ?: cameras.firstOrNull { (_, c) -> c.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK }
             ?: return fail("no_rear")
         val map = info.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: return fail("no_stream_map")
-        val format = ImageFormat.PRIVATE
-        val hasPrivate = info.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
-            ?.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_PRIVATE_REPROCESSING) == true
-        if (!hasPrivate || map.getValidOutputFormatsForInput(format)?.contains(ImageFormat.JPEG) != true) {
-            return fail("no_private_jpeg")
-        }
-        val outputSizes = map.getOutputSizes(format).orEmpty().toSet()
+        val inputCandidates = if (mode != Camera2ComparisonMode.NORMAL) {
+            val capability = if (mode == Camera2ComparisonMode.YUV)
+                CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_YUV_REPROCESSING
+            else CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_PRIVATE_REPROCESSING
+            val supported = info.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)?.contains(capability) == true
+            if (!supported || map.getValidOutputFormatsForInput(inputFormat)?.contains(ImageFormat.JPEG) != true) {
+                return fail("no_reprocess_jpeg")
+            }
+            val outputSizes = map.getOutputSizes(inputFormat).orEmpty().toSet()
+            map.getInputSizes(inputFormat).orEmpty().filter { it in outputSizes }.map { ProbeSize(it.width, it.height) }
+        } else emptyList()
         val p = camera2ProbePlan(
             ProbeSize(4000, 3000),
             map.getOutputSizes(ImageFormat.JPEG).orEmpty().map { ProbeSize(it.width, it.height) },
             map.getOutputSizes(SurfaceTexture::class.java).orEmpty().map { ProbeSize(it.width, it.height) },
-            map.getInputSizes(format).orEmpty().filter { it in outputSizes }.map { ProbeSize(it.width, it.height) },
+            mode.candidates(inputCandidates),
         ) ?: return fail("no_full_jpeg_or_preview")
-        if (p.inputs.isEmpty()) return fail("no_full_private_input")
+        if (mode != Camera2ComparisonMode.NORMAL && mode.candidates(p.inputs).isEmpty()) return fail("no_test_input_size")
+        supportsDeviceZsl = info.availableCaptureRequestKeys?.contains(CaptureRequest.CONTROL_ENABLE_ZSL) == true
+        supportsContinuousAf = info.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES)
+            ?.contains(CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE) == true
         plan = p
         realtime = info.get(CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE) ==
             CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME
@@ -157,12 +174,15 @@ internal class Camera2PrivateTrial(
         val jpeg = ImageReader.newInstance(plan.jpeg.width, plan.jpeg.height, ImageFormat.JPEG, 2).also {
             jpegReader = it
         }
-        // Try only advertised full-size streams, with the same usage as the previous query.
-        for (size in plan.inputs) {
-            val reader = ImageReader.newInstance(size.width, size.height, ImageFormat.PRIVATE, 6,
-                HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE).also { privateReader = it }
-            val config = SessionConfiguration(SessionConfiguration.SESSION_REGULAR,
-                listOf(OutputConfiguration(preview), OutputConfiguration(jpeg.surface), OutputConfiguration(reader.surface)),
+        val candidates: List<ProbeSize?> = if (mode == Camera2ComparisonMode.NORMAL) listOf(null)
+            else mode.candidates(plan.inputs)
+        for (size in candidates) {
+            // Match CameraX/CTS: let Android choose the PRIVATE buffer usage. No additional GPU usage.
+            val reader = size?.let { ImageReader.newInstance(it.width, it.height, inputFormat, 6) }
+            privateReader = reader
+            val outputs = mutableListOf(OutputConfiguration(preview), OutputConfiguration(jpeg.surface))
+            if (reader != null) outputs.add(OutputConfiguration(reader.surface))
+            val config = SessionConfiguration(SessionConfiguration.SESSION_REGULAR, outputs,
                 callbackExecutor, object : CameraCaptureSession.StateCallback() {
                     override fun onConfigured(ready: CameraCaptureSession) {
                         if (released || closed.get()) {
@@ -178,17 +198,18 @@ internal class Camera2PrivateTrial(
                         if (!released && !closed.get()) fail("session_rejected")
                     }
                 })
-            config.inputConfiguration = InputConfiguration(size.width, size.height, ImageFormat.PRIVATE)
+            if (size != null) config.inputConfiguration = InputConfiguration(size.width, size.height, inputFormat)
             val supported = try {
                 camera.isSessionConfigurationSupported(config)
             } catch (_: IllegalArgumentException) {
                 false
             } catch (_: UnsupportedOperationException) {
-                false
+                // A normal session is attempted with advertised outputs even if the vendor lacks the query.
+                size == null
             }
-            Log.i(PRIVATE_TRIAL_TAG, "query jpeg=${plan.jpeg} preview=${plan.preview} input=$size supported=$supported")
+            Log.i(PRIVATE_TRIAL_TAG, "query mode=$mode jpeg=${plan.jpeg} preview=${plan.preview} input=$size supported=$supported")
             if (!supported) {
-                reader.close()
+                reader?.close()
                 privateReader = null
                 continue
             }
@@ -200,44 +221,53 @@ internal class Camera2PrivateTrial(
     }
 
     private fun startRepeating(
-        camera: CameraDevice, ready: CameraCaptureSession, preview: Surface, reader: ImageReader, jpeg: ImageReader,
+        camera: CameraDevice, ready: CameraCaptureSession, preview: Surface, reader: ImageReader?, jpeg: ImageReader,
     ) {
-        if (!ready.isReprocessable) return fail("session_not_reprocessable")
-        writer = ImageWriter.newInstance(checkNotNull(ready.inputSurface), 1)
-        reader.setOnImageAvailableListener({ images ->
-            if (!closed.get() && !released) guard("private_reader") {
-                images.acquireNextImage()?.let { frame ->
-                    frames.offerImage(frame.timestamp, frame, SystemClock.elapsedRealtimeNanos())
-                    checkWarm()
+        if (reader != null) {
+            if (!ready.isReprocessable) return fail("session_not_reprocessable")
+            writer = ImageWriter.newInstance(checkNotNull(ready.inputSurface), 1)
+            reader.setOnImageAvailableListener({ images ->
+                if (!closed.get() && !released) guard("input_reader") {
+                    images.acquireNextImage()?.let { frame ->
+                        frames.offerImage(frame.timestamp, frame, SystemClock.elapsedRealtimeNanos())
+                        checkWarm()
+                    }
                 }
-            }
-        }, worker)
+            }, worker)
+        }
         jpeg.setOnImageAvailableListener({ images ->
             if (!closed.get() && !released) guard("jpeg_reader") {
                 images.acquireNextImage()?.use { receivedJpeg(it) }
             }
         }, worker)
-        val repeating = camera.createCaptureRequest(CameraDevice.TEMPLATE_ZERO_SHUTTER_LAG).apply {
+        val template = if (reader == null) CameraDevice.TEMPLATE_PREVIEW else CameraDevice.TEMPLATE_ZERO_SHUTTER_LAG
+        val repeating = camera.createCaptureRequest(template).apply {
             addTarget(preview)
-            addTarget(reader.surface)
-            set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
-            set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
-            set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_OFF)
+            if (reader != null) addTarget(reader.surface)
+            configureLightAndFocus()
         }.build()
         ready.setRepeatingRequest(repeating, object : CameraCaptureSession.CaptureCallback() {
             override fun onCaptureCompleted(s: CameraCaptureSession, r: CaptureRequest, result: TotalCaptureResult) {
                 if (closed.get() || released) return
-                val ts = result.get(CaptureResult.SENSOR_TIMESTAMP) ?: return
-                frames.offerResult(ts, result, SystemClock.elapsedRealtimeNanos())
+                if (reader != null) {
+                    val ts = result.get(CaptureResult.SENSOR_TIMESTAMP) ?: return
+                    frames.offerResult(ts, result, SystemClock.elapsedRealtimeNanos())
+                }
                 checkWarm()
             }
         }, worker)
-        Log.i(PRIVATE_TRIAL_TAG, "session reprocessable=true jpeg=${plan?.jpeg} input=$input sensorRealtime=$realtime")
+        Log.i(PRIVATE_TRIAL_TAG, "session mode=$mode reprocessable=${ready.isReprocessable} jpeg=${plan?.jpeg} input=$input sensorRealtime=$realtime")
         ui(PrivateTrialState.WARMING)
     }
 
+    private fun CaptureRequest.Builder.configureLightAndFocus() {
+        if (supportsContinuousAf) set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
+        set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
+        set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_OFF)
+    }
+
     private fun checkWarm() {
-        if (!warmed && frames.hasPair) {
+        if (!warmed && (mode == Camera2ComparisonMode.NORMAL || frames.hasPair)) {
             warmed = true
             worker.removeCallbacks(startupTimeout)
             ui(PrivateTrialState.READY)
@@ -247,30 +277,36 @@ internal class Camera2PrivateTrial(
     private fun submit(pressNs: Long) {
         val camera = device ?: return
         val active = session ?: return
-        val writer = writer ?: return
         val target = jpegReader?.surface ?: return
-        val frame = frames.takeAt(pressNs, MAX_FRAME_AGE_NS, realtime)
-        if (frame == null) {
-            Log.i(PRIVATE_TRIAL_TAG, "capture skipped=no_fresh_matched_frame")
-            ui(PrivateTrialState.STALE)
+        val normal = mode == Camera2ComparisonMode.NORMAL
+        val frame = if (normal) null else frames.takeAt(pressNs, MAX_COMPARISON_FRAME_AGE_NS, realtime)
+        if (!normal && frame == null) {
+            Log.i(PRIVATE_TRIAL_TAG, "capture mode=$mode skipped=no_fresh_matched_frame")
+            ui(PrivateTrialState.STALE, diagnostic = "no_fresh_matched_frame")
             return
         }
         var imageTransferred = false
         try {
-            val request = camera.createReprocessCaptureRequest(frame.result).apply {
+            val builder = if (frame == null) camera.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
+                configureLightAndFocus()
+                if (supportsDeviceZsl) set(CaptureRequest.CONTROL_ENABLE_ZSL, false)
+            } else camera.createReprocessCaptureRequest(frame.result)
+            val request = builder.apply {
                 addTarget(target)
                 set(CaptureRequest.CONTROL_CAPTURE_INTENT, CaptureRequest.CONTROL_CAPTURE_INTENT_STILL_CAPTURE)
                 set(CaptureRequest.JPEG_ORIENTATION, jpegOrientation)
                 set(CaptureRequest.JPEG_QUALITY, 100.toByte())
             }.build()
-            check(request.isReprocess)
-            val shot = Shot(pressNs, frame.timestampNs, SystemClock.elapsedRealtimeNanos(),
-                frame.result.get(CaptureResult.CONTROL_AF_STATE), frame.result.get(CaptureResult.CONTROL_AE_STATE))
+            check(request.isReprocess == !normal)
+            val shot = Shot(pressNs, frame?.timestampNs, SystemClock.elapsedRealtimeNanos(),
+                frame?.result?.get(CaptureResult.CONTROL_AF_STATE), frame?.result?.get(CaptureResult.CONTROL_AE_STATE))
             current = shot
             ui(PrivateTrialState.CAPTURING)
             worker.postDelayed(shotTimeout, 4_000)
-            writer.queueInputImage(frame.image)
-            imageTransferred = true
+            if (frame != null) {
+                checkNotNull(writer).queueInputImage(frame.image)
+                imageTransferred = true
+            }
             active.capture(request, object : CameraCaptureSession.CaptureCallback() {
                 override fun onCaptureCompleted(s: CameraCaptureSession, r: CaptureRequest, result: TotalCaptureResult) {
                     if (closed.get() || released || current !== shot) return
@@ -279,11 +315,11 @@ internal class Camera2PrivateTrial(
                 }
 
                 override fun onCaptureFailed(s: CameraCaptureSession, r: CaptureRequest, failure: CaptureFailure) {
-                    if (!closed.get() && !released && current === shot) fail("reprocess_failed_${failure.reason}")
+                    if (!closed.get() && !released && current === shot) fail("capture_failed_${failure.reason}")
                 }
             }, worker)
         } finally {
-            if (!imageTransferred) frame.image.close()
+            if (!imageTransferred) frame?.image?.close()
         }
     }
 
@@ -295,16 +331,24 @@ internal class Camera2PrivateTrial(
         if (bytes !in 1..MAX_JPEG_BYTES) return fail("jpeg_size_limit")
         val encoded = ByteArray(bytes)
         image.planes[0].buffer.get(encoded)
-        val bitmap = ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(encoded))) { decoder, info, _ ->
-            val w = info.size.width
-            val h = info.size.height
-            val fullSize = (w == expected.width && h == expected.height) ||
-                (w == expected.height && h == expected.width)
-            if (!fullSize) throw IllegalArgumentException("Unexpected JPEG dimensions")
-            val ratio = 1400f / maxOf(w, h)
-            decoder.setTargetSize((w * ratio).toInt().coerceAtLeast(1), (h * ratio).toInt().coerceAtLeast(1))
+        fun decode(allocator: Int): Bitmap =
+            ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(encoded))) { decoder, info, _ ->
+                val w = info.size.width
+                val h = info.size.height
+                val fullSize = (w == expected.width && h == expected.height) ||
+                    (w == expected.height && h == expected.width)
+                if (!fullSize) throw IllegalArgumentException("Unexpected JPEG dimensions")
+                val ratio = 1400f / maxOf(w, h)
+                decoder.allocator = allocator
+                decoder.setTargetSize((w * ratio).toInt().coerceAtLeast(1), (h * ratio).toInt().coerceAtLeast(1))
+            }
+        val bitmap = decode(ImageDecoder.ALLOCATOR_SOFTWARE)
+        val gpu = try {
+            decode(ImageDecoder.ALLOCATOR_HARDWARE)
+        } catch (_: Exception) {
+            null
         }
-        shot.jpeg = PreviewJpeg(bitmap, image.timestamp, bytes)
+        shot.jpeg = PreviewJpeg(bitmap, gpu, image.timestamp, bytes)
         complete()
     }
 
@@ -315,14 +359,21 @@ internal class Camera2PrivateTrial(
         worker.removeCallbacks(shotTimeout)
         current = null
         val resultTs = result.get(CaptureResult.SENSOR_TIMESTAMP)
-        val timestampsMatch = resultTs == shot.sourceNs && jpeg.timestampNs == shot.sourceNs
-        val delta = if (realtime) shot.sourceNs - shot.pressNs else null
-        val verified = result.request.isReprocess && timestampsMatch && delta != null && delta in -MAX_FRAME_AGE_NS..0
-        Log.i(PRIVATE_TRIAL_TAG, "capture verified=$verified isReprocess=${result.request.isReprocess}" +
-            " resultMatches=${resultTs == shot.sourceNs} jpegMatches=${jpeg.timestampNs == shot.sourceNs}" +
-            " sensorMinusPressNs=$delta af=${shot.af} ae=${shot.ae} jpeg=${plan?.jpeg} jpegBytes=${jpeg.bytes}" +
-            " pressToSubmitNs=${shot.submittedNs - shot.pressNs} pressToPreviewNs=${SystemClock.elapsedRealtimeNanos() - shot.pressNs}")
-        ui(if (verified) PrivateTrialState.COMPLETE else PrivateTrialState.UNVERIFIED, jpeg.bitmap, delta?.div(1_000_000L))
+        val proof = camera2ComparisonProof(shot.sourceNs, resultTs, jpeg.timestampNs,
+            result.request.isReprocess, shot.pressNs, realtime)
+        val deltaMs = proof.sensorDeltaNs?.div(1_000_000L)
+        val diag = "mode=$mode input=$input jpeg=${plan?.jpeg} prePress=${proof.prePress}" +
+            " timestampMatch=${proof.matched} sensorMinusPressNs=${proof.sensorDeltaNs}" +
+            " isReprocess=${result.request.isReprocess} af=${shot.af} ae=${shot.ae}" +
+            " hwPreview=${jpeg.gpuBitmap != null} jpegBytes=${jpeg.bytes}" +
+            " pressToSubmitNs=${shot.submittedNs - shot.pressNs} pressToPreviewNs=${SystemClock.elapsedRealtimeNanos() - shot.pressNs}"
+        Log.i(PRIVATE_TRIAL_TAG, "capture $diag")
+        val state = when {
+            mode == Camera2ComparisonMode.NORMAL -> PrivateTrialState.CONTROL_COMPLETE
+            proof.prePress -> PrivateTrialState.COMPLETE
+            else -> PrivateTrialState.UNVERIFIED
+        }
+        ui(state, jpeg.bitmap, deltaMs, jpeg.gpuBitmap, diag)
     }
 
     private inline fun guard(stage: String, run: () -> Unit) {
@@ -334,8 +385,8 @@ internal class Camera2PrivateTrial(
     }
 
     private fun fail(reason: String) {
-        Log.i(PRIVATE_TRIAL_TAG, "failure reason=$reason")
-        ui(PrivateTrialState.UNAVAILABLE)
+        Log.i(PRIVATE_TRIAL_TAG, "failure mode=$mode reason=$reason")
+        ui(PrivateTrialState.UNAVAILABLE, diagnostic = "mode=$mode reason=$reason")
         release()
     }
 

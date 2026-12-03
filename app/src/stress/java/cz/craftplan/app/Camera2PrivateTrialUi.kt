@@ -2,6 +2,8 @@ package cz.craftplan.app
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.graphics.SurfaceTexture
 import android.view.Surface as AndroidSurface
 import android.view.TextureView
@@ -18,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
@@ -32,6 +35,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.annotation.StringRes
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -49,15 +53,22 @@ internal fun rememberPrivateTrialAction(): () -> Unit {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var open by remember { mutableStateOf(false) }
+    var mode: Camera2ComparisonMode? by remember { mutableStateOf(null) }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
         if (allowed) open = true else Toast.makeText(context, R.string.camera2_probe_permission, Toast.LENGTH_SHORT).show()
     }
     DisposableEffect(lifecycle) {
-        val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_STOP) open = false }
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) { open = false; mode = null }
+        }
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer) }
     }
-    if (open) PrivateTrialDialog { open = false }
+    if (open) {
+        val selected = mode
+        if (selected == null) Camera2ComparisonPicker(onMode = { mode = it }, dismiss = { open = false })
+        else PrivateTrialDialog(selected) { mode = null }
+    }
     return {
         if (context.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) open = true
         else permission.launch(Manifest.permission.CAMERA)
@@ -69,15 +80,41 @@ internal fun PrivateTrialMenuItem(start: () -> Unit) {
     DropdownMenuItem(text = { Text(stringResource(R.string.camera2_private_title)) }, onClick = start)
 }
 
+@StringRes
+private fun Camera2ComparisonMode.title(): Int = when (this) {
+    Camera2ComparisonMode.NORMAL -> R.string.camera2_compare_normal
+    Camera2ComparisonMode.PRIVATE_4000 -> R.string.camera2_compare_private_4000
+    Camera2ComparisonMode.PRIVATE_4080 -> R.string.camera2_compare_private_4080
+    Camera2ComparisonMode.YUV -> R.string.camera2_compare_yuv
+}
+
 @Composable
-private fun PrivateTrialDialog(dismiss: () -> Unit) {
+private fun Camera2ComparisonPicker(onMode: (Camera2ComparisonMode) -> Unit, dismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = dismiss,
+        title = { Text(stringResource(R.string.camera2_private_title)) },
+        text = {
+            Column {
+                for (mode in Camera2ComparisonMode.entries) {
+                    TextButton(onClick = { onMode(mode) }) { Text(stringResource(mode.title())) }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = dismiss) { Text(stringResource(R.string.camera2_private_close)) } },
+    )
+}
+
+@Composable
+private fun PrivateTrialDialog(mode: Camera2ComparisonMode, dismiss: () -> Unit) {
     var trial: Camera2PrivateTrial? by remember { mutableStateOf(null) }
     var ui by remember { mutableStateOf(PrivateTrialUi(PrivateTrialState.OPENING)) }
+    var hardware by remember { mutableStateOf(false) }
+    val context = LocalContext.current
     DisposableEffect(Unit) { onDispose { trial?.close(); trial = null } }
     Dialog(onDismissRequest = dismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize()) {
             Column(Modifier.safeDrawingPadding().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(stringResource(R.string.camera2_private_title), style = MaterialTheme.typography.titleLarge)
+                Text(stringResource(mode.title()), style = MaterialTheme.typography.titleLarge)
                 Text(stringResource(R.string.camera2_private_explain))
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                     AndroidView(
@@ -94,7 +131,7 @@ private fun PrivateTrialDialog(dismiss: () -> Unit) {
                                             AndroidSurface.ROTATION_270 -> 270
                                             else -> 0
                                         }
-                                        trial = Camera2PrivateTrial(context.applicationContext, texture, displayDegrees) { ui = it }
+                                        trial = Camera2PrivateTrial(context.applicationContext, texture, displayDegrees, mode) { ui = it }
                                             .also { it.start() }
                                     }
 
@@ -109,7 +146,7 @@ private fun PrivateTrialDialog(dismiss: () -> Unit) {
                             }
                         },
                     )
-                    ui.bitmap?.let { bitmap ->
+                    (if (hardware) ui.gpuBitmap ?: ui.bitmap else ui.bitmap)?.let { bitmap ->
                         Surface(Modifier.fillMaxSize()) {
                             Image(bitmap.asImageBitmap(), stringResource(R.string.camera2_private_preview),
                                 Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
@@ -123,14 +160,27 @@ private fun PrivateTrialDialog(dismiss: () -> Unit) {
                     PrivateTrialState.CAPTURING -> R.string.camera2_private_capturing
                     PrivateTrialState.STALE -> R.string.camera2_private_stale
                     PrivateTrialState.COMPLETE -> R.string.camera2_private_complete
+                    PrivateTrialState.CONTROL_COMPLETE -> R.string.camera2_compare_control_complete
                     PrivateTrialState.UNVERIFIED -> R.string.camera2_private_unverified
                     PrivateTrialState.UNAVAILABLE -> R.string.camera2_private_unavailable
                 }
                 Text(if (ui.state == PrivateTrialState.COMPLETE)
                     stringResource(status, ui.sensorDeltaMs ?: 0L) else stringResource(status))
+                if (ui.gpuBitmap != null) {
+                    TextButton(onClick = { hardware = !hardware }) {
+                        Text(stringResource(if (hardware) R.string.camera2_compare_show_software
+                            else R.string.camera2_compare_show_hardware))
+                    }
+                }
+                ui.diagnostic?.let { diagnostic ->
+                    TextButton(onClick = {
+                        context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(
+                            ClipData.newPlainText("CraftPlan Camera2", diagnostic))
+                    }) { Text(stringResource(R.string.camera2_compare_copy)) }
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     if (ui.bitmap != null) {
-                        Button(onClick = { ui = PrivateTrialUi(PrivateTrialState.READY) }) {
+                        Button(onClick = { hardware = false; ui = PrivateTrialUi(PrivateTrialState.READY) }) {
                             Text(stringResource(R.string.camera2_private_retry))
                         }
                     } else {
@@ -144,7 +194,7 @@ private fun PrivateTrialDialog(dismiss: () -> Unit) {
                             },
                         ) { Text(stringResource(R.string.camera2_private_capture)) }
                     }
-                    TextButton(onClick = dismiss) { Text(stringResource(R.string.camera2_private_close)) }
+                    TextButton(onClick = dismiss) { Text(stringResource(R.string.camera2_compare_back)) }
                 }
             }
         }
