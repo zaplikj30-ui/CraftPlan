@@ -2,6 +2,13 @@
 
 ## Aktuální stav a další krok
 
+### M1 – zachování zoomu mezi snímky vestavěného foťáku
+
+- [Oprava](https://github.com/zaplikj30-ui/CraftPlan/commit/6c3ac46c7ab10be2a0cb7ed3b350755e09d48e2f): výsledek úspěšného vestavěného pokusu nese aktuální zoom jako stav rozhraní. Přenáší se jednou, jen při existujícím bezpečném pokračování „Vyfotit znovu“ nebo „Uložit a fotit dál“. Nová relace začíná na 1×. Na nepodporované hodnotě použije CameraX nejbližší podporovaný zoom. Po dobu obnovení zoomu spoušť počká na potvrzení kamery. Bez přenosu do systémové kamery, bez změny identity fotografie, stagingu, trvalého potvrzení, zápisu nebo ochrany opakování. Experimentální snímání a produkční výchozí režim beze změny.
+- **PASS:** debug/release kompilace, 25 cílených JVM testů, bez chyb a přeskočení; offline strict SHA-256, diff čistý. První souběžná kompilace narazila na vyčerpanou paměť; zopakování po jedné úloze prošlo se stejnou verifikací. **NOT RUN:** nový APK, Actions, fyzická série.
+- Praktická kontrola na stejném testovacím telefonu s rychlou spouští vypnutou: 5× → „Vyfotit znovu“ → 5×; v krátké sérii 5× → uložit → 5× → ručně 2× → uložit → 2×; po ukončení nové vestavěné focení 1×. Potvrdit správný výřez, žádný snímek při přechodu, dvě samostatné identity a již potvrzené snímky čitelné. Nakonec krátké potvrzení/storno standardní série se systémovou kamerou bez přenosu zoomu. Jen nahraditelný motiv, žádné destruktivní testy na osobním telefonu.
+- Rychlá spoušť a ostrost při pohybu ihned po stisku jsou rozhodnutím vlastníka odložené; běžný CameraX se nemění. Navazující M1: oddělená F39 výchozí OFF podle [schváleného UX](https://github.com/zaplikj30-ui/CraftPlan/pull/3#issuecomment-7372855354), cílené ověření izolace výpadků, závěrečná fyzická regrese a nezávislá kontrola. Otevřený důkaz fyzického výpadku napájení řešit jen na vhodném izolovaném zařízení nebo výslovným rozhodnutím o zbytkovém riziku; procesové přerušení jej nenahrazuje.
+
 ### Srovnání se Secure Camera (GrapheneOS)
 
 - [Ověřený zdroj Secure Camera](https://github.com/GrapheneOS/Camera/blob/040abf703521b76d73237bcc3ee8a0d5e171998a/app/src/main/java/app/grapheneos/camera/CamConfig.kt#L1667-L1672): při přednosti ostření zvolí CameraX MAXIMIZE_QUALITY, při zvolené rychlé spoušti bez OEM rozšíření CameraX ZSL, jinak MINIMIZE_LATENCY. Nejde o nový algoritmus předstiskového zachycení; CraftPlan už tyto tři režimy použil ve výchozí cestě a ve zkušebních B/C. Secure Camera snímek přijímá v paměti a má vlastní ukládání; není důkaz, že je proto rychlejší samotná expozice.
