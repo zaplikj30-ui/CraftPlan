@@ -2,6 +2,12 @@
 
 ## Aktuální stav a další krok
 
+### M1 – fyzický výsledek izolované zkoušky PRIVATE, APK 234 (3. 12. 2026)
+
+- **Čas PASS na dvou snímcích z obrazovky.** Diagnostika zobrazila **−96 ms a −101 ms** vůči stisku. Tento stav aplikace vyžaduje reprocess požadavek, shodu timestampu vstupního obrazu, metadat výsledku i výstupního JPEG a srovnatelný senzorový čas. [Implementace testu](https://github.com/zaplikj30-ui/CraftPlan/commit/2f7b3e65482395bc51001728f4bc0513b44d23d5), [sestavení](https://github.com/zaplikj30-ui/CraftPlan/actions/runs/47130977200). Jde o výsledek na displeji, surový log z těchto pokusů nebyl přečten.
+- **Kvalita neprošla vizuální kontrolou / příčina zatím neověřena.** Oba dočasné náhledy vyplňují pravidelné výrazné svislé barevné pruhy a není v nich čitelný běžný záběr. Před vyvozením příčiny potvrdit, na co bylo mířeno. Nepovažovat za ostrý nebo použitelný snímek. Snímky obrazovky zůstávají soukromé; ve veřejném repozitáři jsou jen technická zjištění. Nelze zatím určit, zda se problém objevuje už v JPEG od zařízení, nebo až při dekódování či zobrazení.
+- **Další postup:** nezapojovat PRIVATE do běžného fotoaparátu. Při dalším schváleném pokusu oddělit běžný JPEG a PRIVATE reprocess při stejném náhledu/dekodéru; pokud pruhy zůstanou vázané na PRIVATE, izolovaně posoudit YUV → plný JPEG, bez kompromisu rozlišení. Samotný čas před stiskem nezavírá požadavek na správný ostrý obraz ani ostatní brány M1.
+
 ### M1 – skutečný izolovaný test snímku Camera2 PRIVATE (3. 12. 2026)
 
 - Ve zkušební sestavě **Domů → Diagnostika → Test snímku před stiskem** otevírá vlastní zadní Camera2 relaci mimo běžný foťák. Použije pouze potvrzenou kombinaci z veřejného dotazu formátu PRIVATE s plným JPEG 4000 × 3000 a jedním náhledem. Tato zkouška preferuje vstup stejného rozměru jako JPEG; nikdy nevolí nižší výstupní rozlišení. Žádné zapojení do editoru, funkce série, perzistence ani galerie. JPEG v plné velikosti vznikne v paměti, ověří se jeho rozměry a pro zobrazení se dekóduje jen zmenšený náhled.
