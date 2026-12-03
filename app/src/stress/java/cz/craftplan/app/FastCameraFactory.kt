@@ -7,7 +7,8 @@ import android.view.TextureView
 import java.io.File
 
 internal fun createFastCameraPort(
-    context: Context, cameraId: String, onReady: (Boolean) -> Unit, onClosed: () -> Unit,
+    context: Context, cameraId: String, nativeJpeg: FastCameraSize,
+    onReady: (Boolean) -> Unit, onClosed: () -> Unit,
 ): FastCameraPort = object : FastCameraPort {
     private var trial: Camera2PrivateTrial? = null
     private var geometry: Camera2PreviewGeometry? = null
@@ -36,7 +37,7 @@ internal fun createFastCameraPort(
                 }
                 trial = Camera2PrivateTrial(
                     context.applicationContext, surface, rotation, Camera2ComparisonMode.PRIVATE_4000,
-                    integratedCameraId = cameraId, integratedClosed = ::notifyClosed,
+                    integratedCamera = FastCameraTarget(cameraId, nativeJpeg), integratedClosed = ::notifyClosed,
                 ) { update ->
                     if (!closing) {
                         geometry = update.previewGeometry

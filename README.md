@@ -2,6 +2,13 @@
 
 ## Aktuální stav a další krok
 
+### M1 – přesné rozlišení rychlé spouště podle zařízení (3. 12. 2026)
+
+- Po měření APK 237 zdroj již netrvá na 4000 × 3000. Pouze zapnutá zkušební cesta převezme velikost běžného CameraX na témže zadním objektivu; Camera2 musí nabídnout stejný plný JPEG, stejně velký vstup i výstup PRIVATE, náhled se shodným poměrem stran a přijmout souběžnou konfiguraci. Rozhodují možnosti kamery, ne značka nebo model. Limit experimentu 12,5 Mpx drží buffery v dosavadní velikostní třídě; nad limit se zůstává u CameraX, fotografie se nezmenší. V izolované diagnostice se dřívější režimy nemění.
+- Nepodporovaná velikost či relace nechá běžný foťák. Každý rychlý JPEG se před zápisem stále kontroluje na přesné rozměry (s tolerancí otočení), formát a spárované časy; zápis, kvalita, kontroly ukládání a ROZ-28 mají stejná pravidla. Výchozí režim i release jsou beze změny. Důvody odmítnutí lze dohledat pod `CraftPlanPrivateZsl` (`preflight`, `query`, `failure`), bez obrázku nebo údajů o uživateli.
+- **Lokálně PASS:** kompilace debug i release a 19 cílených JVM testů offline se striktním ověřením závislostí (nativní i nepodporované rozměry, předstiskový snímek, bezpečný výstup a série). Bez APK a Actions.
+- **Fyzicky NOT RUN:** na stejném Samsungu ověřit, že přepnutí spustí `PRIVATE_NATIVE` s JPEG i PRIVATE 4080 × 3060; u nekompatibilní kombinace ověřit návrat bez změny rozlišení. Pak porovnat ostrý záběr se syntetickým motivem, rozměry, orientaci, metadata, čas senzoru a potvrzení jednotlivého snímku i série. Ověřit i jiné zařízení, než bude možné doporučit výchozí zapnutí. Uchovat jen technické důkazy; žádné nové APK bez samostatného schválení.
+
 ### M1 – volitelná rychlá spoušť ve vestavěném fotoaparátu (3. 12. 2026)
 
 - Schválený interní test, nikoli nový samostatný fotoaparát ani produkční výchozí režim. Ve zkušebním sestavení je v nastavení foťáku volba **Zkusit rychlou spoušť (zadní 1× bez blesku)**, výchozí vypnuto, jen v paměti. Vestavěný náhled, orientace prvků, mřížka, spouště i obrazovka potvrzení se znovu používají. Release factory Camera2 neobsahuje. Obě cesty při snímání vyzvou držet telefon v klidu do zobrazení snímku, nezobrazují animaci jako důkaz dokončené expozice.

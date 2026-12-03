@@ -8,6 +8,21 @@ internal data class ProbeSize(val width: Int, val height: Int) {
 
 internal data class Camera2ProbePlan(val jpeg: ProbeSize, val preview: ProbeSize, val inputs: List<ProbeSize>)
 
+internal data class FastCameraTarget(val cameraId: String, val nativeJpeg: FastCameraSize)
+
+/** Only attempt an advertised, full-size PRIVATE input and JPEG output at the normal camera size. */
+internal fun nativeFastCameraPlan(
+    currentJpeg: ProbeSize, jpegOutputs: List<ProbeSize>, previews: List<ProbeSize>, privateSizes: List<ProbeSize>,
+): Camera2ProbePlan? {
+    val size = nativeFastCameraSize(currentJpeg.width, currentJpeg.height) ?: return null
+    val landscape = ProbeSize(size.width, size.height)
+    val portrait = ProbeSize(size.height, size.width)
+    val jpeg = listOf(landscape, portrait).firstOrNull { it in jpegOutputs && it in privateSizes }
+        ?: return null
+    val sameAspect = previews.filter { it.sameAspect(jpeg) }
+    return camera2ProbePlan(jpeg, jpegOutputs, sameAspect, listOf(jpeg))
+}
+
 internal fun camera2ProbePlan(
     currentJpeg: ProbeSize, jpegOutputs: List<ProbeSize>, previews: List<ProbeSize>, inputs: List<ProbeSize>,
 ): Camera2ProbePlan? {

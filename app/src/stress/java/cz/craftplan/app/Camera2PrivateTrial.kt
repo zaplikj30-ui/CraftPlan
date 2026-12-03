@@ -48,7 +48,7 @@ internal class Camera2PrivateTrial(
     private val texture: SurfaceTexture,
     private val displayDegrees: Int,
     private val mode: Camera2ComparisonMode,
-    private val integratedCameraId: String? = null,
+    private val integratedCamera: FastCameraTarget? = null,
     private val integratedClosed: () -> Unit = {},
     private val updateUi: (PrivateTrialUi) -> Unit,
 ) : AutoCloseable {
@@ -81,6 +81,7 @@ internal class Camera2PrivateTrial(
     private var supportsDeviceZsl = false
     private var supportsZoomRatio = false
     private var supportsContinuousAf = false
+    private val modeLabel = if (integratedCamera == null) mode.name else "PRIVATE_NATIVE"
     private val inputFormat = if (mode == Camera2ComparisonMode.YUV) ImageFormat.YUV_420_888 else ImageFormat.PRIVATE
     private var sensorDegrees = 0
     private var jpegOrientation = 0
@@ -124,7 +125,7 @@ internal class Camera2PrivateTrial(
         }
         if (!worker.post {
             if (closed.get() || released || !warmed || device == null || session == null ||
-                jpegReader == null || current != null || fileShot != null || integratedCameraId == null
+                jpegReader == null || current != null || fileShot != null || integratedCamera == null
             ) {
                 finishFile(shot, false)
             } else {
@@ -139,7 +140,7 @@ internal class Camera2PrivateTrial(
     }
 
     private fun notifyIntegratedClosed() {
-        if (integratedCameraId != null && notifiedClosed.compareAndSet(false, true)) {
+        if (integratedCamera != null && notifiedClosed.compareAndSet(false, true)) {
             context.mainExecutor.execute(integratedClosed)
         }
     }
@@ -170,8 +171,8 @@ internal class Camera2PrivateTrial(
         }
         val manager = checkNotNull(context.getSystemService(CameraManager::class.java))
         val cameras = manager.cameraIdList.map { it to manager.getCameraCharacteristics(it) }
-        val selected = if (integratedCameraId != null) cameras.firstOrNull { (id, c) ->
-            id == integratedCameraId && c.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK
+        val selected = if (integratedCamera != null) cameras.firstOrNull { (id, c) ->
+            id == integratedCamera.cameraId && c.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK
         } else {
             cameras.firstOrNull { (_, c) ->
                 c.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK &&
@@ -193,13 +194,17 @@ internal class Camera2PrivateTrial(
             val outputSizes = map.getOutputSizes(inputFormat).orEmpty().toSet()
             map.getInputSizes(inputFormat).orEmpty().filter { it in outputSizes }.map { ProbeSize(it.width, it.height) }
         } else emptyList()
-        val p = camera2ProbePlan(
-            ProbeSize(4000, 3000),
-            map.getOutputSizes(ImageFormat.JPEG).orEmpty().map { ProbeSize(it.width, it.height) },
-            map.getOutputSizes(SurfaceTexture::class.java).orEmpty().map { ProbeSize(it.width, it.height) },
-            mode.candidates(inputCandidates),
-        ) ?: return fail("no_full_jpeg_or_preview")
-        if (mode != Camera2ComparisonMode.NORMAL && mode.candidates(p.inputs).isEmpty()) return fail("no_test_input_size")
+        val jpegOutputs = map.getOutputSizes(ImageFormat.JPEG).orEmpty().map { ProbeSize(it.width, it.height) }
+        val previewSizes = map.getOutputSizes(SurfaceTexture::class.java).orEmpty().map { ProbeSize(it.width, it.height) }
+        val p = if (integratedCamera != null) {
+            val size = integratedCamera.nativeJpeg
+            nativeFastCameraPlan(ProbeSize(size.width, size.height), jpegOutputs, previewSizes, inputCandidates)
+                ?: return fail("no_exact_native_jpeg_private_preview")
+        } else {
+            camera2ProbePlan(ProbeSize(4000, 3000), jpegOutputs, previewSizes, mode.candidates(inputCandidates))
+                ?: return fail("no_full_jpeg_or_preview")
+        }
+        if (mode != Camera2ComparisonMode.NORMAL && p.inputs.isEmpty()) return fail("no_test_input_size")
         supportsDeviceZsl = info.availableCaptureRequestKeys?.contains(CaptureRequest.CONTROL_ENABLE_ZSL) == true
         supportsZoomRatio = info.availableCaptureRequestKeys.contains(CaptureRequest.CONTROL_ZOOM_RATIO)
         fixedFocus = info.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) == 0f
@@ -210,7 +215,7 @@ internal class Camera2PrivateTrial(
             CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME
         sensorDegrees = info.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0
         jpegOrientation = (sensorDegrees - displayDegrees + 360) % 360
-        if (integratedCameraId != null && (!realtime || !p.preview.sameAspect(p.jpeg)))
+        if (integratedCamera != null && (!realtime || !p.preview.sameAspect(p.jpeg)))
             return fail("unverified_clock_or_preview_geometry")
         val callbacks = object : CameraDevice.StateCallback() {
             override fun onOpened(camera: CameraDevice) {
@@ -243,7 +248,7 @@ internal class Camera2PrivateTrial(
                 throw e
             }
         }
-        if (integratedCameraId == null) {
+        if (integratedCamera == null) {
             openAvailable()
         } else {
             // Let the CameraX session unbind and release the selected physical route first.
@@ -267,7 +272,7 @@ internal class Camera2PrivateTrial(
             jpegReader = it
         }
         val candidates: List<ProbeSize?> = if (mode == Camera2ComparisonMode.NORMAL) listOf(null)
-            else mode.candidates(plan.inputs)
+            else plan.inputs
         for (size in candidates) {
             // Match CameraX/CTS: let Android choose the PRIVATE buffer usage. No additional GPU usage.
             val reader = size?.let { ImageReader.newInstance(it.width, it.height, inputFormat, 6) }
@@ -299,7 +304,7 @@ internal class Camera2PrivateTrial(
                 // A normal session is attempted with advertised outputs even if the vendor lacks the query.
                 size == null
             }
-            Log.i(PRIVATE_TRIAL_TAG, "query mode=$mode jpeg=${plan.jpeg} preview=${plan.preview} input=$size supported=$supported")
+            Log.i(PRIVATE_TRIAL_TAG, "query mode=$modeLabel jpeg=${plan.jpeg} preview=${plan.preview} input=$size supported=$supported")
             if (!supported) {
                 reader?.close()
                 privateReader = null
@@ -355,7 +360,7 @@ internal class Camera2PrivateTrial(
                 checkWarm()
             }
         }, worker)
-        Log.i(PRIVATE_TRIAL_TAG, "session mode=$mode reprocessable=${ready.isReprocessable} jpeg=${plan?.jpeg} input=$input sensorRealtime=$realtime")
+        Log.i(PRIVATE_TRIAL_TAG, "session mode=$modeLabel reprocessable=${ready.isReprocessable} jpeg=${plan?.jpeg} input=$input sensorRealtime=$realtime")
         ui(PrivateTrialState.WARMING)
     }
 
@@ -363,7 +368,7 @@ internal class Camera2PrivateTrial(
         if (supportsContinuousAf) set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
         set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
         set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_OFF)
-        if (integratedCameraId != null && supportsZoomRatio) set(CaptureRequest.CONTROL_ZOOM_RATIO, 1f)
+        if (integratedCamera != null && supportsZoomRatio) set(CaptureRequest.CONTROL_ZOOM_RATIO, 1f)
     }
 
     private fun focusReady(result: TotalCaptureResult): Boolean {
@@ -397,7 +402,7 @@ internal class Camera2PrivateTrial(
             )
         }
         if (mode != Camera2ComparisonMode.NORMAL && frame == null && !forceOrdinary) {
-            Log.i(PRIVATE_TRIAL_TAG, "capture mode=$mode no_fresh_qualified_frame")
+            Log.i(PRIVATE_TRIAL_TAG, "capture mode=$modeLabel no_fresh_qualified_frame")
             if (integrated == null) {
                 ui(PrivateTrialState.STALE, diagnostic = "no_fresh_matched_frame")
                 return
@@ -498,7 +503,7 @@ internal class Camera2PrivateTrial(
         val proof = camera2ComparisonProof(shot.sourceNs, resultTs, jpeg.timestampNs,
             result.request.isReprocess, shot.pressNs, realtime)
         val deltaMs = proof.sensorDeltaNs?.div(1_000_000L)
-        val diag = "mode=$mode input=$input jpeg=${plan?.jpeg} prePress=${proof.prePress}" +
+        val diag = "mode=$modeLabel input=$input jpeg=${plan?.jpeg} prePress=${proof.prePress}" +
             " timestampMatch=${proof.matched} sensorMinusPressNs=${proof.sensorDeltaNs}" +
             " isReprocess=${result.request.isReprocess} af=${shot.af} ae=${shot.ae}" +
             " hwPreview=${jpeg.gpuBitmap != null} jpegBytes=${jpeg.bytes}" +
@@ -530,8 +535,8 @@ internal class Camera2PrivateTrial(
     }
 
     private fun fail(reason: String) {
-        Log.i(PRIVATE_TRIAL_TAG, "failure mode=$mode reason=$reason")
-        ui(PrivateTrialState.UNAVAILABLE, diagnostic = "mode=$mode reason=$reason")
+        Log.i(PRIVATE_TRIAL_TAG, "failure mode=$modeLabel reason=$reason")
+        ui(PrivateTrialState.UNAVAILABLE, diagnostic = "mode=$modeLabel reason=$reason")
         release()
     }
 

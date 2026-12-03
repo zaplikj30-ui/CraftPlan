@@ -717,10 +717,10 @@ class CameraPreviewActivity : ComponentActivity() {
             ) {
                 val id = runCatching { camera.cameraInfo.cameraId }.getOrNull()
                 val nativeSize = capture?.resolutionInfo?.resolution
-                val sameSize = nativeSize?.let {
-                    minOf(it.width, it.height) == 3000 && maxOf(it.width, it.height) == 4000
-                } == true
-                if (id == null || !sameSize) {
+                val fullSize = nativeSize?.let { nativeFastCameraSize(it.width, it.height) }
+                if (id == null || fullSize == null) {
+                    val reason = if (id == null) "camera_id_unavailable" else "native_size_unavailable_or_outside_budget"
+                    Log.i("CraftPlanPrivateZsl", "preflight reason=$reason jpeg=$nativeSize")
                     fastSuppressed = true
                     Toast.makeText(this@CameraPreviewActivity, R.string.camera_x_fast_unavailable, Toast.LENGTH_SHORT).show()
                 } else {
@@ -728,7 +728,7 @@ class CameraPreviewActivity : ComponentActivity() {
                     fastHasFlash = hasFlash
                     fastReady = false
                     fastClosing = false
-                    fastPort = createFastCameraPort(this@CameraPreviewActivity, id, { ready ->
+                    fastPort = createFastCameraPort(this@CameraPreviewActivity, id, fullSize, { ready ->
                         fastReady = ready && !fastClosing
                     }, {
                         val failedBeforeSwitch = !fastClosing && !writing && active && !isDestroyed && !isFinishing
