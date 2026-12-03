@@ -2,6 +2,8 @@
 
 ## Aktuální stav a další krok
 
+**Diagnostický UI-only běh (3. 12. 2026).** GO vlastníka pro `[test m1 save ui]` ze zdroje `2358491323ed9f02b11e169faf4d49fe02a9c462`; pouze syntetický UI scénář, screenshot a redigovaný strom při selhání, bez publikace APK. Výsledek zatím NOT RUN.
+
 ### UI-only QA – diagnostika indikátoru NEPOTVRZENO (3. 12. 2026)
 
 - **Zdrojová kontrola.** `DocumentStatus` mapuje `UNCERTAIN` přímo na Compose `Text` a ve stejném sloupci nabízí retry. Sloupec je vrstva nad plnohodnotným `AndroidView` v levém horním rohu a má odsazení od horních systémových insetů. Ve zdroji není samostatná podmínka skrytí textu při `UNCERTAIN`. Ze stávajícího běhu nelze prokázat příčinu chybějícího uzlu, proto se produkční layout, sémantika a podmínka úspěchu testu nemění.
