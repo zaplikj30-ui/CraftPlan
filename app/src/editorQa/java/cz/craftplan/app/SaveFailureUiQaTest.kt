@@ -122,7 +122,9 @@ class SaveFailureUiQaTest {
             Log.i("CraftPlanSaveUiQa", "$evidence; confirmed snapshot and medium verified")
             waitForNode(R.string.document_save_uncertain)
             waitForNode(R.string.document_retry)
-            assertNull(node(R.string.document_saved))
+            val saved = scan(R.string.document_saved)
+            assertNull(saved.evidence, saved.node)
+            assertTrue(saved.evidence, saved.complete)
         }
         fun back() {
             android.os.ParcelFileDescriptor.AutoCloseInputStream(
@@ -150,7 +152,10 @@ class SaveFailureUiQaTest {
             back()
             waitForNode(R.string.document_leave_warning)
             click(R.string.document_stay)
-            waitFor("warning dismissed") { node(R.string.document_leave_warning) == null }
+            waitFor("warning dismissed", { scan(R.string.document_leave_warning).evidence }) {
+                val warning = scan(R.string.document_leave_warning)
+                warning.complete && warning.node == null
+            }
             checkUncertain("B after Stay", b, savedA, count)
             fault(false)
             click(R.string.document_retry)
@@ -279,8 +284,10 @@ class SaveFailureUiQaTest {
                 appendLine("nodes=$visited capReached=${next >= 300}")
             }
 
-            appendLine("activeRoot")
+            appendLine("activeRoot before explicit refresh")
             dump(automation.rootInActiveWindow)
+            appendLine("activeRoot after explicit refresh cacheCleared=${clearNodeCache()}")
+            dump(automation.rootInActiveWindow?.takeIf { it.refresh() })
             val info = automation.serviceInfo
             val originalFlags = info.flags
             try {
@@ -323,11 +330,16 @@ class SaveFailureUiQaTest {
 
     private fun node(id: Int) = scan(id).node
 
-    private data class Scan(val node: AccessibilityNodeInfo?, val evidence: String)
+    private fun clearNodeCache(): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && automation.clearCache()
+
+    private data class Scan(val node: AccessibilityNodeInfo?, val evidence: String, val complete: Boolean = false)
 
     private fun scan(id: Int): Scan {
         val context = instrumentation.targetContext
-        val root = automation.rootInActiveWindow ?: return Scan(null, "activeRoot=absent")
+        val cacheCleared = clearNodeCache()
+        val root = automation.rootInActiveWindow ?: return Scan(null, "activeRoot=absent cacheCleared=$cacheCleared")
+        if (!root.refresh()) return Scan(null, "activeRoot=obsolete cacheCleared=$cacheCleared")
         if (root.packageName?.toString() != context.packageName) {
             return Scan(null, "activeRoot=foreign windowId=${root.windowId}")
         }
@@ -338,24 +350,36 @@ class SaveFailureUiQaTest {
         queue.addLast(root)
         var visited = 0
         var hiddenMatches = 0
+        var unavailable = 0
         while (queue.isNotEmpty() && visited < 1_000) {
             val candidate = queue.removeFirst()
             visited++
+            // refresh() bypasses the client node cache, including on API 33.
+            if (candidate !== root && !candidate.refresh()) {
+                unavailable++
+                continue
+            }
             if (candidate.text?.toString() == text || candidate.contentDescription?.toString() == text) {
-                if (candidate.isVisibleToUser) return Scan(candidate, "visible=true")
+                if (candidate.isVisibleToUser) return Scan(candidate, "visible=true cacheCleared=$cacheCleared")
                 hiddenMatches++
             }
             for (index in 0 until candidate.childCount) {
-                candidate.getChild(index)?.let(queue::addLast)
+                val child = candidate.getChild(index, 0)
+                if (child == null) unavailable++ else queue.addLast(child)
             }
         }
         return Scan(null, "activeRoot=app windowId=${root.windowId} visited=$visited " +
-            "hiddenMatches=$hiddenMatches truncated=${queue.isNotEmpty()}")
+            "hiddenMatches=$hiddenMatches unavailable=$unavailable truncated=${queue.isNotEmpty()} " +
+            "cacheCleared=$cacheCleared", complete = unavailable == 0 && queue.isEmpty())
     }
 
     private fun click(id: Int) {
         var target = scan(id).let { checkNotNull(it.node) { "Accessible control missing: $id. ${it.evidence}" } }
-        while (!target.isClickable) target = checkNotNull(target.parent) { "Clickable ancestor missing: $id" }
-        assertTrue(target.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+        while (!target.isClickable) {
+            target = checkNotNull(target.getParent(0)) { "Clickable ancestor missing: $id" }
+            assertTrue("Clickable ancestor became obsolete: $id", target.refresh())
+        }
+        assertTrue("Control is not visible and enabled: $id", target.isVisibleToUser && target.isEnabled)
+        assertTrue("Accessibility click failed: $id", target.performAction(AccessibilityNodeInfo.ACTION_CLICK))
     }
 }
