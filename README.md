@@ -2,6 +2,12 @@
 
 ## Aktuální stav a další krok
 
+### M1 – Camera2 dotaz bez otevření kamery na testovaném Samsungu (3. 12. 2026)
+
+**Předpoklady ověřeny na telefonu; bezotevírací dotaz nepodporován.** Přes USB byla přečtena jen verze Androidu a deklarace kamery. Android hlásí API 37. Zadní logická kamera 0 má hardwarovou úroveň LEVEL_3, deklaruje PRIVATE i YUV reprocessing a jeden vstupní stream, ale verzi dotazování konfigurace `UPSIDE_DOWN_CAKE` (API 34). Veřejný `CameraDeviceSetup.isSessionConfigurationSupported` bez otevření kamery potřebuje hodnotu nejméně `VANILLA_ICE_CREAM` (API 35). Novější operační systém tento konkrétní údaj kamery nenahrazuje. [Android: podmínka dotazu bez otevření](https://developer.android.com/reference/android/hardware/camera2/CameraDevice.CameraDeviceSetup#isSessionConfigurationSupported(android.hardware.camera2.params.SessionConfiguration)).
+
+**Závěr:** parametr snímku v plné velikosti je na papíře možný, ale live kombinace plného JPEG, vstupu pro dřívější snímek a náhledu zatím **NOT RUN / neprokázána**. Případná druhá cesta je oddělený ověřovací test přes starší `CameraDevice.isSessionConfigurationSupported`: krátce otevřít kameru přes veřejná rozhraní, položit nejvýše několik dotazů na běžnou a plnohodnotnou reprocessing kombinaci, nepožadovat snímky, ihned zavřít. Odlišit odmítnutou kombinaci od nepodporovaného dotazu. Až pokud projde, uvažovat o samostatném fyzickém ověření skutečného zachycení bez snížení rozlišení. Bez změny produkčního fotoaparátu, bez instalace, APK, Actions, fotek a paměťových zápisů na telefonu. [Android: dotaz po otevření kamery](https://developer.android.com/reference/android/hardware/camera2/CameraDevice#isSessionConfigurationSupported(android.hardware.camera2.params.SessionConfiguration)).
+
 ### M1 – skutečná příčina návratu C na Samsungu a kontrola kompatibility (3. 12. 2026)
 
 **Prokázáno u zadní kamery a záběru z videa na APK 231.** Zkušební režim byl nastaven na C. Porovnání ve videu po dotyku a pohybu dal rozmazaný snímek, Samsung zachoval původní ostrý záběr. Přečteno přes USB jen domluvené časování a varování CameraX. Ve stejném procesu, asi 7 s před snímkem, CameraX při nastavení kamery vydala `ZslControlImpl: Unable to find a supported size for ZSL`. Záběr z videa: hlášený začátek po 220,8 ms, hotový JPEG po 745,4 ms a žádné potvrzené zpracování snímku z vyrovnávací paměti. Video či obraz z telefonu se do repozitáře neukládá. Nejde o nastavení Plná/Medium/Economy, vyčerpání již založené paměti ani o pomalé zobrazení náhledu.
