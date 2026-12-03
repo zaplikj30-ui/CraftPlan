@@ -2,6 +2,14 @@
 
 ## Aktuální stav a další krok
 
+### APK 240 – fyzická zkouška a otevřené problémy (Samsung)
+
+- Ověřená podepsaná aktualizace 239 → 240 přes USB bez odinstalování. [Sestavení 240](https://github.com/zaplikj30-ui/CraftPlan/actions/runs/47213855220) PASS.
+- **PASS podle vlastníka:** klepnutí mimo okno nastavení ho zavírá. Propad stejného doteku na ostření a zkouška při zápisu nastavení nebyly samostatně zaznamenány.
+- **Částečně ověřené zrychlení:** šest rychlých samostatných otevření `direct=true` mělo připravený náhled za 754–884 ms od startu aktivity. Jeden ne-přímý start měl 2415 ms; v druhém ne-přímém záznamu byl čas od startu aktivity 10 s, ale od zahájení přechodu na Camera2 1917 ms. Předchozí čas může zahrnovat i interakci uživatele; nelze ho vydávat za čekání od klepnutí. Vlastník vnímá některé otevření stále pomalu. Změřit celý čas od klepnutí a rozlišit důvod nepřímého startu, místo prodlužování cache naslepo.
+- **Otevřené zaostření a barva:** uživatel na APK 239 popsal viditelně tmavší/žlutější fotku po rychlém stisku, po delším ustálení odpovídá náhledu; přesný vztah k zoomu a cesta JPEG nejsou spárované. Při jeho zkoušce rychlého pohybu bez máznutí subjektivně 0,6×/2×/3×, máznutí 5×/10×. Jednotlivé fotky a telemetrii nelze plošně párovat; 240 snímání nemění. Porovnat rychlou a běžnou cestu ve stejném světle; při diagnostice rozlišit čerstvost, potvrzení objektivu, ostření, expozici a vyvážení bílé před zpracováním, bez čtení osobních fotografií. Ruční ostření v rychlém režimu nyní úmyslně přepíná na CameraX, a tedy může restartovat náhled.
+- **Pořadí práce:** změřit a řešit nepřímý start a spolehlivost jednotlivé spouště (včetně signálu skutečného zachycení a ručního ostření), poté zachování zoomu v relaci (retake i pokračování, nové otevření 1×) a až potom cíleně sérii. Bez pevné čekací pauzy, výjimek pro konkrétní telefon, oslabené kontroly kvality či změny ukládání.
+
 ### M1 – zavření nastavení a zrychlení dalšího samostatného otevření kamery (3. 12. 2026)
 
 - [Klepnutí mimo panel](https://github.com/zaplikj30-ui/CraftPlan/commit/681d464e90fd9396bfdc828a4b2d1521bbeb28bd) je zachyceno uvnitř modálního okna; fotoaparát pod ním gesto nedostane. Vnitřek panelu a zápis nastavení nadále nelze takto zavřít.
