@@ -34,15 +34,17 @@ guest "run-as $pkg mkdir -p cache files && run-as $pkg mkdir cache/craftplan-eno
 uid=$(guest "run-as $pkg id -u")
 gid=$(guest "run-as $pkg id -g")
 [[ $uid =~ ^[1-9][0-9]{4}$ && $gid =~ ^[1-9][0-9]{4}$ ]]
-context=$(guest "ls -Zd '$mount'" | awk 'NR == 1 {print $1}')
+context=$(guest "run-as $pkg ls -Zd cache/craftplan-enospc-volume" | awk 'NR == 1 {print $1}')
 [[ $context =~ ^u:object_r:app_data_file:s0:[c0-9,]+$ ]]
+printf 'App UID and private cache label verified (run-as)\n' | tee -a "$report/enospc-isolation.txt"
 
 tmp=$(mktemp -d "$RUNNER_TEMP/enospc-volume.XXXXXXXX")
 image="$tmp/fixture.ext4"
 [[ $(df --output=avail -k "$tmp" | awk 'END {print $1}') -gt 1048576 ]]
 fallocate -l 32M "$image"
-mke2fs -q -t ext4 -F -m 0 -E lazy_itable_init=0,lazy_journal_init=0 "$image"
+mke2fs -q -t ext4 -F -m 0 -E lazy_itable_init=0,lazy_journal_init=0,nodiscard "$image"
 [[ $(stat --format=%s "$image") == 33554432 ]]
+[[ $(stat --format=%b "$image") -ge 65536 ]]
 echo 'Host backing image: preallocated 32 MiB ext4' | tee -a "$report/enospc-isolation.txt"
 timeout 20 "$adb" -s "$serial" root
 timeout 35 "$adb" -s "$serial" wait-for-device
