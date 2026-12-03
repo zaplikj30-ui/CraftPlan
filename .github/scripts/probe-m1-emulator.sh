@@ -3,7 +3,7 @@ set -euo pipefail
 
 case "${1:-}" in
   '') ;;
-  --editor-qa|--editor-performance|--storage-qa|--save-ui-qa|--save-recovery-qa|--saving-safety-qa) ;;
+  --editor-qa|--editor-performance|--storage-qa|--save-ui-qa|--save-recovery-qa|--saving-safety-qa|--enospc-qa) ;;
   *) echo 'Unknown emulator probe mode'; exit 2 ;;
 esac
 (( $# <= 1 )) || exit 2
@@ -89,6 +89,11 @@ if [[ ${1:-} == --save-recovery-qa || ${1:-} == --saving-safety-qa ]]; then
   [[ $("$adb" -s "$serial" shell getprop ro.kernel.qemu | tr -d '\r') == 1 ]]
   [[ $("$adb" -s "$serial" shell getprop ro.build.version.sdk | tr -d '\r') == 35 ]]
   export ANDROID_SERIAL="$serial"
+fi
+
+if [[ ${1:-} == --enospc-qa ]]; then
+  bash .github/scripts/run-m1-enospc-qa.sh "$adb" "$report"
+  exit
 fi
 
 "$adb" shell am start -W -a android.settings.SETTINGS >"$report/settings.txt"
