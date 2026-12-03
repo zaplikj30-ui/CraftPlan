@@ -104,7 +104,7 @@ private fun Camera2ComparisonPicker(onMode: (Camera2ComparisonMode) -> Unit, dis
     )
 }
 
-private fun TextureView.applyCamera2Preview(geometry: Camera2PreviewGeometry?) {
+internal fun TextureView.applyCamera2Preview(geometry: Camera2PreviewGeometry?) {
     if (geometry == null || width <= 0 || height <= 0) return
     val fit = camera2LivePreviewTransform(
         geometry.buffer, ProbeSize(width, height), geometry.sensorDegrees, geometry.displayDegrees,

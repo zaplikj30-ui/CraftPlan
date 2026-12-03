@@ -31,13 +31,15 @@ internal class PrivateTrialFrames<I, R>(private val limit: Int, private val disp
         while (results.size > limit + 2) results.remove(results.keys.first())
     }
 
-    fun takeAt(pressNs: Long, maxAgeNs: Long, realtime: Boolean): Frame<I, R>? {
+    fun takeAt(
+        pressNs: Long, maxAgeNs: Long, realtime: Boolean, eligible: (Long, R) -> Boolean = { _, _ -> true },
+    ): Frame<I, R>? {
         val sensorNs = images.keys.asSequence().filter { timestamp ->
             val image = images.getValue(timestamp)
             val result = results[timestamp] ?: return@filter false
             val pairedAtNs = maxOf(image.atNs, result.atNs)
             pairedAtNs in (pressNs - maxAgeNs)..pressNs &&
-                (!realtime || timestamp in (pressNs - maxAgeNs)..pressNs)
+                (!realtime || timestamp in (pressNs - maxAgeNs)..pressNs) && eligible(timestamp, result.value)
         }.maxOrNull() ?: return null
         return Frame(sensorNs, images.remove(sensorNs)!!.value, results.remove(sensorNs)!!.value)
     }

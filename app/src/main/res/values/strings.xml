@@ -44,6 +44,10 @@
     <string name="camera_permission_retry">Pro spuštění fotoaparátu klepněte znovu.</string>
     <string name="camera_x_shutter">Vyfotit snímek</string>
     <string name="camera_x_writing">Zapisuji snímek</string>
+    <string name="camera_x_hold_steady_until_review">Držte telefon v klidu, než se zobrazí fotografie.</string>
+    <string name="camera_x_fast_enable">Zkusit rychlou spoušť (zadní 1× bez blesku)</string>
+    <string name="camera_x_fast_disable">Vypnout zkušební rychlou spoušť</string>
+    <string name="camera_x_fast_unavailable">Rychlá spoušť není k dispozici. Používám běžný fotoaparát.</string>
     <string name="camera_x_permission">Povolit kameru</string>
     <string name="camera_x_close">Zavřít</string>
     <string name="camera_x_preview_only">Zkouška živého náhledu. Fotografování zatím není aktivní.</string>

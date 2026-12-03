@@ -27,6 +27,7 @@ import android.os.HandlerThread
 import android.os.SystemClock
 import android.util.Log
 import android.view.Surface
+import java.io.File
 import java.nio.ByteBuffer
 import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicBoolean
@@ -47,6 +48,8 @@ internal class Camera2PrivateTrial(
     private val texture: SurfaceTexture,
     private val displayDegrees: Int,
     private val mode: Camera2ComparisonMode,
+    private val integratedCameraId: String? = null,
+    private val integratedClosed: () -> Unit = {},
     private val updateUi: (PrivateTrialUi) -> Unit,
 ) : AutoCloseable {
     private val thread = HandlerThread("CraftPlanPrivateZsl").apply { start() }
@@ -57,6 +60,15 @@ internal class Camera2PrivateTrial(
     }
     private val closed = AtomicBoolean(false)
     private var released = false
+    private var openIssued = false
+    private var unregisterAvailability: (() -> Unit)? = null
+    private val notifiedClosed = AtomicBoolean(false)
+    private var fileShot: FileShot? = null
+    private val pendingFile = FastCameraCompletion<FileShot>()
+    private var pendingStillPress: Long? = null
+    private val stillFocusTimeout = Runnable { fail("ordinary_focus_or_exposure_timeout") }
+    private var fixedFocus = false
+    private data class FileShot(val target: File, val phoneDegrees: Int, val report: (Boolean) -> Unit)
     private var device: CameraDevice? = null
     private var session: CameraCaptureSession? = null
     private var previewSurface: Surface? = null
@@ -67,6 +79,7 @@ internal class Camera2PrivateTrial(
     private var input: ProbeSize? = null
     private var realtime = false
     private var supportsDeviceZsl = false
+    private var supportsZoomRatio = false
     private var supportsContinuousAf = false
     private val inputFormat = if (mode == Camera2ComparisonMode.YUV) ImageFormat.YUV_420_888 else ImageFormat.PRIVATE
     private var sensorDegrees = 0
@@ -82,7 +95,10 @@ internal class Camera2PrivateTrial(
         var result: TotalCaptureResult? = null, var jpeg: PreviewJpeg? = null,
     )
 
-    private data class PreviewJpeg(val bitmap: Bitmap, val gpuBitmap: Bitmap?, val timestampNs: Long, val bytes: Int)
+    private data class PreviewJpeg(
+        val bitmap: Bitmap?, val gpuBitmap: Bitmap?, val timestampNs: Long, val bytes: Int,
+        val encoded: ByteArray? = null,
+    )
 
     fun start() {
         worker.post {
@@ -96,6 +112,35 @@ internal class Camera2PrivateTrial(
         val pressed = SystemClock.elapsedRealtimeNanos()
         worker.post {
             if (!closed.get() && !released && current == null) guard("submit") { submit(pressed) }
+        }
+    }
+
+    fun captureTo(target: File, phoneDegrees: Int, report: (Boolean) -> Unit) {
+        val pressed = SystemClock.elapsedRealtimeNanos()
+        val shot = FileShot(target, phoneDegrees, report)
+        if (!pendingFile.claim(shot)) {
+            context.mainExecutor.execute { report(false) }
+            return
+        }
+        if (!worker.post {
+            if (closed.get() || released || !warmed || device == null || session == null ||
+                jpegReader == null || current != null || fileShot != null || integratedCameraId == null
+            ) {
+                finishFile(shot, false)
+            } else {
+                fileShot = shot
+                guard("submit_file") { submit(pressed) }
+            }
+        }) finishFile(shot, false)
+    }
+
+    private fun finishFile(shot: FileShot, ok: Boolean) {
+        if (pendingFile.finish(shot)) context.mainExecutor.execute { shot.report(ok) }
+    }
+
+    private fun notifyIntegratedClosed() {
+        if (integratedCameraId != null && notifiedClosed.compareAndSet(false, true)) {
+            context.mainExecutor.execute(integratedClosed)
         }
     }
 
@@ -125,13 +170,17 @@ internal class Camera2PrivateTrial(
         }
         val manager = checkNotNull(context.getSystemService(CameraManager::class.java))
         val cameras = manager.cameraIdList.map { it to manager.getCameraCharacteristics(it) }
-        val (id, info) = cameras.firstOrNull { (_, c) ->
-            c.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK &&
-                c.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)?.contains(
-                    CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_LOGICAL_MULTI_CAMERA,
-                ) == true
-        } ?: cameras.firstOrNull { (_, c) -> c.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK }
-            ?: return fail("no_rear")
+        val selected = if (integratedCameraId != null) cameras.firstOrNull { (id, c) ->
+            id == integratedCameraId && c.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK
+        } else {
+            cameras.firstOrNull { (_, c) ->
+                c.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK &&
+                    c.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)?.contains(
+                        CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_LOGICAL_MULTI_CAMERA,
+                    ) == true
+            } ?: cameras.firstOrNull { (_, c) -> c.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK }
+        }
+        val (id, info) = selected ?: return fail("no_rear")
         val map = info.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: return fail("no_stream_map")
         val inputCandidates = if (mode != Camera2ComparisonMode.NORMAL) {
             val capability = if (mode == Camera2ComparisonMode.YUV)
@@ -152,6 +201,8 @@ internal class Camera2PrivateTrial(
         ) ?: return fail("no_full_jpeg_or_preview")
         if (mode != Camera2ComparisonMode.NORMAL && mode.candidates(p.inputs).isEmpty()) return fail("no_test_input_size")
         supportsDeviceZsl = info.availableCaptureRequestKeys?.contains(CaptureRequest.CONTROL_ENABLE_ZSL) == true
+        supportsZoomRatio = info.availableCaptureRequestKeys.contains(CaptureRequest.CONTROL_ZOOM_RATIO)
+        fixedFocus = info.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) == 0f
         supportsContinuousAf = info.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES)
             ?.contains(CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE) == true
         plan = p
@@ -159,7 +210,9 @@ internal class Camera2PrivateTrial(
             CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME
         sensorDegrees = info.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0
         jpegOrientation = (sensorDegrees - displayDegrees + 360) % 360
-        manager.openCamera(id, context.mainExecutor, object : CameraDevice.StateCallback() {
+        if (integratedCameraId != null && (!realtime || !p.preview.sameAspect(p.jpeg)))
+            return fail("unverified_clock_or_preview_geometry")
+        val callbacks = object : CameraDevice.StateCallback() {
             override fun onOpened(camera: CameraDevice) {
                 if (closed.get() || !worker.post {
                     if (closed.get() || released) camera.close()
@@ -170,6 +223,8 @@ internal class Camera2PrivateTrial(
                 }) camera.close()
             }
 
+            override fun onClosed(camera: CameraDevice) = notifyIntegratedClosed()
+
             override fun onDisconnected(camera: CameraDevice) = lost(camera, "disconnected")
             override fun onError(camera: CameraDevice, error: Int) = lost(camera, "camera_error_$error")
 
@@ -177,7 +232,32 @@ internal class Camera2PrivateTrial(
                 camera.close()
                 worker.post { if (!closed.get() && !released) fail(reason) }
             }
-        })
+        }
+        fun openAvailable() {
+            if (closed.get() || released) return
+            openIssued = true
+            try {
+                manager.openCamera(id, context.mainExecutor, callbacks)
+            } catch (e: Exception) {
+                openIssued = false
+                throw e
+            }
+        }
+        if (integratedCameraId == null) {
+            openAvailable()
+        } else {
+            // Let the CameraX session unbind and release the selected physical route first.
+            val availability = object : CameraManager.AvailabilityCallback() {
+                override fun onCameraAvailable(cameraId: String) {
+                    if (cameraId != id || unregisterAvailability == null) return
+                    unregisterAvailability?.invoke()
+                    unregisterAvailability = null
+                    guard("open_available", ::openAvailable)
+                }
+            }
+            unregisterAvailability = { manager.unregisterAvailabilityCallback(availability) }
+            manager.registerAvailabilityCallback(callbackExecutor, availability)
+        }
     }
 
     private fun configure(camera: CameraDevice, plan: Camera2ProbePlan) {
@@ -264,6 +344,13 @@ internal class Camera2PrivateTrial(
                 if (reader != null) {
                     val ts = result.get(CaptureResult.SENSOR_TIMESTAMP) ?: return
                     frames.offerResult(ts, result, SystemClock.elapsedRealtimeNanos())
+                    pendingStillPress?.let { press ->
+                        if (ts >= press && focusReady(result) && exposureReady(result)) {
+                            pendingStillPress = null
+                            worker.removeCallbacks(stillFocusTimeout)
+                            guard("submit_ordinary") { submit(press, forceOrdinary = true) }
+                        }
+                    }
                 }
                 checkWarm()
             }
@@ -276,6 +363,18 @@ internal class Camera2PrivateTrial(
         if (supportsContinuousAf) set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
         set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
         set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_OFF)
+        if (integratedCameraId != null && supportsZoomRatio) set(CaptureRequest.CONTROL_ZOOM_RATIO, 1f)
+    }
+
+    private fun focusReady(result: TotalCaptureResult): Boolean {
+        val af = result.get(CaptureResult.CONTROL_AF_STATE)
+        return fixedFocus || af == CaptureResult.CONTROL_AF_STATE_PASSIVE_FOCUSED ||
+            af == CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED
+    }
+
+    private fun exposureReady(result: TotalCaptureResult): Boolean {
+        val ae = result.get(CaptureResult.CONTROL_AE_STATE)
+        return ae == CaptureResult.CONTROL_AE_STATE_CONVERGED || ae == CaptureResult.CONTROL_AE_STATE_LOCKED
     }
 
     private fun checkWarm() {
@@ -286,17 +385,30 @@ internal class Camera2PrivateTrial(
         }
     }
 
-    private fun submit(pressNs: Long) {
+    private fun submit(pressNs: Long, forceOrdinary: Boolean = false) {
         val camera = device ?: return
         val active = session ?: return
         val target = jpegReader?.surface ?: return
-        val normal = mode == Camera2ComparisonMode.NORMAL
-        val frame = if (normal) null else frames.takeAt(pressNs, MAX_COMPARISON_FRAME_AGE_NS, realtime)
-        if (!normal && frame == null) {
-            Log.i(PRIVATE_TRIAL_TAG, "capture mode=$mode skipped=no_fresh_matched_frame")
-            ui(PrivateTrialState.STALE, diagnostic = "no_fresh_matched_frame")
+        val integrated = fileShot
+        val frame = if (mode == Camera2ComparisonMode.NORMAL || forceOrdinary) null
+        else frames.takeAt(pressNs, MAX_COMPARISON_FRAME_AGE_NS, realtime) { ts, result ->
+            integrated == null || fastCameraFrameEligible(
+                ts, pressNs, focusReady(result), exposureReady(result), realtime,
+            )
+        }
+        if (mode != Camera2ComparisonMode.NORMAL && frame == null && !forceOrdinary) {
+            Log.i(PRIVATE_TRIAL_TAG, "capture mode=$mode no_fresh_qualified_frame")
+            if (integrated == null) {
+                ui(PrivateTrialState.STALE, diagnostic = "no_fresh_matched_frame")
+                return
+            }
+            // No reprocess was submitted. Wait for 3A after the press, then submit one ordinary still.
+            pendingStillPress = pressNs
+            ui(PrivateTrialState.CAPTURING)
+            worker.postDelayed(stillFocusTimeout, 1400)
             return
         }
+        val normal = frame == null
         var imageTransferred = false
         try {
             val builder = if (frame == null) camera.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
@@ -306,7 +418,8 @@ internal class Camera2PrivateTrial(
             val request = builder.apply {
                 addTarget(target)
                 set(CaptureRequest.CONTROL_CAPTURE_INTENT, CaptureRequest.CONTROL_CAPTURE_INTENT_STILL_CAPTURE)
-                set(CaptureRequest.JPEG_ORIENTATION, jpegOrientation)
+                val degrees = integrated?.let { (sensorDegrees - it.phoneDegrees + 360) % 360 }
+                set(CaptureRequest.JPEG_ORIENTATION, degrees ?: jpegOrientation)
                 set(CaptureRequest.JPEG_QUALITY, 100.toByte())
             }.build()
             check(request.isReprocess == !normal)
@@ -323,7 +436,7 @@ internal class Camera2PrivateTrial(
                 override fun onCaptureCompleted(s: CameraCaptureSession, r: CaptureRequest, result: TotalCaptureResult) {
                     if (closed.get() || released || current !== shot) return
                     shot.result = result
-                    complete()
+                    guard("complete_still") { complete() }
                 }
 
                 override fun onCaptureFailed(s: CameraCaptureSession, r: CaptureRequest, failure: CaptureFailure) {
@@ -343,6 +456,17 @@ internal class Camera2PrivateTrial(
         if (bytes !in 1..MAX_JPEG_BYTES) return fail("jpeg_size_limit")
         val encoded = ByteArray(bytes)
         image.planes[0].buffer.get(encoded)
+        if (fileShot != null) {
+            // Read only the encoded dimensions here; the existing import validates the full JPEG.
+            val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            android.graphics.BitmapFactory.decodeByteArray(encoded, 0, bytes, bounds)
+            val correctSize = (bounds.outWidth == expected.width && bounds.outHeight == expected.height) ||
+                (bounds.outWidth == expected.height && bounds.outHeight == expected.width)
+            if (!correctSize || bounds.outMimeType != "image/jpeg") return fail("unexpected_file_jpeg")
+            shot.jpeg = PreviewJpeg(null, null, image.timestamp, bytes, encoded)
+            complete()
+            return
+        }
         fun decode(allocator: Int): Bitmap =
             ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(encoded))) { decoder, info, _ ->
                 val w = info.size.width
@@ -380,6 +504,15 @@ internal class Camera2PrivateTrial(
             " hwPreview=${jpeg.gpuBitmap != null} jpegBytes=${jpeg.bytes}" +
             " pressToSubmitNs=${shot.submittedNs - shot.pressNs} pressToPreviewNs=${SystemClock.elapsedRealtimeNanos() - shot.pressNs}"
         Log.i(PRIVATE_TRIAL_TAG, "capture $diag")
+        val output = fileShot
+        if (output != null) {
+            if (!proof.matched || (shot.sourceNs != null && !proof.prePress)) return fail("unverified_file_timestamp")
+            val encoded = jpeg.encoded ?: return fail("missing_file_jpeg")
+            writeFastCameraOutput(output.target, encoded)
+            fileShot = null
+            finishFile(output, true)
+            return
+        }
         val state = when {
             mode == Camera2ComparisonMode.NORMAL -> PrivateTrialState.CONTROL_COMPLETE
             proof.prePress -> PrivateTrialState.COMPLETE
@@ -407,6 +540,11 @@ internal class Camera2PrivateTrial(
         released = true
         worker.removeCallbacksAndMessages(null)
         current = null
+        pendingStillPress = null
+        unregisterAvailability?.invoke()
+        unregisterAvailability = null
+        fileShot = null
+        pendingFile.cancelPending()?.let { shot -> context.mainExecutor.execute { shot.report(false) } }
         // Never reuse a session after a queued image or pending callback fails.
         session?.close()
         device?.close()
@@ -416,6 +554,7 @@ internal class Camera2PrivateTrial(
         jpegReader?.close()
         previewSurface?.release()
         thread.quitSafely()
+        if (!openIssued) notifyIntegratedClosed()
     }
 
     override fun close() {

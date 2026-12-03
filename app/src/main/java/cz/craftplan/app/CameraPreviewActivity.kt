@@ -28,6 +28,7 @@ import androidx.camera.camera2.interop.Camera2Interop
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.camera2.interop.camera2Interop
 import androidx.camera.camera2.interop.cameraCharacteristics
+import androidx.camera.camera2.interop.cameraId
 import androidx.camera.core.Camera
 import androidx.camera.core.ExperimentalZeroShutterLag
 import androidx.camera.core.CameraSelector
@@ -312,6 +313,26 @@ class CameraPreviewActivity : ComponentActivity() {
         }
     }
 
+    private fun takeFastPhoto(port: FastCameraPort, phoneDegrees: Int) {
+        if (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) || isFinishing ||
+            isDestroyed || captureQuality == null || qualityWriting || !hasCameraPermission() || !shutter.begin()
+        ) return
+        writing = true
+        val lease = BuiltInCaptureWrites.claim(attempt)
+        fun finishAttempt(ok: Boolean) {
+            lease?.close()
+            if (!shutter.complete() || isDestroyed || isFinishing) return
+            setResult(if (ok) RESULT_OK else BUILT_IN_WRITE_FAILED)
+            finish()
+        }
+        try {
+            checkNotNull(lease)
+            port.capture(CameraCaptureStore.unusedOutputFile(filesDir, attempt), phoneDegrees, ::finishAttempt)
+        } catch (_: Exception) {
+            finishAttempt(false)
+        }
+    }
+
     override fun onResume() {
         super.onResume()
         permitted = hasCameraPermission()
@@ -379,6 +400,34 @@ class CameraPreviewActivity : ComponentActivity() {
         var zoomState by remember { mutableStateOf<ZoomState?>(null) }
         var zoomRequest by remember { mutableStateOf(0L) }
         var focus by remember { mutableStateOf<FocusMarker?>(null) }
+        var fastSelected by remember { mutableStateOf(BuildConfig.ENABLE_STRESS_TOOLS && FastCameraTestSelection.enabled) }
+        var fastSuppressed by remember { mutableStateOf(false) }
+        var fastPort by remember { mutableStateOf<FastCameraPort?>(null) }
+        var fastReady by remember { mutableStateOf(false) }
+        var fastClosing by remember { mutableStateOf(false) }
+        var fastZoom by remember { mutableStateOf<ZoomState?>(null) }
+        var fastHasFlash by remember { mutableStateOf(false) }
+        var pendingZoom by remember { mutableStateOf<Float?>(null) }
+        var pendingFocus by remember { mutableStateOf<Offset?>(null) }
+        var pendingTorch by remember { mutableStateOf(false) }
+
+        fun returnToCameraX() {
+            fastSuppressed = true
+            fastClosing = true
+            fastReady = false
+            fastPort?.close()
+        }
+        DisposableEffect(Unit) {
+            val stopFast = LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_STOP && !writing && fastPort != null) returnToCameraX()
+            }
+            lifecycle.addObserver(stopFast)
+            onDispose {
+                lifecycle.removeObserver(stopFast)
+                fastPort?.close()
+            }
+        }
+
         // Private camera preferences, independent of editor settings and photo data.
         val preferences = remember { applicationContext.getSharedPreferences("camera_x_preferences", MODE_PRIVATE) }
         var showGrid by remember { mutableStateOf(preferences.getBoolean("show_grid", false)) }
@@ -521,7 +570,7 @@ class CameraPreviewActivity : ComponentActivity() {
         val usingBuffered = effectiveTrial == CameraShutterTrial.BUFFERED
         val deviceTrial = effectiveTrial.takeIf { it.isDeviceZslTrial }
         val noFlashTrial = usingBuffered || deviceTrial != null
-        if (readyProvider != null) {
+        if (readyProvider != null && fastPort == null) {
             DisposableEffect(readyProvider, preview, shutterMode, deviceTrial) {
                 val resolutions = ResolutionSelector.Builder()
                     .setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
@@ -657,6 +706,94 @@ class CameraPreviewActivity : ComponentActivity() {
         }
         val camera = boundCamera
         val capture = imageCapture
+        val fast = fastPort
+        val imageLive = if (fast == null) streaming && !failed else fastReady && !fastClosing
+        LaunchedEffect(camera, streaming, fastSelected, fastSuppressed, shutterTrial, settingsOpen) {
+            val current = camera?.cameraInfo?.zoomState?.value
+            if (camera != null && streaming && current != null && !fastSuppressed && !settingsOpen && !writing &&
+                shutterTrial == CameraShutterTrial.OFF &&
+                fastCameraEligible(BuildConfig.ENABLE_STRESS_TOOLS, fastSelected, facingBack, current.zoomRatio,
+                    flashOff, torchOn || torchPending)
+            ) {
+                val id = runCatching { camera.cameraInfo.cameraId }.getOrNull()
+                val nativeSize = capture?.resolutionInfo?.resolution
+                val sameSize = nativeSize?.let {
+                    minOf(it.width, it.height) == 3000 && maxOf(it.width, it.height) == 4000
+                } == true
+                if (id == null || !sameSize) {
+                    fastSuppressed = true
+                    Toast.makeText(this@CameraPreviewActivity, R.string.camera_x_fast_unavailable, Toast.LENGTH_SHORT).show()
+                } else {
+                    fastZoom = current
+                    fastHasFlash = hasFlash
+                    fastReady = false
+                    fastClosing = false
+                    fastPort = createFastCameraPort(this@CameraPreviewActivity, id, { ready ->
+                        fastReady = ready && !fastClosing
+                    }, {
+                        val failedBeforeSwitch = !fastClosing && !writing && active && !isDestroyed && !isFinishing
+                        fastSuppressed = true
+                        fastPort = null
+                        fastReady = false
+                        fastClosing = false
+                        if (failedBeforeSwitch) Toast.makeText(this@CameraPreviewActivity,
+                            R.string.camera_x_fast_unavailable, Toast.LENGTH_SHORT).show()
+                    })
+                }
+            }
+        }
+        LaunchedEffect(camera, streaming) {
+            if (camera != null && streaming) {
+                pendingZoom?.let { ratio ->
+                    val zoom = camera.cameraInfo.zoomState.value
+                    fun finishZoom(failed: Boolean) {
+                        if (boundCamera !== camera || pendingZoom != ratio) return
+                        pendingZoom = null
+                        if (failed && !isDestroyed && !isFinishing) Toast.makeText(this@CameraPreviewActivity,
+                            R.string.camera_x_zoom_failed, Toast.LENGTH_SHORT).show()
+                    }
+                    if (zoom == null) finishZoom(true) else {
+                        runCatching {
+                            val task = camera.cameraControl.setZoomRatio(ratio.coerceIn(zoom.minZoomRatio, zoom.maxZoomRatio))
+                            task.addListener({ finishZoom(runCatching { task.get() }.isFailure) }, mainExecutor)
+                        }.onFailure { finishZoom(true) }
+                    }
+                }
+                pendingFocus?.let { normalized ->
+                    pendingFocus = null
+                    val point = Offset(normalized.x * preview.width, normalized.y * preview.height)
+                    val factory = preview.meteringPointFactory
+                    val action = FocusMeteringAction.Builder(
+                        factory.createPoint(point.x, point.y, 1f / 6f), FocusMeteringAction.FLAG_AF,
+                    ).addPoint(factory.createPoint(point.x, point.y, 1f / 4f), FocusMeteringAction.FLAG_AE).build()
+                    val request = ++zoomRequest
+                    focus = FocusMarker(point, FocusState.STARTED, request)
+                    runCatching {
+                        val task = camera.cameraControl.startFocusAndMetering(action)
+                        task.addListener({
+                            if (boundCamera === camera && !writing && focus?.request == request) {
+                                val ok = runCatching { task.get().isFocusSuccessful }.getOrDefault(false)
+                                focus = focus?.copy(state = if (ok) FocusState.FOCUSED else FocusState.NOT_FOCUSED)
+                            }
+                        }, mainExecutor)
+                    }.onFailure { focus = null }
+                    delay(action.autoCancelDurationInMillis)
+                    if (focus?.request == request) focus = null
+                }
+                if (pendingTorch && capture != null) {
+                    fun finishTorch(failed: Boolean) {
+                        if (boundCamera !== camera) return
+                        pendingTorch = false
+                        if (failed && !isDestroyed && !isFinishing) Toast.makeText(this@CameraPreviewActivity,
+                            R.string.camera_x_torch_failed, Toast.LENGTH_SHORT).show()
+                    }
+                    runCatching {
+                        val task = camera.cameraControl.enableTorch(true)
+                        task.addListener({ finishTorch(runCatching { task.get() }.isFailure) }, mainExecutor)
+                    }.onFailure { finishTorch(true) }
+                }
+            }
+        }
         if (diagnosticsEnabled) {
             DisposableEffect(preview, camera) {
                 val cameraStateObserver = Observer<CameraState> { state ->
@@ -684,7 +821,7 @@ class CameraPreviewActivity : ComponentActivity() {
                 }
             }
         }
-        val zoom = zoomState
+        val zoom = if (fast != null) fastZoom else zoomState
         val zoomPresets = if (zoom == null) emptyList() else cameraZoomPresets(zoom.minZoomRatio, zoom.maxZoomRatio)
         val zoomButtons: @Composable (Boolean) -> Unit = { reversed ->
             if (zoom != null) {
@@ -693,8 +830,12 @@ class CameraPreviewActivity : ComponentActivity() {
                     CameraZoomButton(
                         iconAngle = iconAngle,
                         ratio = ratio, selected = isCameraZoomPresetSelected(ratio, current),
-                        enabled = camera != null && active && streaming && !failed && !writing,
+                        enabled = imageLive && active && !writing,
                         onClick = {
+                            if (fast != null && imageLive && !writing && ratio != 1f) {
+                                pendingZoom = ratio
+                                returnToCameraX()
+                            }
                             val latest = camera?.cameraInfo?.zoomState?.value
                             if (camera != null && active && streaming && !failed && !writing &&
                                 latest != null && ratio in latest.minZoomRatio..latest.maxZoomRatio
@@ -740,8 +881,12 @@ class CameraPreviewActivity : ComponentActivity() {
                 iconAngle = iconAngle,
                 description = stringResource(R.string.camera_x_switch),
                 glyph = CameraGlyph.SWITCH,
-                enabled = camera != null && streaming && !failed && canSwitch && !torchPending && !writing,
+                enabled = imageLive && canSwitch && !torchPending && !writing,
                 onClick = {
+                    if (fast != null && imageLive && !writing) {
+                        facingBack = false
+                        returnToCameraX()
+                    }
                     if (camera != null && active && streaming && !failed && canSwitch && !torchPending && !writing) {
                         streaming = false
                         focus = null
@@ -766,9 +911,13 @@ class CameraPreviewActivity : ComponentActivity() {
                     ImageCapture.FLASH_MODE_AUTO -> CameraGlyph.FLASH_AUTO
                     else -> CameraGlyph.FLASH_OFF
                 },
-                enabled = capture != null && active && streaming && !failed && hasFlash &&
+                enabled = imageLive && active && (if (fast == null) hasFlash else fastHasFlash) &&
                     !torchOn && !torchPending && !writing && !noFlashTrial,
                 onClick = {
+                    if (fast != null && imageLive && !writing) {
+                        flashMode = ImageCapture.FLASH_MODE_ON
+                        returnToCameraX()
+                    }
                     if (capture != null && imageCapture === capture && active && streaming && !failed &&
                         hasFlash && !torchOn && !torchPending && !writing && !noFlashTrial
                     ) {
@@ -790,6 +939,10 @@ class CameraPreviewActivity : ComponentActivity() {
         }
         // Continuous lighting is a separate, explicitly enabled tool; never the flash toggle.
         val onTorchChange: (Boolean) -> Unit = { next ->
+            if (next && fast != null && imageLive && !writing) {
+                pendingTorch = true
+                returnToCameraX()
+            }
             if (camera != null && boundCamera === camera && capture != null && active && streaming &&
                 !failed && hasFlash && !torchPending && !writing && !noFlashTrial && next != torchOn
             ) {
@@ -836,12 +989,18 @@ class CameraPreviewActivity : ComponentActivity() {
                 onClick = ::closeCamera,
             )
         }
-        val captureEnabled = capture != null && active && streaming && !failed && !torchPending && !writing &&
-            captureQuality != null && !qualityWriting && capture.captureMode == shutterMode && boundDeviceTrial == deviceTrial
+        val cameraXReady = capture != null && capture.captureMode == shutterMode && boundDeviceTrial == deviceTrial
+        val captureEnabled = active && imageLive && !torchPending && !writing && captureQuality != null &&
+            !qualityWriting && pendingZoom == null && pendingFocus == null && !pendingTorch &&
+            (fast != null || cameraXReady)
         val captureFromEitherShutter: () -> Unit = {
-            if (capture != null && imageCapture === capture && active && streaming &&
-                !failed && !torchPending && !writing && capture.captureMode == shutterMode && boundDeviceTrial == deviceTrial
-            ) takePhoto(capture, mirrored = !facingBack, trial = effectiveTrial, buffered = bufferedProbe, deviceZsl = deviceProbe)
+            if (captureEnabled && !writing) {
+                if (fast != null && fastPort === fast && fastReady && !fastClosing) {
+                    takeFastPhoto(fast, confirmedDegrees)
+                } else if (fast == null && capture != null && imageCapture === capture && cameraXReady) {
+                    takePhoto(capture, mirrored = !facingBack, trial = effectiveTrial, buffered = bufferedProbe, deviceZsl = deviceProbe)
+                }
+            }
         }
         val shutterButton: @Composable () -> Unit = {
             CameraIconButton(
@@ -892,10 +1051,51 @@ class CameraPreviewActivity : ComponentActivity() {
                         },
                     contentAlignment = Alignment.Center,
                 ) {
-                    key(preview) {
-                        AndroidView(factory = { preview }, modifier = Modifier.fillMaxSize())
+                    if (fast == null) {
+                        key(preview) { AndroidView(factory = { preview }, modifier = Modifier.fillMaxSize()) }
+                    } else {
+                        key(fast) {
+                            AndroidView(factory = { fast.view }, modifier = Modifier.fillMaxSize())
+                            DisposableEffect(fast) {
+                                var multiTouch = false
+                                val view = fast.view
+                                val taps = GestureDetector(view.context, object : GestureDetector.SimpleOnGestureListener() {
+                                    override fun onDown(event: MotionEvent) = true
+                                    override fun onSingleTapUp(event: MotionEvent): Boolean {
+                                        if (multiTouch || writing || !fastReady || fastClosing ||
+                                            view.width <= 0 || view.height <= 0
+                                        ) return false
+                                        pendingFocus = Offset(event.x / view.width, event.y / view.height)
+                                        returnToCameraX()
+                                        return true
+                                    }
+                                })
+                                val pinch = ScaleGestureDetector(view.context,
+                                    object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+                                        override fun onScale(detector: ScaleGestureDetector): Boolean {
+                                            val z = fastZoom ?: return false
+                                            if (writing || !fastReady || fastClosing) return false
+                                            val ratio = cameraPinchZoomRatio(1f, detector.scaleFactor, z.minZoomRatio, z.maxZoomRatio)
+                                                ?: return false
+                                            if (ratio == 1f) return true
+                                            pendingZoom = ratio
+                                            returnToCameraX()
+                                            return true
+                                        }
+                                    }).apply { isQuickScaleEnabled = false; isStylusScaleEnabled = false }
+                                view.setOnTouchListener { v, event ->
+                                    if (event.actionMasked == MotionEvent.ACTION_DOWN) multiTouch = false
+                                    if (event.pointerCount > 1) multiTouch = true
+                                    pinch.onTouchEvent(event)
+                                    if (taps.onTouchEvent(event) && event.actionMasked == MotionEvent.ACTION_UP && !multiTouch)
+                                        v.performClick()
+                                    true
+                                }
+                                onDispose { view.setOnTouchListener(null) }
+                            }
+                        }
                     }
-                    if (streaming && !failed) {
+                    if (imageLive) {
                         CameraGuideOverlay(showGrid, showCenter)
                         focus?.let { FocusOverlay(it) }
                     }
@@ -914,7 +1114,7 @@ class CameraPreviewActivity : ComponentActivity() {
                             onCapture = captureFromEitherShutter,
                         )
                     }
-                    if (failed || !streaming) {
+                    if (!imageLive && !writing) {
                         Text(
                             stringResource(if (failed) R.string.camera_x_unavailable else R.string.camera_x_waiting),
                             color = Color.White,
@@ -922,7 +1122,15 @@ class CameraPreviewActivity : ComponentActivity() {
                                 .background(Color.Black).padding(12.dp),
                         )
                     }
-                    if (streaming && !failed) {
+                    if (writing) {
+                        Text(
+                            stringResource(R.string.camera_x_hold_steady_until_review),
+                            color = Color.White,
+                            modifier = Modifier.align(Alignment.BottomCenter).padding(6.dp)
+                                .then(iconRotation).background(Color.Black).padding(8.dp),
+                        )
+                    }
+                    if (imageLive) {
                         val quality = captureQuality
                         val qualityPosition = Modifier.align(Alignment.TopCenter).padding(4.dp)
                         if (quality != null) {
@@ -1043,18 +1251,33 @@ class CameraPreviewActivity : ComponentActivity() {
                     if (next != floatingEnabled) saveGuidePreference("floating_shutter", next) { floatingEnabled = next }
                 },
                 torchOn = torchOn,
-                torchEnabled = camera != null && active && streaming && !failed && hasFlash &&
+                torchEnabled = active && imageLive && (if (fast == null) hasFlash else fastHasFlash) &&
                     !torchPending && !writing && !noFlashTrial,
                 onTorchChange = onTorchChange,
                 saving = settingsSaving,
                 error = settingsError,
                 previewEvents = previewEvents,
+                fastSelected = fastSelected,
+                onFastSelected = { next ->
+                    if (BuildConfig.ENABLE_STRESS_TOOLS && !writing) {
+                        FastCameraTestSelection.enabled = next
+                        fastSelected = next
+                        if (next) {
+                            fastSuppressed = false
+                            CameraShutterTrialSession.current = CameraShutterTrial.OFF
+                            shutterTrial = CameraShutterTrial.OFF
+                        } else if (fastPort != null) returnToCameraX()
+                    }
+                },
                 shutterTrial = shutterTrial,
                 bufferedAvailable = bufferedSupported && flashOff,
                 deviceZslAvailable = deviceZslSupported && flashOff,
                 shutterTrialEnabled = !writing && !torchOn && !torchPending,
                 onShutterTrial = { next ->
                     if (BuildConfig.ENABLE_STRESS_TOOLS && !writing && !torchOn && !torchPending) {
+                        FastCameraTestSelection.enabled = false
+                        fastSelected = false
+                        if (fastPort != null) returnToCameraX()
                         val nextEffective = next.effective(bufferedSupported, flashOff, false, deviceZslSupported)
                         fun rebindMode(trial: CameraShutterTrial) = when (trial) {
                             CameraShutterTrial.LATENCY, CameraShutterTrial.BUFFERED, CameraShutterTrial.DEVICE_DEFAULT,
@@ -1099,6 +1322,8 @@ private fun CameraSettingsDialog(
     saving: Boolean,
     error: Boolean,
     previewEvents: List<String>,
+    fastSelected: Boolean,
+    onFastSelected: (Boolean) -> Unit,
     shutterTrial: CameraShutterTrial,
     bufferedAvailable: Boolean,
     deviceZslAvailable: Boolean,
@@ -1135,6 +1360,9 @@ private fun CameraSettingsDialog(
                 ) {
                     Text(stringResource(R.string.camera_x_settings), style = MaterialTheme.typography.titleLarge)
                     if (BuildConfig.ENABLE_STRESS_TOOLS) {
+                        TextButton(enabled = shutterTrialEnabled && !saving, onClick = { onFastSelected(!fastSelected) }) {
+                            Text(stringResource(if (fastSelected) R.string.camera_x_fast_disable else R.string.camera_x_fast_enable))
+                        }
                         Text(stringResource(R.string.camera_x_shutter_trial, stringResource(when (shutterTrial) {
                             CameraShutterTrial.OFF -> R.string.camera_x_shutter_trial_off
                             CameraShutterTrial.BASELINE -> R.string.camera_x_shutter_trial_baseline
