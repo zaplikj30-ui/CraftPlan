@@ -2,6 +2,14 @@
 
 ## Aktuální stav a další krok
 
+### APK 239 – fyzická zkouška návratu a rychlé spouště (Samsung, 3. 12. 2026)
+
+- [Podepsané testovací sestavení 239](https://github.com/zaplikj30-ui/CraftPlan/actions/runs/47208401680): JVM a Lint PASS, ověřený SHA-256, podpis a aktualizace 238 → 239 přes USB bez odinstalování. Bez veřejného vydání.
+- **Přímý návrat po „Vyfotit znovu“ PASS:** `direct=true`, od startu aktivity po připravený náhled zhruba 661–705 ms. Vlastník potvrzuje rychlejší návrat oproti 238; měřený A/B poměr neproveden.
+- **Rychlá spoušť při zoomu ověřena jako nespolehlivá:** při 3× předstiskové snímky −90 a −118 ms i běžná expozice +305 ms. Při 5× potvrzený zoom, předstiskový snímek −110 ms, ale i běžná expozice +817 a +226 ms bez vhodného snímku před stiskem. Poslední pokus (+226 ms) označil vlastník jako rozmazaný při rychlém pohybu. Výstupní rozměry v diagnostice 4080 × 3060; samotná ostrost není doložena logem.
+- **FAIL, 5×:** bez vhodného předstiskového snímku také opakovaně vypršel limit pro ustálení ostření/expozice v náhradní cestě (`ordinary_focus_or_exposure_timeout`, cca 1,4 s). Hláška „Fotografii se nepodařilo přidat“ je v těchto pokusech důsledkem selhání ještě před pořízením JPEG, nikoli dokladem vady zápisu.
+- **Další krok:** zjistit, co při 5× vyřazuje předstiskové snímky a proč se někdy neustálí náhradní expozice; neoslabovat ověření zoomu, čerstvosti ani bezpečného uložení. Bez plošného zapnutí režimu. **NOT RUN:** série „Uložit a fotit dál“ v APK 239, širší fyzická regrese a další zařízení. Sérii ověřit až po dořešení jednotlivého focení.
+
 ### M1 – návrat do náhledu a zoom rychlé spouště, zkušební režim (3. 12. 2026)
 
 - Na APK 238 se čekání projevilo také po **Uložit a fotit dál** (pozorování vlastníka, bez časového měření). Při novém pokusu se otevřel CameraX, vzápětí se zavřel a teprve poté se spustila rychlá Camera2 relace. Změna odstraňuje tento první start pouze po úspěšném snímku, při výslovném retake nebo spotřebovaném pokračování série a pouze v zapnutém zkušebním režimu. V paměti se nejvýš dvě minuty drží jednorázově rozměr a konfigurace, nikoli kamera, snímky ani identita pokusu. Znovu se ověří výchozí zadní kamera a konkrétní Camera2 relace; při odmítnutí se spustí CameraX. Samotný start a bezpečné potvrzení tedy nezmizí.
