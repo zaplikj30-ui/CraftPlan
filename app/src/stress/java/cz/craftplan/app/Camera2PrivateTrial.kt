@@ -38,6 +38,7 @@ internal enum class PrivateTrialState { OPENING, WARMING, READY, CAPTURING, STAL
 internal data class PrivateTrialUi(
     val state: PrivateTrialState, val bitmap: Bitmap? = null, val sensorDeltaMs: Long? = null,
     val gpuBitmap: Bitmap? = null, val diagnostic: String? = null,
+    val previewGeometry: Camera2PreviewGeometry? = null,
 )
 
 /** Test builds only. Owns camera, session and buffers; no file, provider, editor or gallery integration. */
@@ -68,6 +69,7 @@ internal class Camera2PrivateTrial(
     private var supportsDeviceZsl = false
     private var supportsContinuousAf = false
     private val inputFormat = if (mode == Camera2ComparisonMode.YUV) ImageFormat.YUV_420_888 else ImageFormat.PRIVATE
+    private var sensorDegrees = 0
     private var jpegOrientation = 0
     private var warmed = false
     private var current: Shot? = null
@@ -97,12 +99,21 @@ internal class Camera2PrivateTrial(
         }
     }
 
+    fun restorePreviewBufferSize() {
+        worker.post {
+            if (closed.get() || released) return@post
+            val preview = plan?.preview ?: return@post
+            guard("resize_preview") { texture.setDefaultBufferSize(preview.width, preview.height) }
+        }
+    }
+
     private fun ui(
         state: PrivateTrialState, bitmap: Bitmap? = null, sensorDeltaMs: Long? = null,
         gpuBitmap: Bitmap? = null, diagnostic: String? = null,
     ) {
+        val geometry = plan?.let { Camera2PreviewGeometry(it.preview, sensorDegrees, displayDegrees) }
         context.mainExecutor.execute {
-            if (!closed.get()) updateUi(PrivateTrialUi(state, bitmap, sensorDeltaMs, gpuBitmap, diagnostic))
+            if (!closed.get()) updateUi(PrivateTrialUi(state, bitmap, sensorDeltaMs, gpuBitmap, diagnostic, geometry))
         }
     }
 
@@ -146,7 +157,8 @@ internal class Camera2PrivateTrial(
         plan = p
         realtime = info.get(CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE) ==
             CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME
-        jpegOrientation = ((info.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0) - displayDegrees + 360) % 360
+        sensorDegrees = info.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0
+        jpegOrientation = (sensorDegrees - displayDegrees + 360) % 360
         manager.openCamera(id, context.mainExecutor, object : CameraDevice.StateCallback() {
             override fun onOpened(camera: CameraDevice) {
                 if (closed.get() || !worker.post {

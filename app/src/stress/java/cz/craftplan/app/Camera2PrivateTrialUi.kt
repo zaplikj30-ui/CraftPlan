@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.graphics.Matrix
 import android.graphics.SurfaceTexture
 import android.view.Surface as AndroidSurface
 import android.view.TextureView
@@ -13,7 +14,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -104,6 +104,19 @@ private fun Camera2ComparisonPicker(onMode: (Camera2ComparisonMode) -> Unit, dis
     )
 }
 
+private fun TextureView.applyCamera2Preview(geometry: Camera2PreviewGeometry?) {
+    if (geometry == null || width <= 0 || height <= 0) return
+    val fit = camera2LivePreviewTransform(
+        geometry.buffer, ProbeSize(width, height), geometry.sensorDegrees, geometry.displayDegrees,
+    )
+    val centerX = width / 2f
+    val centerY = height / 2f
+    setTransform(Matrix().apply {
+        setScale(fit.scaleX, fit.scaleY, centerX, centerY)
+        postRotate(fit.degrees, centerX, centerY)
+    })
+}
+
 @Composable
 private fun PrivateTrialDialog(mode: Camera2ComparisonMode, dismiss: () -> Unit) {
     var trial: Camera2PrivateTrial? by remember { mutableStateOf(null) }
@@ -118,9 +131,11 @@ private fun PrivateTrialDialog(mode: Camera2ComparisonMode, dismiss: () -> Unit)
                 Text(stringResource(R.string.camera2_private_explain))
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                     AndroidView(
-                        modifier = Modifier.aspectRatio(4f / 3f),
+                        modifier = Modifier.fillMaxSize(),
+                        update = { it.applyCamera2Preview(ui.previewGeometry) },
                         factory = { context ->
                             TextureView(context).also { view ->
+                                view.setOpaque(false)
                                 view.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                                     override fun onSurfaceTextureAvailable(texture: SurfaceTexture, width: Int, height: Int) {
                                         trial?.close()
@@ -135,7 +150,11 @@ private fun PrivateTrialDialog(mode: Camera2ComparisonMode, dismiss: () -> Unit)
                                             .also { it.start() }
                                     }
 
-                                    override fun onSurfaceTextureSizeChanged(s: SurfaceTexture, w: Int, h: Int) = Unit
+                                    override fun onSurfaceTextureSizeChanged(s: SurfaceTexture, w: Int, h: Int) {
+                                        // TextureView can reset the buffer to its own dimensions on layout.
+                                        trial?.restorePreviewBufferSize()
+                                        view.applyCamera2Preview(ui.previewGeometry)
+                                    }
                                     override fun onSurfaceTextureUpdated(s: SurfaceTexture) = Unit
                                     override fun onSurfaceTextureDestroyed(s: SurfaceTexture): Boolean {
                                         trial?.close()
@@ -146,6 +165,7 @@ private fun PrivateTrialDialog(mode: Camera2ComparisonMode, dismiss: () -> Unit)
                             }
                         },
                     )
+                    if (ui.previewGeometry == null) Surface(Modifier.fillMaxSize()) {}
                     (if (hardware) ui.gpuBitmap ?: ui.bitmap else ui.bitmap)?.let { bitmap ->
                         Surface(Modifier.fillMaxSize()) {
                             Image(bitmap.asImageBitmap(), stringResource(R.string.camera2_private_preview),
