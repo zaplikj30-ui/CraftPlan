@@ -2,6 +2,20 @@
 
 ## Aktuální stav a další krok
 
+### M1 – fyzické porovnání ZSL řízeného zařízením, APK 233 (3. 12. 2026)
+
+Na Samsungu, zadní kamera, blesk vypnutý a shodný režim latence, byly přes USB přečteny výhradně diagnostické řádky z devíti úspěšně dokončených JPEG (3 + 3 + 3). Instalovaná verze 1233. [Podepsaná APK / Actions](https://github.com/zaplikj30-ui/CraftPlan/actions/runs/47125822936), [zdroj](https://github.com/zaplikj30-ui/CraftPlan/commit/042fe87b75253ecba799c6eb6c99cb63f676aacd).
+
+| ZSL režim | Počet | Požadavek | Výsledek | Stisk → čas snímače, medián ms | Zadání → hlášený start, medián ms | Stisk → hotový JPEG, medián ms |
+| --- | ---: | --- | --- | ---: | ---: | ---: |
+| DEFAULT | 3 | true | false | 196.5 | 219.3 | 674.5 |
+| OFF | 3 | false | false | 180.3 | 214.5 | 652.3 |
+| ON | 3 | true | false | 192.3 | 221.6 | 672.7 |
+
+**PASS pro měření a doručení parametru, nikoli pro zrychlení.** Výchozí skutečný still požadavek už nesl `true`. Ruční vypnutí a zapnutí se do požadavku promítly, ale všech devět výsledků vrátilo `false`, `isReprocess=false` a čas snímače byl vždy až po stisku (přibližně 173–200 ms). V této relaci a scéně zapnutí nepřineslo použití dřívějšího snímku ani měřitelný přínos; tři snímky v každé větvi nezobecňujeme na jiné scény či zařízení. Samotný čas hotového JPEG nefunguje jako měření zachycení. Ostrost, metadata JPEG a trvalý zápis nejsou z logu ověřené; k fotografiím nebylo přistupováno.
+
+**Další krok:** nezapínat tento klíč jako běžnou opravu. Další konkrétní pokus po schválení je izolovaná skutečná relace Camera2 PRIVATE v již potvrzené kombinaci z APK 232, s plným JPEG 4000 × 3000 a bez změny vestavěného foťáku nebo ukládání. Teprve potvrzený předstiskový snímek, reprodukovatelná ostrost a zachovaná kvalita jsou důvodem k širší integraci. YUV pouze pokud se prokáže konkrétní blokace PRIVATE.
+
 ### M1 – srovnávací zkouška ZSL zařízení ve stávající CameraX (3. 12. 2026)
 
 - Schválený zkušební režim v nastavení vestavěného fotoaparátu: **ZSL zařízení · výchozí / vypnuto / zapnuto**. Všechny tři používají stejný režim latence CameraX, stejné nastavení streamů a JPEG 100, bez aplikačního bufferu. Mění se pouze žádost `CONTROL_ENABLE_ZSL`: bez přepsání šablony / `false` / `true`. Mód je nepersistentní a dostupný jen ve zkušební sestavě s deklarovaným klíčem, bez blesku a svítilny. Při chybě navázání či konfigurace relace se vrátí původní režim. Výstupní rozlišení se cíleně nesnižuje a nemění se metadata, staging, potvrzení ani ROZ-28. Produkční výchozí chování zůstává stejné.
