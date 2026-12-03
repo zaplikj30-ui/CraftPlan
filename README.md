@@ -2,6 +2,12 @@
 
 ## Aktuální stav a další krok
 
+### M1 – skutečný izolovaný test snímku Camera2 PRIVATE (3. 12. 2026)
+
+- Ve zkušební sestavě **Domů → Diagnostika → Test snímku před stiskem** otevírá vlastní zadní Camera2 relaci mimo běžný foťák. Použije pouze potvrzenou kombinaci z veřejného dotazu formátu PRIVATE s plným JPEG 4000 × 3000 a jedním náhledem. Tato zkouška preferuje vstup stejného rozměru jako JPEG; nikdy nevolí nižší výstupní rozlišení. Žádné zapojení do editoru, funkce série, perzistence ani galerie. JPEG v plné velikosti vznikne v paměti, ověří se jeho rozměry a pro zobrazení se dekóduje jen zmenšený náhled.
+- [Camera2 reprocessing](https://developer.android.com/reference/android/hardware/camera2/CameraDevice#createReprocessCaptureRequest(android.hardware.camera2.TotalCaptureResult)): přesná dvojice snímku a výsledku snímače ze stejné relace, jen nejvýše čtyři držené obrazy, jeden požadavek ve zpracování. Vybraná dvojice musí být v paměti už v okamžiku stisku a nanejvýš 150 ms stará. Na porovnatelných hodinách musí být mezi stiskem a časem senzoru také nejvýše 150 ms. Bez vhodného snímku je pokus výslovně přeskočen; žádný snímek po stisku se nevydává za rychlý. Po selhání nebo časovém limitu se relace zavře; při odchodu se uvolní kamera, náhled, vstupní i výstupní zdroje.
+- **Fyzicky NOT RUN.** Úspěch skutečného zachycení vyžaduje reprocess požadavek, shodu timestampu vstupu, výsledku i JPEG, porovnatelné hodiny a čas snímače od −150 ms do 0 ms vůči stisku. Log `CraftPlanPrivateZsl` neobsahuje obraz. Na telefonu vyzkoušet nejméně tři záběry se stejným testovacím detailem, nejdřív v dobrém světle; hned po stisku telefonem pohnout a zkontrolovat, jestli dočasný náhled zobrazuje správný ostrý detail. Při neprůkazném výsledku zkontrolovat konkrétní důvod místo změny produkčního fotoaparátu. Potvrzený čas nezaručuje ostrost ani srovnatelnou kvalitu plného výstupu, metadata či bezpečnost integrace.
+
 ### M1 – fyzické porovnání ZSL řízeného zařízením, APK 233 (3. 12. 2026)
 
 Na Samsungu, zadní kamera, blesk vypnutý a shodný režim latence, byly přes USB přečteny výhradně diagnostické řádky z devíti úspěšně dokončených JPEG (3 + 3 + 3). Instalovaná verze 1233. [Podepsaná APK / Actions](https://github.com/zaplikj30-ui/CraftPlan/actions/runs/47125822936), [zdroj](https://github.com/zaplikj30-ui/CraftPlan/commit/042fe87b75253ecba799c6eb6c99cb63f676aacd).

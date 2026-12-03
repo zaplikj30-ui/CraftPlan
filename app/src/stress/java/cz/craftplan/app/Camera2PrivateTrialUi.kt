@@ -1,0 +1,152 @@
+package cz.craftplan.app
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.graphics.SurfaceTexture
+import android.view.Surface as AndroidSurface
+import android.view.TextureView
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+
+@Composable
+internal fun rememberPrivateTrialAction(): () -> Unit {
+    val context = LocalContext.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var open by remember { mutableStateOf(false) }
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
+        if (allowed) open = true else Toast.makeText(context, R.string.camera2_probe_permission, Toast.LENGTH_SHORT).show()
+    }
+    DisposableEffect(lifecycle) {
+        val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_STOP) open = false }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+    if (open) PrivateTrialDialog { open = false }
+    return {
+        if (context.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) open = true
+        else permission.launch(Manifest.permission.CAMERA)
+    }
+}
+
+@Composable
+internal fun PrivateTrialMenuItem(start: () -> Unit) {
+    DropdownMenuItem(text = { Text(stringResource(R.string.camera2_private_title)) }, onClick = start)
+}
+
+@Composable
+private fun PrivateTrialDialog(dismiss: () -> Unit) {
+    var trial: Camera2PrivateTrial? by remember { mutableStateOf(null) }
+    var ui by remember { mutableStateOf(PrivateTrialUi(PrivateTrialState.OPENING)) }
+    DisposableEffect(Unit) { onDispose { trial?.close(); trial = null } }
+    Dialog(onDismissRequest = dismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(Modifier.fillMaxSize()) {
+            Column(Modifier.safeDrawingPadding().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(stringResource(R.string.camera2_private_title), style = MaterialTheme.typography.titleLarge)
+                Text(stringResource(R.string.camera2_private_explain))
+                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    AndroidView(
+                        modifier = Modifier.aspectRatio(4f / 3f),
+                        factory = { context ->
+                            TextureView(context).also { view ->
+                                view.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                                    override fun onSurfaceTextureAvailable(texture: SurfaceTexture, width: Int, height: Int) {
+                                        trial?.close()
+                                        ui = PrivateTrialUi(PrivateTrialState.OPENING)
+                                        val displayDegrees = when (view.display?.rotation) {
+                                            AndroidSurface.ROTATION_90 -> 90
+                                            AndroidSurface.ROTATION_180 -> 180
+                                            AndroidSurface.ROTATION_270 -> 270
+                                            else -> 0
+                                        }
+                                        trial = Camera2PrivateTrial(context.applicationContext, texture, displayDegrees) { ui = it }
+                                            .also { it.start() }
+                                    }
+
+                                    override fun onSurfaceTextureSizeChanged(s: SurfaceTexture, w: Int, h: Int) = Unit
+                                    override fun onSurfaceTextureUpdated(s: SurfaceTexture) = Unit
+                                    override fun onSurfaceTextureDestroyed(s: SurfaceTexture): Boolean {
+                                        trial?.close()
+                                        trial = null
+                                        return true
+                                    }
+                                }
+                            }
+                        },
+                    )
+                    ui.bitmap?.let { bitmap ->
+                        Surface(Modifier.fillMaxSize()) {
+                            Image(bitmap.asImageBitmap(), stringResource(R.string.camera2_private_preview),
+                                Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+                        }
+                    }
+                }
+                val status = when (ui.state) {
+                    PrivateTrialState.OPENING -> R.string.camera2_private_opening
+                    PrivateTrialState.WARMING -> R.string.camera2_private_warming
+                    PrivateTrialState.READY -> R.string.camera2_private_ready
+                    PrivateTrialState.CAPTURING -> R.string.camera2_private_capturing
+                    PrivateTrialState.STALE -> R.string.camera2_private_stale
+                    PrivateTrialState.COMPLETE -> R.string.camera2_private_complete
+                    PrivateTrialState.UNVERIFIED -> R.string.camera2_private_unverified
+                    PrivateTrialState.UNAVAILABLE -> R.string.camera2_private_unavailable
+                }
+                Text(if (ui.state == PrivateTrialState.COMPLETE)
+                    stringResource(status, ui.sensorDeltaMs ?: 0L) else stringResource(status))
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    if (ui.bitmap != null) {
+                        Button(onClick = { ui = PrivateTrialUi(PrivateTrialState.READY) }) {
+                            Text(stringResource(R.string.camera2_private_retry))
+                        }
+                    } else {
+                        Button(
+                            enabled = ui.state == PrivateTrialState.READY || ui.state == PrivateTrialState.STALE,
+                            onClick = {
+                                trial?.let {
+                                    ui = PrivateTrialUi(PrivateTrialState.CAPTURING)
+                                    it.capture()
+                                }
+                            },
+                        ) { Text(stringResource(R.string.camera2_private_capture)) }
+                    }
+                    TextButton(onClick = dismiss) { Text(stringResource(R.string.camera2_private_close)) }
+                }
+            }
+        }
+    }
+}
