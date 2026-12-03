@@ -2,6 +2,12 @@
 
 ## Aktuální stav a další krok
 
+### M1 – fyzický dotaz Camera2 PRIVATE, APK 232 (3. 12. 2026)
+
+**PASS pro podporu konfigurace (hlášení z aplikace na Samsungu S24 Ultra).** Po spuštění Domů → Diagnostika → Test podpory Camera2 vlastník potvrdil kladný výsledek na obrazovce. V [kódu této diagnostiky](https://github.com/zaplikj30-ui/CraftPlan/blob/e713ef9c7fc90fbcc970b59b8584896979eda7f9/app/src/stress/java/cz/craftplan/app/Camera2SupportProbeUi.kt) vznikne tato hláška, pokud je nejméně jeden dotaz na plnohodnotnou PRIVATE kombinaci `SUPPORTED`; tomu v [dotazu](https://github.com/zaplikj30-ui/CraftPlan/blob/e713ef9c7fc90fbcc970b59b8584896979eda7f9/app/src/stress/java/cz/craftplan/app/Camera2SupportProbe.kt) předchází kladná kontrolní kombinace s JPEG 4000 × 3000. Konkrétní podporovaná vstupní velikost 4000 × 3000 nebo 4080 × 3060 (případně obě) není z této hlášky rozlišitelná: při pokusu o čtení přes USB nebylo dostupné autorizované zařízení. Nepřisuzujeme výsledek žádnému konkrétnímu vstupu bez řádku `CraftPlanCamera2`. [Podepsaná APK 232 / Actions](https://github.com/zaplikj30-ui/CraftPlan/actions/runs/47120647166).
+
+**NOT RUN pro zřízení reprocessing relace, zachycení dřívějšího snímku, rychlost, ostrost a metadata fotografie.** Test konfiguraci pouze dotazuje a nic nefotí. Kladný výsledek nevypovídá o `CONTROL_ENABLE_ZSL` a neodstraňuje dosavadní omezení průniku velikostí ve funkci C v CameraX. Doporučený další krok: samostatný nejmenší test klíče a A/B v běžném CameraX s měřením skutečného zachycení, pokud ho zařízení nabízí; pro případ potřeby zůstává doložená kandidátní cesta PRIVATE. YUV není nutné otevírat jen kvůli výsledku tohoto dotazu. Nejde o změnu běžného fotoaparátu ani uzavření M1.
+
 ### M1 – ZSL řízené zařízením: ověření zdrojů a plán měření (3. 12. 2026)
 
 - **Není to totéž co režim C.** Volitelné [`CONTROL_ENABLE_ZSL`](https://developer.android.com/reference/android/hardware/camera2/CaptureRequest#CONTROL_ENABLE_ZSL) dává zařízení pro `STILL_CAPTURE` možnost použít dřívější snímek. Nepotřebuje vstupní buffer spravovaný aplikací, ale ani hodnota `true` negarantuje dřívější expozici. Šablona `TEMPLATE_STILL_CAPTURE` může mít `true` i bez explicitního nastavení. Na Samsungu je z dřívějška doloženo PRIVATE i YUV reprocessing; **podpora tohoto samostatného klíče, jeho výchozí hodnota a efekt zatím NOT RUN**. Při kontrole USB nebylo dostupné autorizované zařízení. APK 232 měří pouze konfiguraci PRIVATE, nikoli tento klíč.
