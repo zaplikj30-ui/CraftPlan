@@ -153,6 +153,61 @@ class StorageRuntimeQaTest {
     }
 
     @Test
+    fun damagedConfirmedSnapshotRecoversPreviousWithoutOverwritingHead() = isolated {
+        val damaged = byteArrayOf(1, 2, 3)
+        val (a, b) = withDatabase { db ->
+            val repo = repository(db)
+            val a = initialRevision(repo)
+            val b = DocumentSave(a.version, 2, snapshot("0 mm"))
+            assertEquals(b.ack, repo.save(b))
+            assertRevision(db, b, 2)
+            RoomDocumentTransactions(db).write {
+                db.useWriterConnection { writer ->
+                    writer.usePrepared("""UPDATE document_revision SET snapshot = ?
+                        WHERE documentId = ? AND revisionId = ? AND saveOperationId = ?""") {
+                        it.bindBlob(1, damaged)
+                        it.bindText(2, SYNTHETIC_DOCUMENT_ID)
+                        it.bindText(3, b.targetId)
+                        it.bindText(4, b.operationId)
+                        assertFalse(it.step())
+                    }
+                    writer.usePrepared("SELECT changes()") {
+                        assertTrue(it.step())
+                        assertEquals(1L, it.getLong(0))
+                    }
+                }
+            }
+            a to b
+        }
+        // Recreate actual Room/SQLite and repository after corrupting only B's bytes.
+        withDatabase { db ->
+            val repo = repository(db)
+            suspend fun verifyUntouched() {
+                val dao = db.documents()
+                assertEquals(DocumentHead(SYNTHETIC_DOCUMENT_ID, b.base.storageGeneration,
+                    b.targetId, a.targetId), dao.head(SYNTHETIC_DOCUMENT_ID))
+                assertEquals(2L, dao.revisionCount(SYNTHETIC_DOCUMENT_ID))
+                assertRow(db, a)
+                val broken = checkNotNull(dao.operation(b.operationId))
+                assertArrayEquals(damaged, broken.snapshot)
+                assertEquals(sha256(SnapshotCodec.encode(b.snapshot)), broken.snapshotDigest)
+            }
+            val recovered = repo.open()
+            assertTrue(recovered.recovered)
+            assertFalse(recovered.recoveredFromMedia)
+            assertEquals(a.version, recovered.version)
+            assertEquals(a.snapshot, recovered.snapshot)
+            assertArrayEquals(photoBytes, recovered.photoBytes)
+            verifyUntouched()
+            val stale = DocumentSave(a.version, 3, snapshot("12,5 mm"))
+            val failure = failedSave { repo.save(stale) }
+            assertTrue(generateSequence<Throwable>(failure) { it.cause }.any { it is DocumentConflict })
+            assertAbsent(db, stale)
+            verifyUntouched()
+        }
+    }
+
+    @Test
     fun historicalSchemaMigratesAndPreservesBothExactRevisionsAndMedia() = isolated {
         val (a, b) = seedV1()
         withDatabase { db ->

@@ -24,7 +24,12 @@ import java.util.UUID
 
 internal enum class PhotoListStatus { LOADING, READY, FAILED }
 
-internal class PhotoEditorState(application: Application) : AndroidViewModel(application) {
+internal class PhotoEditorState(
+    application: Application,
+    private val syntheticRepositoryOverride: DocumentRepository?,
+) : AndroidViewModel(application) {
+    // The ordinary Android ViewModel factory still uses this constructor.
+    constructor(application: Application) : this(application, null)
     private val editorPreferences = EditorPreferences()
     val diagnosticPreferences get() = editorPreferences.preferences
     var currentPhoto by mutableStateOf<StoredPhoto?>(null)
@@ -72,6 +77,7 @@ internal class PhotoEditorState(application: Application) : AndroidViewModel(app
     }
 
     private val storage get() = AppDocumentStorage.get(getApplication())
+    private val syntheticRepository get() = syntheticRepositoryOverride ?: storage.synthetic
     private var importRefresh: Job? = null
     private var cameraRecoveryScanned = false
     private var confirmationAttempts by mutableStateOf(emptySet<ImportCandidate>())
@@ -115,7 +121,7 @@ internal class PhotoEditorState(application: Application) : AndroidViewModel(app
         viewModelScope.launch {
             try {
                 val (document, bitmap) = withContext(Dispatchers.IO) {
-                    val document = if (id == PhotoId.SYNTHETIC_WORKBENCH) storage.synthetic.open()
+                    val document = if (id == PhotoId.SYNTHETIC_WORKBENCH) syntheticRepository.open()
                     else storage.imports.open(id)
                     document to decodePhoto(document.photoBytes, document.snapshot.photo)
                 }
@@ -752,7 +758,7 @@ internal class PhotoEditorState(application: Application) : AndroidViewModel(app
                     val request = session.nextRequest() ?: break
                     try {
                         val ack = withContext(Dispatchers.IO) {
-                            if (request.snapshot.photo.id == PhotoId.SYNTHETIC_WORKBENCH) storage.synthetic.save(request)
+                            if (request.snapshot.photo.id == PhotoId.SYNTHETIC_WORKBENCH) syntheticRepository.save(request)
                             else storage.imports.save(request)
                         }
                         if (!session.acknowledge(ack)) {
