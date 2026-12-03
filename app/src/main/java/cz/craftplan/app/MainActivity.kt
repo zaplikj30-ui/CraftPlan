@@ -14,7 +14,10 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.snapshotFlow
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.withResumed
 import kotlinx.coroutines.launch
 
@@ -22,19 +25,23 @@ class MainActivity : ComponentActivity() {
     private val editorState by viewModels<PhotoEditorState>()
     private val systemCamera by lazy { SystemPhotoCamera(this, editorState) }
     // RAM-only: after Activity recreation do not automatically repeat an old destructive retake.
-    private var pendingCameraPermission: SystemCameraRequest? = null
+    private data class CameraPermissionRequest(val capture: SystemCameraRequest, val series: CameraSeriesSession?)
+    private var pendingCameraPermission: CameraPermissionRequest? = null
     private val systemCameraPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         val request = pendingCameraPermission
         pendingCameraPermission = null
         if (granted && request != null) {
             lifecycleScope.launch {
                 lifecycle.withResumed {
-                    if (!launchSystemPhoto(request)) {
+                    if (request.series !== editorState.cameraSeriesSession) return@withResumed
+                    if (!launchSystemPhoto(request.capture)) {
+                        if (request.series != null) editorState.stopCameraSeries()
                         Toast.makeText(this@MainActivity, R.string.camera_permission_retry, Toast.LENGTH_SHORT).show()
                     }
                 }
             }
         } else {
+            if (request?.series != null && request.series === editorState.cameraSeriesSession) editorState.stopCameraSeries()
             Toast.makeText(this, if (granted) R.string.camera_permission_retry
                 else R.string.camera_permission_denied, Toast.LENGTH_SHORT).show()
         }
@@ -48,15 +55,19 @@ class MainActivity : ComponentActivity() {
             editorState.importPreview?.candidate.takeIf { editorState.ordinaryCameraReview },
             editorState.nextCaptureQuality(),
         )
-        if (!matchesSystemPhotoRequest(request)) return
+        if (!matchesSystemPhotoRequest(request)) {
+            editorState.stopCameraSeries()
+            return
+        }
         if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
-            launchSystemPhoto(request)
+            if (!launchSystemPhoto(request)) editorState.stopCameraSeries()
         } else {
-            pendingCameraPermission = request
+            pendingCameraPermission = CameraPermissionRequest(request, editorState.cameraSeriesSession)
             try {
                 systemCameraPermission.launch(Manifest.permission.CAMERA)
             } catch (_: Exception) {
                 pendingCameraPermission = null
+                editorState.stopCameraSeries()
                 Toast.makeText(this, R.string.camera_permission_denied, Toast.LENGTH_SHORT).show()
             }
         }
@@ -76,7 +87,8 @@ class MainActivity : ComponentActivity() {
             Toast.makeText(this, R.string.camera_permission_denied, Toast.LENGTH_SHORT).show()
             return false
         }
-        val mode = if (editorState.cameraPreviewEnabled) CameraResultMode.CRAFTPLAN_PREVIEW
+        val mode = if (editorState.cameraSeriesType == PhotoCamera.PHONE || editorState.cameraPreviewEnabled)
+            CameraResultMode.CRAFTPLAN_PREVIEW
             else CameraResultMode.DIRECT_AFTER_SUCCESS
         editorState.requestCapture(request.quality) { id -> systemCamera.launch(id, mode) }
         return true
@@ -87,14 +99,31 @@ class MainActivity : ComponentActivity() {
             editorState.importPreview?.candidate.takeIf { editorState.ordinaryCameraReview },
             editorState.nextCaptureQuality(),
         )
-        if (!matchesSystemPhotoRequest(request)) return
+        if (!matchesSystemPhotoRequest(request)) {
+            editorState.stopCameraSeries()
+            return
+        }
         if (editorState.ordinaryCameraReview &&
             checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED
         ) {
+            editorState.stopCameraSeries()
             Toast.makeText(this, R.string.camera_permission_denied, Toast.LENGTH_SHORT).show()
             return
         }
         editorState.requestCapture(request.quality) { id -> systemCamera.launch(id, builtIn = true) }
+    }
+
+    private fun startCameraSeries(camera: PhotoCamera) {
+        if (pendingCameraPermission == null && editorState.startCameraSeries(camera)) requestSeriesCapture(camera)
+    }
+
+    private fun requestSeriesCapture(camera: PhotoCamera) {
+        if (camera == PhotoCamera.CRAFTPLAN) requestBuiltInPhoto() else requestSystemPhoto()
+    }
+
+    private fun stopWaitingForCamera() {
+        editorState.stopCameraSeries()
+        systemCamera.stopWaiting()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -104,13 +133,22 @@ class MainActivity : ComponentActivity() {
         editorState.diagnosticGripBounds = null
         editorState.diagnosticSharedGripBounds = null
         systemCamera.restore(savedInstanceState)
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                snapshotFlow { editorState.pendingSeriesCamera }.collect { camera ->
+                    if (camera != null && pendingCameraPermission == null && !isFinishing && !isDestroyed &&
+                        lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && editorState.takeSeriesContinuation(camera)
+                    ) requestSeriesCapture(camera)
+                }
+            }
+        }
         enableEdgeToEdge()
         setContent {
             val colors = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()
             MaterialTheme(colorScheme = colors) {
                 CraftPlan(
                     editorState, window, onCapture = ::requestSystemPhoto, onBuiltInCapture = ::requestBuiltInPhoto,
-                    onStopCameraWait = systemCamera::stopWaiting,
+                    onCameraSeries = ::startCameraSeries, onStopCameraWait = ::stopWaitingForCamera,
                 )
             }
         }
@@ -137,6 +175,8 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        val pendingSeries = pendingCameraPermission?.series
+        if (pendingSeries != null && pendingSeries === editorState.cameraSeriesSession) editorState.stopCameraSeries()
         systemCamera.unregister()
         super.onDestroy()
     }
@@ -173,6 +213,11 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        // Starting our camera naturally stops this Activity; that exact attempt can return.
+        // Ordinary backgrounding while reviewing/saving must not queue a future camera launch.
+        if (!isChangingConfigurations && editorState.captureInFlight == null && pendingCameraPermission == null) {
+            editorState.stopCameraSeries()
+        }
         editorState.setTestProbeForeground(false)
         // The explicitly launched document picker may cover the whole Activity.
         // Preserve only that bounded recording; ordinary backgrounding still stops it.

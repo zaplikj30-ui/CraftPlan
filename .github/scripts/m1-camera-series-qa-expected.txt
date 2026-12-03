@@ -1,0 +1,2 @@
+cz.craftplan.app.CameraSeriesRuntimeQaTest#eachCameraSeriesPersistsTwentyDistinctShots
+cz.craftplan.app.CameraSeriesRuntimeQaTest#retakeFailureRetryAndInterruptionProtectConfirmedShots

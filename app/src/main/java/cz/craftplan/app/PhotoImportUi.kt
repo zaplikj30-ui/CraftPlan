@@ -161,7 +161,8 @@ private fun CameraOptions(selected: PhotoCamera, select: (PhotoCamera) -> Unit) 
 
 @Composable
 internal fun PhotoImportControls(
-    state: PhotoEditorState, onCapture: () -> Unit, onBuiltInCapture: () -> Unit, onStopCameraWait: () -> Unit,
+    state: PhotoEditorState, onCapture: () -> Unit, onBuiltInCapture: () -> Unit,
+    onCameraSeries: (PhotoCamera) -> Unit, onStopCameraWait: () -> Unit,
 ) {
     val pickerContext = LocalContext.current
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -173,19 +174,37 @@ internal fun PhotoImportControls(
     BackHandler(enabled = state.cameraReviewHidden && !enabled) { }
     Text(stringResource(R.string.home_photo_add), Modifier.fillMaxWidth(),
         style = MaterialTheme.typography.titleMedium)
-    val canTakePhoto = enabled && state.captureInFlight == null &&
+    val seriesActive = state.cameraSeriesType != null
+    val canTakePhoto = enabled && !seriesActive && state.captureInFlight == null &&
         state.cameraPreviewId == null && state.importCandidate == null
     val currentQuality = state.oneShotCameraQuality ?: state.photoQualityPreferences.camera
     var cameraMenu by remember { mutableStateOf(false) }
     var firstChoice by rememberSaveable { mutableStateOf<PhotoCamera?>(null) }
-    fun launch(camera: PhotoCamera) {
-        if (camera == PhotoCamera.CRAFTPLAN) onBuiltInCapture() else onCapture()
+    var chooseForSeries by rememberSaveable { mutableStateOf(false) }
+    fun launch(camera: PhotoCamera, series: Boolean) {
+        if (series) onCameraSeries(camera)
+        else if (camera == PhotoCamera.CRAFTPLAN) onBuiltInCapture() else onCapture()
     }
-    Button(onClick = {
+    fun chooseOrLaunch(series: Boolean) {
         val camera = state.photoCamera
-        if (camera == null) firstChoice = PhotoCamera.CRAFTPLAN else launch(camera)
-    }, enabled = canTakePhoto, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+        if (camera == null) {
+            chooseForSeries = series
+            firstChoice = PhotoCamera.CRAFTPLAN
+        } else launch(camera, series)
+    }
+    Button(onClick = { chooseOrLaunch(series = false) }, enabled = canTakePhoto,
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
         Text(stringResource(R.string.photo_camera_shoot))
+    }
+    if (seriesActive) {
+        Text(stringResource(R.string.photo_camera_series_active))
+        TextButton(onClick = state::stopCameraSeries, enabled = enabled && state.captureInFlight == null) {
+            Text(stringResource(R.string.photo_camera_series_finish))
+        }
+    } else {
+        TextButton(onClick = { chooseOrLaunch(series = true) }, enabled = canTakePhoto) {
+            Text(stringResource(R.string.photo_camera_series_start))
+        }
     }
     FlowRow(
         Modifier.fillMaxWidth(), maxItemsInEachRow = 2,
@@ -234,8 +253,10 @@ internal fun PhotoImportControls(
                 Button(onClick = {
                     firstChoice = null
                     state.choosePhotoCamera(selected)
-                    launch(selected)
-                }, enabled = canTakePhoto) { Text(stringResource(R.string.photo_camera_shoot)) }
+                    launch(selected, chooseForSeries)
+                }, enabled = canTakePhoto) {
+                    Text(stringResource(if (chooseForSeries) R.string.photo_camera_series_start else R.string.photo_camera_shoot))
+                }
             },
             dismissButton = {
                 TextButton(onClick = { firstChoice = null }) { Text(stringResource(R.string.cancel_value)) }
@@ -260,7 +281,7 @@ internal fun PhotoImportControls(
         } finally {
             if (!launched) state.diagnostics.finishExternalImportPicker()
         }
-    }, enabled = enabled) {
+    }, enabled = enabled && !seriesActive) {
         Text(stringResource(R.string.import_photo))
     }
     Text(stringResource(R.string.home_photo_saved), Modifier.fillMaxWidth(),
@@ -273,7 +294,7 @@ internal fun PhotoImportControls(
     var listPage by rememberSaveable { mutableStateOf<String?>(null) }
     val listStatus = state.photoListStatus
     var listLayoutRecorded by remember(listStatus, state.diagnosticsRecording) { mutableStateOf(false) }
-    val listEnabled = enabled && listStatus != PhotoListStatus.LOADING
+    val listEnabled = enabled && !seriesActive && listStatus != PhotoListStatus.LOADING
 
     Button(
         onClick = { listPage = "saved" },
@@ -339,7 +360,7 @@ internal fun PhotoImportControls(
                         it.image.recycle()
                         true
                     } == true
-                if (available) {
+                if (available && state.cameraSeriesType == null) {
                     recoveryIndex = index
                     recoveryOpen = true
                 }
@@ -347,7 +368,7 @@ internal fun PhotoImportControls(
         }
     }
     LaunchedEffect(recoveryOpen, noReview, enabled, cases, listStatus, state.newPhotoFailed) {
-        if (recoveryOpen && noReview && enabled && listStatus == PhotoListStatus.READY && !state.newPhotoFailed) {
+        if (state.cameraSeriesType == null && recoveryOpen && noReview && enabled && listStatus == PhotoListStatus.READY && !state.newPhotoFailed) {
             val index = recoveryPageIndex(cases, null, recoveryIndex)
             if (index < 0) recoveryOpen = false
             else {
@@ -613,14 +634,26 @@ internal fun PhotoImportControls(
                     if (state.builtInCameraReview) onBuiltInCapture else onCapture) else null,
                 discard = if (canDiscard || pagingImport)
                     reviewAction(discardLabel, canDiscard && reviewEnabled) { confirmDiscard = true } else null,
-                confirm = reviewAction(confirmLabel, reviewEnabled && shown != null && !shown.sourceDamaged) {
+                confirm = reviewAction(
+                    if (state.seriesCameraReview && !state.retryingPhotoConfirmation) R.string.photo_camera_series_confirm
+                    else confirmLabel, reviewEnabled && shown != null && !shown.sourceDamaged,
+                ) {
                     if (shown != null && !shown.sourceDamaged) {
                         state.confirmImport(shown.candidate, PhotoConfirmation.EXPLICIT)
                     }
                 },
-                later = if (ordinary) null else reviewAction(R.string.photo_list_close, reviewEnabled) {
-                    recoveryOpen = false
-                    state.deferImport()
+                later = when {
+                    state.seriesCameraReview -> reviewAction(R.string.photo_camera_series_save_finish,
+                        reviewEnabled && shown != null && !shown.sourceDamaged) {
+                        if (shown != null && !shown.sourceDamaged) {
+                            state.confirmImport(shown.candidate, PhotoConfirmation.EXPLICIT, continueSeries = false)
+                        }
+                    }
+                    ordinary -> null
+                    else -> reviewAction(R.string.photo_list_close, reviewEnabled) {
+                        recoveryOpen = false
+                        state.deferImport()
+                    }
                 },
             )
         }

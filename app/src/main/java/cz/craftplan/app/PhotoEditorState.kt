@@ -27,6 +27,7 @@ internal enum class PhotoListStatus { LOADING, READY, FAILED }
 internal class PhotoEditorState(
     application: Application,
     private val syntheticRepositoryOverride: DocumentRepository?,
+    private val documentStorageOverride: DocumentStorage? = null,
 ) : AndroidViewModel(application) {
     // The ordinary Android ViewModel factory still uses this constructor.
     constructor(application: Application) : this(application, null)
@@ -76,7 +77,7 @@ internal class PhotoEditorState(
         importDiagnostic = null
     }
 
-    private val storage get() = AppDocumentStorage.get(getApplication())
+    private val storage get() = documentStorageOverride ?: AppDocumentStorage.get(getApplication())
     private val syntheticRepository get() = syntheticRepositoryOverride ?: storage.synthetic
     private var importRefresh: Job? = null
     private var cameraRecoveryScanned = false
@@ -330,16 +331,56 @@ internal class PhotoEditorState(
         importPreview?.quality.takeIf { ordinaryCameraReview }, oneShotCameraQuality,
     )
 
+    private var cameraSeries by mutableStateOf<CameraSeriesSession?>(null)
+    private var readySeries by mutableStateOf<CameraSeriesSession?>(null)
+    val cameraSeriesSession get() = cameraSeries
+    val cameraSeriesType get() = cameraSeries?.camera
+    val pendingSeriesCamera get() = readySeries?.camera
+    val seriesCameraReview get() = cameraPreviewId?.let { cameraSeries?.matches(it) } == true && ordinaryCameraReview
+
+    fun startCameraSeries(camera: PhotoCamera): Boolean {
+        if (cameraSeries != null || importBusy || openingPhoto || photo != null ||
+            captureInFlight != null || cameraPreviewId != null || importCandidate != null
+        ) return false
+        suppressAutomaticRecovery()
+        cameraSeries = CameraSeriesSession(camera)
+        return true
+    }
+
+    fun stopCameraSeries() {
+        readySeries = null
+        cameraSeries = null
+    }
+
+    fun takeSeriesContinuation(camera: PhotoCamera): Boolean {
+        val session = readySeries ?: return false
+        if (session !== cameraSeries || importBusy || openingPhoto || photo != null ||
+            captureInFlight != null || cameraPreviewId != null || importCandidate != null ||
+            !session.take(camera)
+        ) return false
+        readySeries = null
+        return true
+    }
+
     fun requestCapture(quality: PhotoQuality, launch: (PhotoId) -> Unit) {
         if (captureInFlight != null) return
         val previous = cameraPreviewId
         val preview = importPreview
         val ordinary = ordinaryCameraReview && !retryingPhotoConfirmation
+        if (readySeries != null) return // Only an explicitly consumed continuation may reserve another attempt.
+        val series = cameraSeries?.takeIf { previous == null || it.matches(previous) }
         var id: PhotoId? = null
         runImport(StoragePhase.CAMERA_CAPTURE, after = {
-            id?.let {
+            val prepared = id
+            if (prepared == null) {
+                if (series != null && series === cameraSeries) stopCameraSeries()
+            } else if (series != null && (series !== cameraSeries || importDiagnostic != null)) {
+                if (series === cameraSeries) stopCameraSeries()
+                cameraLaunchFailed(prepared, "CAMERA_CAPTURE / SERIES_INTERRUPTED")
+            } else {
                 if (previous == null) oneShotCameraQuality = null
-                launch(it)
+                series?.bind(prepared)
+                launch(prepared)
             }
         }) {
             if (previous != null) {
@@ -357,6 +398,7 @@ internal class PhotoEditorState(
     }
 
     fun cameraLaunchFailed(id: PhotoId, code: String) {
+        if (cameraSeries?.matches(id) == true) stopCameraSeries()
         runImport(StoragePhase.CAMERA_CAPTURE) {
             withContext(Dispatchers.IO) {
                 revokeCameraOutput(getApplication(), id)
@@ -367,6 +409,7 @@ internal class PhotoEditorState(
     }
 
     fun interruptedBuiltInCapture(writeFailed: Boolean) {
+        stopCameraSeries()
         // A canceled Activity result does not prove CameraX finished writing.
         // Keep the reserved output for the existing recovery flow.
         if (writeFailed) {
@@ -380,9 +423,14 @@ internal class PhotoEditorState(
         private set
 
     fun cameraResult(id: PhotoId, success: Boolean, mode: CameraResultMode, builtIn: Boolean) {
+        val series = cameraSeries?.takeIf { it.matches(id) }
+        if (series != null && (!success || (series.camera == PhotoCamera.CRAFTPLAN) != builtIn)) {
+            stopCameraSeries()
+        }
         try {
             revokeCameraOutput(getApplication(), id)
         } catch (error: Exception) {
+            if (series != null) stopCameraSeries()
             reportCameraError(error)
             refreshImports()
             return
@@ -392,7 +440,8 @@ internal class PhotoEditorState(
                 withContext(Dispatchers.IO) { storage.imports.finishCanceledCapture(id) }
             }
         } else if (cameraPreviewId == null && importCandidate == null) {
-            loadCameraResult(id, mode, fresh = true, builtIn = builtIn)
+            loadCameraResult(id, if (series != null) CameraResultMode.CRAFTPLAN_PREVIEW else mode,
+                fresh = true, builtIn = builtIn)
         }
     }
 
@@ -417,6 +466,7 @@ internal class PhotoEditorState(
                     throw error
                 } catch (error: Exception) {
                     if (fresh) {
+                        if (cameraSeries?.matches(id) == true) stopCameraSeries()
                         // This was a new addition, not a save of an accepted photo.
                         // Preserve uncertain sources on disk without requiring technical inspection.
                         clearImportPreview()
@@ -560,6 +610,7 @@ internal class PhotoEditorState(
 
     fun deferImport() {
         if (importBusy) return
+        stopCameraSeries()
         // Consume the automatic offer before clearing the review. The pending
         // candidate is still available manually and on the next fresh session.
         suppressAutomaticRecovery()
@@ -607,18 +658,29 @@ internal class PhotoEditorState(
         }
     }
 
-    fun confirmImport(displayed: ImportCandidate, confirmation: PhotoConfirmation) {
+    fun confirmImport(
+        displayed: ImportCandidate, confirmation: PhotoConfirmation, continueSeries: Boolean = true,
+    ) {
         val preview = importPreview?.takeIf { it.candidate == displayed && !it.sourceDamaged } ?: return
         require(confirmation != PhotoConfirmation.AUTOMATIC)
         val source = selectedCaptureSource
         val timing = diagnostics.beginPhotoImportTiming()
-        runImport(StoragePhase.REVISION_CONFIRM, timing = timing) {
-            saveConfirmedPreview(preview, confirmation, source, timing)
+        val series = cameraSeries?.takeIf { seriesCameraReview && it.matches(displayed.photoId) }
+        var savedForSeries = false
+        runImport(StoragePhase.REVISION_CONFIRM, after = {
+            if (savedForSeries && series != null && series === cameraSeries) {
+                if (continueSeries && importDiagnostic == null && series.confirm(displayed.photoId)) readySeries = series
+                else stopCameraSeries()
+            }
+        }, timing = timing) {
+            saveConfirmedPreview(preview, confirmation, source, timing, series != null)
+            savedForSeries = series != null
         }
     }
 
     private suspend fun saveConfirmedPreview(
         preview: ImportPreview, confirmation: PhotoConfirmation, source: CaptureSource?, timing: PhotoImportTiming?,
+        stayOnHome: Boolean = false,
     ) {
         confirmationAttempts = confirmationAttempts + preview.candidate
         val (document, bitmap) = try {
@@ -630,7 +692,9 @@ internal class PhotoEditorState(
                 check(stored.id == preview.candidate.photoId && stored.quality == preview.quality.storedName &&
                     (stored.sourceSha256 ?: stored.sha256) == preview.candidate.digest)
                 // A previously decoded bitmap is reusable only if it represents these same verified bytes.
-                val image = if (stored == preview.photo) preview.bitmap else decodePhoto(saved.photoBytes, stored)
+                check(!saved.recovered && saved.version.revisionId != null)
+                val image = if (stayOnHome) null
+                    else if (stored == preview.photo) preview.bitmap else decodePhoto(saved.photoBytes, stored)
                 saved to image
             }
         } catch (error: CancellationException) {
@@ -649,7 +713,7 @@ internal class PhotoEditorState(
         confirmationAttempts = confirmationAttempts - preview.candidate
         diagnostics.photoPublication(timing, document.snapshot.photo)
         clearImportPreview()
-        enterEditor(document, bitmap)
+        if (!stayOnHome) enterEditor(document, checkNotNull(bitmap))
     }
 
     fun discardImport(candidate: ImportCandidate) {
@@ -657,6 +721,7 @@ internal class PhotoEditorState(
         val capture = cameraPreviewId
         if (capture != null && !ordinaryCameraReview) return
         if (capture == null && importPreview == null && !canDiscardFailedImport) return
+        if (capture != null && cameraSeries?.matches(capture) == true && !importBusy) stopCameraSeries()
         runImport(if (capture == null) StoragePhase.IMPORT_STAGE else StoragePhase.CAMERA_CAPTURE) {
             withContext(Dispatchers.IO) {
                 if (capture != null) {

@@ -139,7 +139,7 @@ internal fun EditorDialogStatusBarEffect(hidden: Boolean) {
 @Composable
 internal fun CraftPlan(
     editorState: PhotoEditorState, window: Window, onCapture: () -> Unit,
-    onBuiltInCapture: () -> Unit, onStopCameraWait: () -> Unit,
+    onBuiltInCapture: () -> Unit, onCameraSeries: (PhotoCamera) -> Unit, onStopCameraWait: () -> Unit,
 ) {
     val photo = editorState.photo
     val photoOpen = photo != null
@@ -305,7 +305,7 @@ internal fun CraftPlan(
                     }
                 }
                 if (BuildConfig.ENABLE_STRESS_TOOLS) DiagnosticsOverlay(editorState)
-                PhotoImportControls(editorState, onCapture, onBuiltInCapture, onStopCameraWait)
+                PhotoImportControls(editorState, onCapture, onBuiltInCapture, onCameraSeries, onStopCameraWait)
                 TextButton(onClick = { toolsExpanded = !toolsExpanded }) {
                     Text(stringResource(if (toolsExpanded) R.string.home_tools_close else R.string.home_tools_open))
                 }

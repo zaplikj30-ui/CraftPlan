@@ -282,4 +282,9 @@
     <string name="ink_retry">Zopakovat rozpoznání</string>
     <string name="ink_discard">Zahodit rukopis</string>
     <string name="ink_discard_question">Zahodit dosud nerozpoznané tahy? Již zadaný text zůstane zachován.</string>
+    <string name="photo_camera_series_start">Fotit sérii</string>
+    <string name="photo_camera_series_active">Sériové focení</string>
+    <string name="photo_camera_series_finish">Ukončit sérii</string>
+    <string name="photo_camera_series_save_finish">Uložit a skončit</string>
+    <string name="photo_camera_series_confirm">Uložit a fotit dál</string>
 </resources>
