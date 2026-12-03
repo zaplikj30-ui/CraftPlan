@@ -2,6 +2,8 @@
 
 ## Aktuální stav a další krok
 
+**UI-only QA (3. 12. 2026).** GO vlastníka pro jediný opravený UI scénář: `[test m1 save ui]` → `--save-ui-qa`, čistý Gradle home, strict classpath, dočasný debug/test build, čerstvý API35 emulátor, přesný JUnit gate; pouze report, žádné vydání APK ani opakování OS kill. Runtime zatím NOT RUN.
+
 ### Storage QA M1 – oprava jediného neúspěšného UI testu (3. 12. 2026)
 
 - **Důkaz.** Běh 47004960713 zaznamenal `UI_EXIT=1`, `KILL_EXIT=0` a společný timeout při první chybě B. Z jeho historických výstupů nelze vyčíst samostatný stav zápisu, platnost triggeru a viditelnost uzlů. V připnutém Compose UI 1.13.0 poskytovatel virtuálních uzlů nepřepisuje `findAccessibilityNodeInfosByText`; ověřeno v bytecode. AndroidX Core výchozí metodou vrací `null`. Původní vyhledávání tedy nemohlo spolehlivě najít Compose text.
