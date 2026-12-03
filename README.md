@@ -2,6 +2,12 @@
 
 ## Aktuální stav a další krok
 
+### Srovnání se Secure Camera (GrapheneOS)
+
+- [Ověřený zdroj Secure Camera](https://github.com/GrapheneOS/Camera/blob/040abf703521b76d73237bcc3ee8a0d5e171998a/app/src/main/java/app/grapheneos/camera/CamConfig.kt#L1667-L1672): při přednosti ostření zvolí CameraX MAXIMIZE_QUALITY, při zvolené rychlé spoušti bez OEM rozšíření CameraX ZSL, jinak MINIMIZE_LATENCY. Nejde o nový algoritmus předstiskového zachycení; CraftPlan už tyto tři režimy použil ve výchozí cestě a ve zkušebních B/C. Secure Camera snímek přijímá v paměti a má vlastní ukládání; není důkaz, že je proto rychlejší samotná expozice.
+- Referenční měření CraftPlanu na Samsungu: A ≈ 499 ms, B ≈ 203 ms do hlášeného začátku expozice (za pohybu pořád máz), C ≈ 225 ms v odlišné malé sadě bez potvrzeného předstiskového snímku. **NOT RUN:** Secure Camera na stejném Samsungu; případně jen jako nezávislý benchmark s vypnutým bleskem a srovnatelným plným rozlišením, ne jako další implementace naslepo.
+- Zatím ponechat standardní CameraX, neposouvat prototyp Camera2 do výchozího režimu ani nesnižovat kvalitu. Evidenční změna, bez kódu a sestavení.
+
 ### APK 240 – fyzická zkouška a otevřené problémy (Samsung)
 
 - Ověřená podepsaná aktualizace 239 → 240 přes USB bez odinstalování. [Sestavení 240](https://github.com/zaplikj30-ui/CraftPlan/actions/runs/47213855220) PASS.
