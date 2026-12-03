@@ -2,6 +2,12 @@
 
 ## Aktuální stav a další krok
 
+### M1 – srovnávací zkouška ZSL zařízení ve stávající CameraX (3. 12. 2026)
+
+- Schválený zkušební režim v nastavení vestavěného fotoaparátu: **ZSL zařízení · výchozí / vypnuto / zapnuto**. Všechny tři používají stejný režim latence CameraX, stejné nastavení streamů a JPEG 100, bez aplikačního bufferu. Mění se pouze žádost `CONTROL_ENABLE_ZSL`: bez přepsání šablony / `false` / `true`. Mód je nepersistentní a dostupný jen ve zkušební sestavě s deklarovaným klíčem, bez blesku a svítilny. Při chybě navázání či konfigurace relace se vrátí původní režim. Výstupní rozlišení se cíleně nesnižuje a nemění se metadata, staging, potvrzení ani ROZ-28. Produkční výchozí chování zůstává stejné.
+- Domovský **Test podpory Camera2** nově loguje výchozí hodnotu `stillTemplateZsl` bez odeslání požadavku na snímek. `CraftPlanShutter` u reálného testovacího snímku odděluje zadanou a vrácenou hodnotu, `isReprocess`, skutečný čas snímače vůči stisku jen s hodinami REALTIME, hlášený start a dokončení JPEG. Chybějící údaje nejsou důkazem nulového zpoždění; samotná hodnota ZSL ani potvrzený zápis nepotvrzují ostrost.
+- **Fyzicky NOT RUN.** Použít neveřejnou testovací scénu s jemným detailem, stejný objektiv/zoom a stejné osvětlení; několikrát vystřídat režimy za denního světla a v šeru, hned po stisku shodně pohnout telefonem. Porovnat skutečnou kompozici, ostrost, JPEG rozměry a samostatně čas snímače, pokud je porovnatelný. Případná změna běžného režimu až po prokázaném přínosu bez regrese kvality a bezpečnosti. Pokud žádný přínos, prověřit samostatně potvrzenou cestu PRIVATE, ne zavádět pevné výjimky pro Samsung.
+
 ### M1 – fyzický dotaz Camera2 PRIVATE, APK 232 (3. 12. 2026)
 
 **Doplnění po opětovném připojení USB.** Dva shodné řádky z diagnostiky `CraftPlanCamera2` ověřily: JPEG **4000 × 3000**, náhled **1440 × 1080**, kontrolní kombinace **SUPPORTED**, vstupy PRIVATE **4000 × 3000 i 4080 × 3060 oba SUPPORTED**. Předchozí nejasnost, který vstup prošel, je tím odstraněna.

@@ -62,6 +62,11 @@
     <string name="camera_x_shutter_trial_buffered">C – snímek z vyrovnávací paměti, bez blesku</string>
     <string name="camera_x_shutter_trial_buffered_fallback">C není dostupné, používá se původní režim</string>
     <string name="camera_x_shutter_trial_buffered_unavailable">C vyžaduje kompatibilní vstupní velikost kamery a vypnutý blesk.</string>
+    <string name="camera_x_device_zsl_default">ZSL zařízení · výchozí</string>
+    <string name="camera_x_device_zsl_off">ZSL zařízení · vypnuto</string>
+    <string name="camera_x_device_zsl_on">ZSL zařízení · zapnuto</string>
+    <string name="camera_x_device_zsl_unavailable">ZSL zařízení vyžaduje podporovaný fotoaparát a vypnutý blesk.</string>
+    <string name="camera_x_device_zsl_fallback">ZSL zařízení není aktivní; používá se původní režim.</string>
     <string name="camera_x_shutter_trial_change">Přepnout režim měření spouště</string>
     <string name="camera_x_orientation_diagnostics_toggle">Diagnostika orientace</string>
     <string name="camera_x_orientation_diagnostics">Diagnostika náhledu (ms, V/A: displej, velikost v px, stream: živý obraz)</string>

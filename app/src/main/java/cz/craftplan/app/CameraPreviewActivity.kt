@@ -24,6 +24,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.camera.camera2.interop.Camera2Interop
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.camera2.interop.camera2Interop
 import androidx.camera.camera2.interop.cameraCharacteristics
@@ -255,6 +256,7 @@ class CameraPreviewActivity : ComponentActivity() {
 
     private fun takePhoto(
         capture: ImageCapture, mirrored: Boolean, trial: CameraShutterTrial, buffered: BufferedCaptureProbe?,
+        deviceZsl: DeviceZslCaptureProbe?,
     ) {
         val pressed = if (trial != CameraShutterTrial.OFF) SystemClock.elapsedRealtimeNanos() else null
         val timing = pressed?.let(::CameraShutterTiming)
@@ -267,6 +269,7 @@ class CameraPreviewActivity : ComponentActivity() {
         fun deliver(code: Int) {
             val completedNs = timing?.let { SystemClock.elapsedRealtimeNanos() }
             val reprocess = buffered?.finish()
+            val deviceEvidence = deviceZsl?.finish()
             lease?.close()
             if (!shutter.complete() || isDestroyed || isFinishing) return
             if (timing != null && completedNs != null) {
@@ -278,7 +281,10 @@ class CameraPreviewActivity : ComponentActivity() {
                         (reprocess?.let {
                             " reprocess=${if (it.confirmed) "confirmed" else "unconfirmed"}" +
                                 " sensorMinusPressNs=${it.sensorMinusPressNs}"
-                        } ?: ""))
+                        } ?: "") +
+                        (if (deviceZsl == null) "" else
+                            " requestZsl=${deviceEvidence?.requestZsl} resultZsl=${deviceEvidence?.resultZsl}" +
+                                " deviceReprocess=${deviceEvidence?.reprocess} deviceSensorMinusPressNs=${deviceEvidence?.sensorMinusPressNs}"))
             }
             setResult(code)
             finish()
@@ -288,7 +294,10 @@ class CameraPreviewActivity : ComponentActivity() {
             val target = CameraCaptureStore.unusedOutputFile(filesDir, attempt)
             val metadata = ImageCapture.Metadata().apply { isReversedHorizontal = mirrored }
             val output = ImageCapture.OutputFileOptions.Builder(target).setMetadata(metadata).build()
-            if (buffered != null && pressed != null) buffered.begin(pressed)
+            if (pressed != null) {
+                buffered?.begin(pressed)
+                deviceZsl?.begin(pressed)
+            }
             timing?.submitted(SystemClock.elapsedRealtimeNanos())
             capture.takePicture(output,
                 ContextCompat.getMainExecutor(this), object : ImageCapture.OnImageSavedCallback {
@@ -357,6 +366,8 @@ class CameraPreviewActivity : ComponentActivity() {
         var boundCamera by remember { mutableStateOf<Camera?>(null) }
         var imageCapture by remember { mutableStateOf<ImageCapture?>(null) }
         var bufferedProbe by remember { mutableStateOf<BufferedCaptureProbe?>(null) }
+        var deviceProbe by remember { mutableStateOf<DeviceZslCaptureProbe?>(null) }
+        var boundDeviceTrial by remember { mutableStateOf<CameraShutterTrial?>(null) }
         var active by remember { mutableStateOf(false) }
         var failed by remember { mutableStateOf(false) }
         var streaming by remember { mutableStateOf(false) }
@@ -489,23 +500,37 @@ class CameraPreviewActivity : ComponentActivity() {
         }
         var bufferedRejected by remember(readyProvider, selector) { mutableStateOf(false) }
         val bufferedSupported = bufferedInfo != null && !bufferedRejected
+        val inspectDeviceZsl = BuildConfig.ENABLE_STRESS_TOOLS && (settingsOpen || shutterTrial.isDeviceZslTrial)
+        val deviceZslInfo = remember(readyProvider, selector, inspectDeviceZsl) {
+            if (inspectDeviceZsl && readyProvider != null) runCatching {
+                readyProvider.getCameraInfo(selector).takeIf { info ->
+                    info.cameraCharacteristics.availableCaptureRequestKeys?.contains(CaptureRequest.CONTROL_ENABLE_ZSL) == true
+                }
+            }.getOrNull() else null
+        }
+        var deviceZslRejected by remember(readyProvider, selector) { mutableStateOf(false) }
+        val deviceZslSupported = deviceZslInfo != null && !deviceZslRejected
         val flashOff = flashMode == ImageCapture.FLASH_MODE_OFF
-        val effectiveTrial = shutterTrial.effective(bufferedSupported, flashOff, torchOn || torchPending)
+        val effectiveTrial = shutterTrial.effective(bufferedSupported, flashOff, torchOn || torchPending, deviceZslSupported)
         val shutterMode = when (effectiveTrial) {
-            CameraShutterTrial.LATENCY -> ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY
+            CameraShutterTrial.LATENCY, CameraShutterTrial.DEVICE_DEFAULT, CameraShutterTrial.DEVICE_OFF,
+            CameraShutterTrial.DEVICE_ON -> ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY
             CameraShutterTrial.BUFFERED -> ImageCapture.CAPTURE_MODE_ZERO_SHUTTER_LAG
             else -> ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY
         }
         val usingBuffered = effectiveTrial == CameraShutterTrial.BUFFERED
+        val deviceTrial = effectiveTrial.takeIf { it.isDeviceZslTrial }
+        val noFlashTrial = usingBuffered || deviceTrial != null
         if (readyProvider != null) {
-            DisposableEffect(readyProvider, preview, shutterMode) {
+            DisposableEffect(readyProvider, preview, shutterMode, deviceTrial) {
                 val resolutions = ResolutionSelector.Builder()
                     .setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
                     .build()
                 val previewOutput = Preview.Builder().setResolutionSelector(resolutions).build()
                 val probe = if (usingBuffered) BufferedCaptureProbe() else null
-                val realtimeClock = probe != null && runCatching {
-                    checkNotNull(bufferedInfo).cameraCharacteristics
+                val deviceCaptureProbe = if (deviceTrial != null) DeviceZslCaptureProbe() else null
+                val realtimeClock = (probe != null || deviceCaptureProbe != null) && runCatching {
+                    checkNotNull(if (probe != null) bufferedInfo else deviceZslInfo).cameraCharacteristics
                         .get(CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE) ==
                         CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME
                 }.getOrDefault(false)
@@ -514,13 +539,23 @@ class CameraPreviewActivity : ComponentActivity() {
                     .setFlashMode(flashMode)
                     .apply {
                         effectiveTrial.jpegQualityOverride?.let { setJpegQuality(it) }
-                        if (probe != null) camera2Interop {
+                        deviceTrial?.deviceZslRequest?.let {
+                            Camera2Interop.Extender(this).setCaptureRequestOption(CaptureRequest.CONTROL_ENABLE_ZSL, it)
+                        }
+                        if (probe != null || deviceCaptureProbe != null) camera2Interop {
                             setStillCaptureCallback(mainExecutor, object : CameraCaptureSession.CaptureCallback() {
                                 override fun onCaptureCompleted(
                                     session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult,
                                 ) {
-                                    if (request.isReprocess) probe.recordReprocess(
+                                    if (request.isReprocess) probe?.recordReprocess(
                                         result.get(CaptureResult.SENSOR_TIMESTAMP), realtimeClock,
+                                    )
+                                    if (deviceCaptureProbe != null) deviceCaptureProbe.record(
+                                        request.get(CaptureRequest.CONTROL_ENABLE_ZSL),
+                                        result.get(CaptureResult.CONTROL_ENABLE_ZSL), request.isReprocess,
+                                        result.get(CaptureResult.SENSOR_TIMESTAMP), realtimeClock,
+                                        request.get(CaptureRequest.CONTROL_CAPTURE_INTENT) ==
+                                            CaptureRequest.CONTROL_CAPTURE_INTENT_STILL_CAPTURE,
                                     )
                                 }
                             })
@@ -545,12 +580,17 @@ class CameraPreviewActivity : ComponentActivity() {
                     if (usingBuffered) {
                         bufferedRejected = true
                         Log.i(CAMERA_SHUTTER_TRIAL_TAG, "buffered bind rejected; using baseline")
+                    } else if (deviceTrial != null) {
+                        deviceZslRejected = true
+                        Log.i(CAMERA_SHUTTER_TRIAL_TAG, "device zsl bind rejected; using baseline")
                     } else failed = true
                     null
                 }
                 boundCamera = camera
                 imageCapture = if (camera != null) capture else null
                 bufferedProbe = if (camera != null) probe else null
+                deviceProbe = if (camera != null) deviceCaptureProbe else null
+                boundDeviceTrial = if (camera != null) deviceTrial else null
                 val cameraInfo = camera?.cameraInfo
                 recordPreviewEvent(if (camera != null) "bind" else "bind-failed")
                 val streamObserver = Observer<PreviewView.StreamState> { value ->
@@ -561,12 +601,12 @@ class CameraPreviewActivity : ComponentActivity() {
                     recordPreviewEvent("stream")
                 }
                 val configObserver = Observer<CameraState> { state ->
-                    if (usingBuffered && !writing && !bufferedRejected && active &&
-                        boundCamera === camera && state.error?.code == CameraState.ERROR_STREAM_CONFIG
+                    if (noFlashTrial && !writing && active && boundCamera === camera &&
+                        state.error?.code == CameraState.ERROR_STREAM_CONFIG
                     ) {
                         streaming = false
-                        bufferedRejected = true
-                        Log.i(CAMERA_SHUTTER_TRIAL_TAG, "buffered stream configuration rejected; using baseline")
+                        if (usingBuffered) bufferedRejected = true else deviceZslRejected = true
+                        Log.i(CAMERA_SHUTTER_TRIAL_TAG, "shutter experiment stream rejected; using baseline")
                     }
                 }
                 val torchObserver = Observer<Int> { value -> torchOn = value == TorchState.ON }
@@ -580,7 +620,7 @@ class CameraPreviewActivity : ComponentActivity() {
                 lifecycle.addObserver(focusLifecycle)
                 preview.previewStreamState.observe(owner, streamObserver)
                 cameraInfo?.torchState?.observe(owner, torchObserver)
-                if (usingBuffered) cameraInfo?.cameraState?.observe(owner, configObserver)
+                if (noFlashTrial) cameraInfo?.cameraState?.observe(owner, configObserver)
                 cameraInfo?.zoomState?.observe(owner, zoomObserver)
 
                 val gestureCleanup = if (camera == null) null else attachPreviewGestures(
@@ -595,6 +635,8 @@ class CameraPreviewActivity : ComponentActivity() {
                     boundCamera = null
                     imageCapture = null
                     bufferedProbe = null
+                    deviceProbe = null
+                    boundDeviceTrial = null
                     streaming = false
                     hasFlash = false
                     torchOn = false
@@ -606,7 +648,7 @@ class CameraPreviewActivity : ComponentActivity() {
                     lifecycle.removeObserver(focusLifecycle)
                     preview.previewStreamState.removeObserver(streamObserver)
                     cameraInfo?.torchState?.removeObserver(torchObserver)
-                    if (usingBuffered) cameraInfo?.cameraState?.removeObserver(configObserver)
+                    if (noFlashTrial) cameraInfo?.cameraState?.removeObserver(configObserver)
                     cameraInfo?.zoomState?.removeObserver(zoomObserver)
                     if (readyProvider.isBound(session)) readyProvider.unbind(session)
                     previewOutput.setSurfaceProvider(null)
@@ -725,10 +767,10 @@ class CameraPreviewActivity : ComponentActivity() {
                     else -> CameraGlyph.FLASH_OFF
                 },
                 enabled = capture != null && active && streaming && !failed && hasFlash &&
-                    !torchOn && !torchPending && !writing && !usingBuffered,
+                    !torchOn && !torchPending && !writing && !noFlashTrial,
                 onClick = {
                     if (capture != null && imageCapture === capture && active && streaming && !failed &&
-                        hasFlash && !torchOn && !torchPending && !writing && !usingBuffered
+                        hasFlash && !torchOn && !torchPending && !writing && !noFlashTrial
                     ) {
                         val next = when (flashMode) {
                             ImageCapture.FLASH_MODE_OFF -> ImageCapture.FLASH_MODE_ON
@@ -749,7 +791,7 @@ class CameraPreviewActivity : ComponentActivity() {
         // Continuous lighting is a separate, explicitly enabled tool; never the flash toggle.
         val onTorchChange: (Boolean) -> Unit = { next ->
             if (camera != null && boundCamera === camera && capture != null && active && streaming &&
-                !failed && hasFlash && !torchPending && !writing && !usingBuffered && next != torchOn
+                !failed && hasFlash && !torchPending && !writing && !noFlashTrial && next != torchOn
             ) {
                 torchPending = true
                 try {
@@ -795,11 +837,11 @@ class CameraPreviewActivity : ComponentActivity() {
             )
         }
         val captureEnabled = capture != null && active && streaming && !failed && !torchPending && !writing &&
-            captureQuality != null && !qualityWriting && capture.captureMode == shutterMode
+            captureQuality != null && !qualityWriting && capture.captureMode == shutterMode && boundDeviceTrial == deviceTrial
         val captureFromEitherShutter: () -> Unit = {
             if (capture != null && imageCapture === capture && active && streaming &&
-                !failed && !torchPending && !writing && capture.captureMode == shutterMode
-            ) takePhoto(capture, mirrored = !facingBack, trial = effectiveTrial, buffered = bufferedProbe)
+                !failed && !torchPending && !writing && capture.captureMode == shutterMode && boundDeviceTrial == deviceTrial
+            ) takePhoto(capture, mirrored = !facingBack, trial = effectiveTrial, buffered = bufferedProbe, deviceZsl = deviceProbe)
         }
         val shutterButton: @Composable () -> Unit = {
             CameraIconButton(
@@ -1002,19 +1044,21 @@ class CameraPreviewActivity : ComponentActivity() {
                 },
                 torchOn = torchOn,
                 torchEnabled = camera != null && active && streaming && !failed && hasFlash &&
-                    !torchPending && !writing && !usingBuffered,
+                    !torchPending && !writing && !noFlashTrial,
                 onTorchChange = onTorchChange,
                 saving = settingsSaving,
                 error = settingsError,
                 previewEvents = previewEvents,
                 shutterTrial = shutterTrial,
                 bufferedAvailable = bufferedSupported && flashOff,
+                deviceZslAvailable = deviceZslSupported && flashOff,
                 shutterTrialEnabled = !writing && !torchOn && !torchPending,
                 onShutterTrial = { next ->
                     if (BuildConfig.ENABLE_STRESS_TOOLS && !writing && !torchOn && !torchPending) {
-                        val nextEffective = next.effective(bufferedSupported, flashOff, torchActive = false)
+                        val nextEffective = next.effective(bufferedSupported, flashOff, false, deviceZslSupported)
                         fun rebindMode(trial: CameraShutterTrial) = when (trial) {
-                            CameraShutterTrial.LATENCY, CameraShutterTrial.BUFFERED -> trial
+                            CameraShutterTrial.LATENCY, CameraShutterTrial.BUFFERED, CameraShutterTrial.DEVICE_DEFAULT,
+                            CameraShutterTrial.DEVICE_OFF, CameraShutterTrial.DEVICE_ON -> trial
                             else -> CameraShutterTrial.BASELINE
                         }
                         if (rebindMode(effectiveTrial) != rebindMode(nextEffective)) streaming = false
@@ -1057,6 +1101,7 @@ private fun CameraSettingsDialog(
     previewEvents: List<String>,
     shutterTrial: CameraShutterTrial,
     bufferedAvailable: Boolean,
+    deviceZslAvailable: Boolean,
     shutterTrialEnabled: Boolean,
     onShutterTrial: (CameraShutterTrial) -> Unit,
     diagnosticsEnabled: Boolean,
@@ -1096,7 +1141,13 @@ private fun CameraSettingsDialog(
                             CameraShutterTrial.LATENCY -> R.string.camera_x_shutter_trial_latency
                             CameraShutterTrial.BUFFERED -> if (bufferedAvailable)
                                 R.string.camera_x_shutter_trial_buffered else R.string.camera_x_shutter_trial_buffered_fallback
+                            CameraShutterTrial.DEVICE_DEFAULT -> R.string.camera_x_device_zsl_default
+                            CameraShutterTrial.DEVICE_OFF -> R.string.camera_x_device_zsl_off
+                            CameraShutterTrial.DEVICE_ON -> R.string.camera_x_device_zsl_on
                         })))
+                        if (shutterTrial.isDeviceZslTrial && !deviceZslAvailable) {
+                            Text(stringResource(R.string.camera_x_device_zsl_fallback))
+                        }
                         if (shutterTrial == CameraShutterTrial.LATENCY && !bufferedAvailable) {
                             Text(stringResource(R.string.camera_x_shutter_trial_buffered_unavailable))
                         }
@@ -1108,10 +1159,26 @@ private fun CameraSettingsDialog(
                                     CameraShutterTrial.BASELINE -> CameraShutterTrial.LATENCY
                                     CameraShutterTrial.LATENCY -> if (bufferedAvailable)
                                         CameraShutterTrial.BUFFERED else CameraShutterTrial.OFF
-                                    CameraShutterTrial.BUFFERED -> CameraShutterTrial.OFF
+                                    CameraShutterTrial.BUFFERED, CameraShutterTrial.DEVICE_DEFAULT,
+                                    CameraShutterTrial.DEVICE_OFF, CameraShutterTrial.DEVICE_ON -> CameraShutterTrial.OFF
                                 })
                             },
                         ) { Text(stringResource(R.string.camera_x_shutter_trial_change)) }
+                        if (deviceZslAvailable) {
+                            val modes = listOf(
+                                CameraShutterTrial.DEVICE_DEFAULT to R.string.camera_x_device_zsl_default,
+                                CameraShutterTrial.DEVICE_OFF to R.string.camera_x_device_zsl_off,
+                                CameraShutterTrial.DEVICE_ON to R.string.camera_x_device_zsl_on,
+                            )
+                            for ((mode, label) in modes) {
+                                TextButton(
+                                    onClick = { onShutterTrial(mode) },
+                                    enabled = shutterTrialEnabled && !saving && shutterTrial != mode,
+                                ) { Text(stringResource(label)) }
+                            }
+                        } else {
+                            Text(stringResource(R.string.camera_x_device_zsl_unavailable))
+                        }
                         val diagnosticsLabel = stringResource(R.string.camera_x_orientation_diagnostics_toggle)
                         Row(
                             Modifier.fillMaxWidth(),

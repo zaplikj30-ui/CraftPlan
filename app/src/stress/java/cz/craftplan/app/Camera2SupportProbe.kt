@@ -12,6 +12,7 @@ import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
+import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.params.InputConfiguration
 import android.hardware.camera2.params.OutputConfiguration
 import android.hardware.camera2.params.SessionConfiguration
@@ -35,9 +36,12 @@ internal data class Camera2ProbeReport(
     val baseline: Camera2ProbeAnswer? = null,
     val privateResults: Map<ProbeSize, Camera2ProbeAnswer> = emptyMap(),
     val reason: String? = null,
+    val deviceZslKey: Boolean? = null,
+    val stillTemplateZsl: Boolean? = null,
 ) {
     fun logLine(): String = "jpeg=$jpeg preview=$preview baseline=$baseline reason=$reason private=" +
-        privateResults.entries.joinToString(",") { "${it.key}:${it.value}" }
+        privateResults.entries.joinToString(",") { "${it.key}:${it.value}" } +
+        " deviceZslKey=$deviceZslKey stillTemplateZsl=$stillTemplateZsl"
 }
 
 private val camera2ProbeLock = Mutex()
@@ -94,6 +98,10 @@ private suspend fun runCamera2Query(context: Context): Camera2ProbeReport {
         ?: return noResult.copy(preview = plan.preview, reason = "CAMERA_NOT_OPENED")
     return device.use {
         currentCoroutineContext().ensureActive()
+        val zslKey = characteristics.availableCaptureRequestKeys?.contains(CaptureRequest.CONTROL_ENABLE_ZSL) == true
+        val defaultZsl = if (zslKey) runCatching {
+            device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).get(CaptureRequest.CONTROL_ENABLE_ZSL)
+        }.getOrNull() else null
         val baseline = queryCamera2Combination(device, plan, input = null)
         val results = linkedMapOf<ProbeSize, Camera2ProbeAnswer>()
         if (baseline == Camera2ProbeAnswer.SUPPORTED) {
@@ -102,7 +110,8 @@ private suspend fun runCamera2Query(context: Context): Camera2ProbeReport {
                 results[input] = queryCamera2Combination(device, plan, input)
             }
         }
-        noResult.copy(preview = plan.preview, baseline = baseline, privateResults = results)
+        noResult.copy(preview = plan.preview, baseline = baseline, privateResults = results,
+            deviceZslKey = zslKey, stillTemplateZsl = defaultZsl)
     }
 }
 

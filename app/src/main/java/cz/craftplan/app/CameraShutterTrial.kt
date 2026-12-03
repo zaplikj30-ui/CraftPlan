@@ -1,13 +1,22 @@
 package cz.craftplan.app
 
 /** Diagnostic only. The persisted photo quality setting is independent of this camera request. */
-internal enum class CameraShutterTrial(val jpegQualityOverride: Int? = null) {
-    OFF, BASELINE, LATENCY(100), BUFFERED(100);
+internal enum class CameraShutterTrial(val jpegQualityOverride: Int? = null, val deviceZslRequest: Boolean? = null) {
+    OFF, BASELINE, LATENCY(100), BUFFERED(100),
+    DEVICE_DEFAULT(100), DEVICE_OFF(100, false), DEVICE_ON(100, true);
+
+    val isDeviceZslTrial: Boolean
+        get() = this == DEVICE_DEFAULT || this == DEVICE_OFF || this == DEVICE_ON
 
     fun allowed(debug: Boolean): CameraShutterTrial = if (debug) this else OFF
 
-    fun effective(bufferedSupported: Boolean, flashOff: Boolean, torchActive: Boolean): CameraShutterTrial =
-        if (this == BUFFERED && (!bufferedSupported || !flashOff || torchActive)) BASELINE else this
+    fun effective(
+        bufferedSupported: Boolean, flashOff: Boolean, torchActive: Boolean, deviceZslSupported: Boolean = false,
+    ): CameraShutterTrial = when {
+        this == BUFFERED && (!bufferedSupported || !flashOff || torchActive) -> BASELINE
+        isDeviceZslTrial && (!deviceZslSupported || !flashOff || torchActive) -> BASELINE
+        else -> this
+    }
 }
 
 /** Main-thread selection; never persisted and never used to recover or confirm a photo. */
@@ -70,5 +79,36 @@ internal class BufferedCaptureProbe {
         pressedNs = null
         evidence = null
         return result
+    }
+}
+
+
+internal data class DeviceZslEvidence(
+    val requestZsl: Boolean?, val resultZsl: Boolean?, val reprocess: Boolean, val sensorMinusPressNs: Long?,
+)
+
+/** Diagnostic output only. Never delays image delivery or invents a comparable sensor clock. */
+internal class DeviceZslCaptureProbe {
+    private var pressedNs: Long? = null
+    private var evidence: DeviceZslEvidence? = null
+
+    @Synchronized fun begin(pressed: Long) {
+        pressedNs = pressed
+        evidence = null
+    }
+
+    @Synchronized fun record(
+        requestZsl: Boolean?, resultZsl: Boolean?, reprocess: Boolean, sensorNs: Long?,
+        realtimeClock: Boolean, stillCapture: Boolean = true,
+    ) {
+        val pressed = pressedNs ?: return
+        if (!stillCapture || evidence != null) return
+        evidence = DeviceZslEvidence(requestZsl, resultZsl, reprocess,
+            sensorNs?.takeIf { realtimeClock && it > 0 }?.minus(pressed))
+    }
+
+    @Synchronized fun finish(): DeviceZslEvidence? = evidence.also {
+        pressedNs = null
+        evidence = null
     }
 }
