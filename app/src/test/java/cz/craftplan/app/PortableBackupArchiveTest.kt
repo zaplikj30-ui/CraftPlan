@@ -1,6 +1,8 @@
 package cz.craftplan.app
 
 import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.UUID
 import java.util.zip.CRC32
 import java.util.zip.ZipEntry
@@ -38,6 +40,78 @@ class PortableBackupArchiveTest {
             DocumentRevision(current, photo.id.name, generation, old, id(), 2, sha256(nextSnapshot), nextSnapshot),
             DocumentRevision(old, photo.id.name, generation, null, id(), 1, sha256(firstSnapshot), firstSnapshot),
         ))
+    }
+
+    // Promote the small valid fixture's directory ending without changing its
+    // entries or manifest. No large files or device storage are needed here.
+    private fun zip64Fixture(cut: BackupCut, sentinels: Boolean = true): Pair<File, Int> {
+        val file = folder.newFile()
+        PortableBackupArchive.write(file, cut) { sample }
+        val original = file.readBytes()
+        val end = original.size - 22
+        val classic = ByteBuffer.wrap(original).order(ByteOrder.LITTLE_ENDIAN)
+        val count = classic.getShort(end + 10).toLong() and 0xffffL
+        val length = classic.getInt(end + 12).toLong() and 0xffffffffL
+        val offset = classic.getInt(end + 16).toLong() and 0xffffffffL
+        val tail = ByteBuffer.allocate(56 + 20 + 22).order(ByteOrder.LITTLE_ENDIAN)
+        tail.putInt(0x06064b50).putLong(44)
+        tail.putShort(45).putShort(45).putInt(0).putInt(0)
+        tail.putLong(count).putLong(count).putLong(length).putLong(offset)
+        tail.putInt(0x07064b50).putInt(0).putLong(end.toLong()).putInt(1)
+        tail.put(original, end, 22)
+        if (sentinels) {
+            tail.putShort(76 + 8, (-1).toShort()).putShort(76 + 10, (-1).toShort())
+            tail.putInt(76 + 12, -1).putInt(76 + 16, -1)
+        }
+        file.writeBytes(original.copyOf(end) + tail.array())
+        return file to end
+    }
+
+    @Test
+    fun readsZip64DirectoryWithBothPlaceholderAndRepresentableClassicFields() {
+        val source = cut()
+        for (sentinels in listOf(true, false)) {
+            val (file, _) = zip64Fixture(source, sentinels)
+            assertThrows(InvalidPortableBackup::class.java) { PortableBackupArchive.read(file) }
+            val seen = linkedMapOf<PhotoId, ByteArray>()
+            val opened = PortableBackupArchive.readZip64Candidate(file) { photo, bytes -> seen[photo.id] = bytes }
+            assertEquals(source.snapshotCutId, opened.snapshotCutId)
+            assertEquals(source.nodes, opened.nodes)
+            assertEquals(source.documents.map { it.head to it.nodeId }, opened.documents.map { it.head to it.nodeId })
+            opened.documents.zip(source.documents).forEach { (actual, expected) ->
+                actual.revisions.zip(expected.revisions).forEach { (current, original) ->
+                    assertEquals(original.revisionId, current.revisionId)
+                    assertArrayEquals(original.snapshot, current.snapshot)
+                }
+                assertArrayEquals(sample, seen.getValue(PhotoId(actual.head.documentId)))
+            }
+        }
+    }
+
+    @Test
+    fun rejectsInconsistentOrUnsupportedZip64DirectoryBeforeStagingMedia() {
+        val source = cut()
+        val incompatible: List<(ByteBuffer, Int) -> Unit> = listOf(
+            { b, i -> b.putLong(i + 4, 45) },
+            { b, i -> b.putInt(i + 16, 1) },
+            { b, i -> b.putInt(i + 56 + 16, 2) },
+            { b, i -> b.putLong(i + 56 + 8, i.toLong() - 1) },
+            { b, i -> b.putLong(i + 24, 2) },
+            { b, i -> b.putLong(i + 40, 1024L * 1024 + 1) },
+            { b, i -> b.putLong(i + 48, -1) },
+            { b, i -> b.putShort(i + 76 + 10, 3) }
+        )
+        incompatible.forEach { change ->
+            val (file, end) = zip64Fixture(source)
+            val bytes = ByteBuffer.wrap(file.readBytes()).order(ByteOrder.LITTLE_ENDIAN)
+            change(bytes, end)
+            file.writeBytes(bytes.array())
+            var staged = false
+            assertThrows(InvalidPortableBackup::class.java) {
+                PortableBackupArchive.readZip64Candidate(file) { _, _ -> staged = true }
+            }
+            assertFalse(staged)
+        }
     }
 
     @Test
@@ -102,6 +176,7 @@ class PortableBackupArchiveTest {
         PortableBackupArchive.write(legacy, original) { sample }
         assertEquals(1, formatVersion(legacy))
         assertTrue(PortableBackupArchive.read(legacy) { _, _ -> }.copyOperations.isEmpty())
+        assertEquals(original.backupId, PortableBackupArchive.readZip64Candidate(legacy).backupId)
 
         val destination = original.nodes.single { it.kind == OrganizationKind.FOLDER }
         val plan = planOrganizationPhotoCopy(original.documents, destination)
@@ -115,6 +190,7 @@ class PortableBackupArchiveTest {
         val file = folder.newFile()
         PortableBackupArchive.write(file, upgraded) { sample }
         assertEquals(2, formatVersion(file))
+        assertEquals(upgraded.copyOperations, PortableBackupArchive.readZip64Candidate(file).copyOperations)
         val media = mutableMapOf<PhotoId, ByteArray>()
         val restored = PortableBackupArchive.read(file) { photo, bytes -> media[photo.id] = bytes }
         assertEquals(upgraded.copyOperations, restored.copyOperations)
@@ -154,6 +230,7 @@ class PortableBackupArchiveTest {
         val file = folder.newFile()
         PortableBackupArchive.write(file, withTrash) { sample }
         assertEquals(3, formatVersion(file))
+        assertEquals(marked, PortableBackupArchive.readZip64Candidate(file).trashEntries)
         val bytes = hashSetOf<PhotoId>()
         val restored = PortableBackupArchive.read(file) { photo, data ->
             assertArrayEquals(sample, data)

@@ -84,9 +84,18 @@ internal object PortableBackupArchive {
 
     /** Reads and verifies the entire archive. The callback may only stage into a
      * disposable private area; it must not modify authoritative data. */
-    fun read(file: File, stageMedia: (StoredPhoto, ByteArray) -> Unit = { _, _ -> }): BackupCut {
+    fun read(file: File, stageMedia: (StoredPhoto, ByteArray) -> Unit = { _, _ -> }): BackupCut =
+        readWithDirectoryPolicy(file, allowZip64 = false, stageMedia)
+
+    /** Candidate path for isolated compatibility QA. Not called by backup/restore UI. */
+    internal fun readZip64Candidate(file: File, stageMedia: (StoredPhoto, ByteArray) -> Unit = { _, _ -> }): BackupCut =
+        readWithDirectoryPolicy(file, allowZip64 = true, stageMedia)
+
+    private fun readWithDirectoryPolicy(
+        file: File, allowZip64: Boolean, stageMedia: (StoredPhoto, ByteArray) -> Unit,
+    ): BackupCut {
         try {
-            val entryCount = checkZipDirectoryBounds(file)
+            val entryCount = checkZipDirectoryBounds(file, allowZip64)
             ZipFile(file).use { zip ->
                 rejectUnless(zip.size() == entryCount, "ZIP directory count differs")
                 val entries = zip.entries().asSequence().toList()
@@ -362,22 +371,78 @@ internal object PortableBackupArchive {
         BackupCut(backupId, snapshotCutId, nodes, documents, operations, trash)
     }
 
-    private fun checkZipDirectoryBounds(file: File): Int = RandomAccessFile(file, "r").use { input ->
-        // Only bound the central directory before handing it to the standard reader.
-        // Our ZIP has the 22-byte classic footer, no comments, split volumes or Zip64.
+    private const val CLASSIC_ZIP_END_BYTES = 22L
+    private const val ZIP64_LOCATOR_BYTES = 20L
+    private const val ZIP64_END_BYTES = 56L
+    private const val CLASSIC_UINT16_MAX = 0xffff
+    private const val CLASSIC_UINT32_MAX = 0xffffffffL
+    private const val CENTRAL_DIRECTORY_MAX_BYTES = 1024L * 1024
+
+    private fun checkZipDirectoryBounds(file: File, allowZip64: Boolean): Int = RandomAccessFile(file, "r").use { input ->
+        // Bound the directory before ZipFile opens it. This is intentionally
+        // still the small-archive path; ZIP64 does not lift any current limits.
         val size = input.length()
-        rejectUnless(size in 22..MAX_BACKUP_FILE_BYTES, "Archive size limit")
-        input.seek(size - 22)
+        rejectUnless(size in CLASSIC_ZIP_END_BYTES..MAX_BACKUP_FILE_BYTES, "Archive size limit")
+        val end = size - CLASSIC_ZIP_END_BYTES
+        input.seek(end)
         rejectUnless(input.readInt() == 0x504b0506 && input.readInt() == 0, "Unsupported ZIP directory")
-        val diskEntries = java.lang.Short.reverseBytes(input.readShort()).toInt() and 0xffff
-        val entries = java.lang.Short.reverseBytes(input.readShort()).toInt() and 0xffff
-        val length = Integer.reverseBytes(input.readInt()).toLong() and 0xffffffffL
-        val start = Integer.reverseBytes(input.readInt()).toLong() and 0xffffffffL
-        rejectUnless(diskEntries == entries && entries in 2..(MAX_BACKUP_DOCUMENTS + 2) &&
-            length in 46L..(1024L * 1024) && start + length == size - 22 &&
-            input.readUnsignedShort() == 0, "Invalid ZIP directory size")
-        entries
+        val diskEntries = input.readLeZipShort()
+        val entries = input.readLeZipShort()
+        val length = input.readLeZipInt()
+        val start = input.readLeZipInt()
+        rejectUnless(input.readUnsignedShort() == 0, "ZIP comments are unsupported")
+
+        val hasPlaceholder = diskEntries == CLASSIC_UINT16_MAX || entries == CLASSIC_UINT16_MAX ||
+            length == CLASSIC_UINT32_MAX || start == CLASSIC_UINT32_MAX
+        if (!hasPlaceholder && start <= end && length == end - start) {
+            rejectUnless(diskEntries == entries, "Invalid ZIP directory count")
+            return@use boundedZipDirectory(entries.toLong(), length, start, end)
+        }
+
+        rejectUnless(allowZip64, "Unsupported ZIP directory")
+        // Permit the standard single-disk form without an extensible data
+        // sector. Offsets must refer to the exact adjoining records; do not
+        // follow an arbitrary file-controlled seek or trust unbounded counts.
+        val locator = end - ZIP64_LOCATOR_BYTES
+        val wideEnd = locator - ZIP64_END_BYTES
+        rejectUnless(wideEnd >= 0L, "Invalid ZIP64 directory position")
+        input.seek(locator)
+        rejectUnless(input.readInt() == 0x504b0607 && input.readLeZipInt() == 0L &&
+            input.readLeZipLong() == wideEnd && input.readLeZipInt() == 1L, "Invalid ZIP64 locator")
+        input.seek(wideEnd)
+        rejectUnless(input.readInt() == 0x504b0606 && input.readLeZipLong() == ZIP64_END_BYTES - 12L,
+            "Unsupported ZIP64 directory")
+        val madeByVersion = input.readLeZipShort() and 0xff
+        val neededVersion = input.readLeZipShort()
+        rejectUnless(madeByVersion >= 45 && neededVersion >= 45 &&
+            input.readLeZipInt() == 0L && input.readLeZipInt() == 0L, "Unsupported ZIP64 version or disk")
+        val wideDiskEntries = input.readLeZipLong()
+        val wideEntries = input.readLeZipLong()
+        val wideLength = input.readLeZipLong()
+        val wideStart = input.readLeZipLong()
+        rejectUnless(wideDiskEntries == wideEntries &&
+            (diskEntries == CLASSIC_UINT16_MAX || diskEntries.toLong() == wideDiskEntries) &&
+            (entries == CLASSIC_UINT16_MAX || entries.toLong() == wideEntries) &&
+            (length == CLASSIC_UINT32_MAX || length == wideLength) &&
+            (start == CLASSIC_UINT32_MAX || start == wideStart), "Conflicting ZIP64 directory fields")
+        boundedZipDirectory(wideEntries, wideLength, wideStart, wideEnd)
     }
+
+    private fun boundedZipDirectory(count: Long, length: Long, start: Long, end: Long): Int {
+        rejectUnless(count in 2L..(MAX_BACKUP_DOCUMENTS + 2L) &&
+            length in (46L * count)..CENTRAL_DIRECTORY_MAX_BYTES &&
+            start in 1L..end && length == end - start, "Invalid ZIP directory size")
+        return count.toInt()
+    }
+
+    private fun RandomAccessFile.readLeZipShort(): Int =
+        java.lang.Short.reverseBytes(readShort()).toInt() and CLASSIC_UINT16_MAX
+
+    private fun RandomAccessFile.readLeZipInt(): Long =
+        Integer.reverseBytes(readInt()).toLong() and CLASSIC_UINT32_MAX
+
+    private fun RandomAccessFile.readLeZipLong(): Long =
+        java.lang.Long.reverseBytes(readLong()).also { rejectUnless(it >= 0L, "ZIP64 field outside supported range") }
 
     private fun ZipOutputStream.entry(name: String, bytes: ByteArray) {
         val item = ZipEntry(name).apply {

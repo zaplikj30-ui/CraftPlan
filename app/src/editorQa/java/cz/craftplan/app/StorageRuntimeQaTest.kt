@@ -832,6 +832,46 @@ class StorageRuntimeQaTest {
     ).also { check(it.matches(Regex("[a-f0-9]{32}"))) }
 
     @Test
+    fun zip64CandidateReadsSmallArchiveOnAndroidWithoutEnablingRegularRestore() =
+        isolated(allowIsolatedM2Tablet = true) {
+            val photoId = PhotoId(UUID.randomUUID().toString())
+            val expected = seedV2Photo(photoId)
+            val archive = withDatabase { db ->
+                val (_, imports) = organizedImports(db)
+                backupStore(db, imports).exportToPrivateStage()
+            }
+            // Retain every entry and only rewrite the trailer of this bounded fixture.
+            check(archive.length() in 22..(8L * 1024 * 1024))
+            val bytes = archive.readBytes()
+            val oldEnd = bytes.size - 22
+            val order = java.nio.ByteOrder.LITTLE_ENDIAN
+            val classic = java.nio.ByteBuffer.wrap(bytes).order(order)
+            val count = classic.getShort(oldEnd + 10).toLong() and 0xffffL
+            val length = classic.getInt(oldEnd + 12).toLong() and 0xffffffffL
+            val offset = classic.getInt(oldEnd + 16).toLong() and 0xffffffffL
+            val tail = java.nio.ByteBuffer.allocate(98).order(order)
+            tail.putInt(0x06064b50).putLong(44)
+            tail.putShort(45).putShort(45).putInt(0).putInt(0)
+            tail.putLong(count).putLong(count).putLong(length).putLong(offset)
+            tail.putInt(0x07064b50).putInt(0).putLong(oldEnd.toLong()).putInt(1)
+            tail.put(bytes, oldEnd, 22)
+            tail.putShort(84, (-1).toShort()).putShort(86, (-1).toShort())
+            tail.putInt(88, -1).putInt(92, -1)
+            archive.writeBytes(bytes.copyOf(oldEnd) + tail.array())
+
+            assertTrue(runCatching { PortableBackupArchive.read(archive) }.exceptionOrNull() is InvalidPortableBackup)
+            val staged = linkedMapOf<PhotoId, ByteArray>()
+            val cut = PortableBackupArchive.readZip64Candidate(archive) { photo, content ->
+                staged[photo.id] = content
+            }
+            assertEquals(setOf(photoId), staged.keys)
+            assertArrayEquals(photoBytes, staged.getValue(photoId))
+            val doc = cut.documents.single()
+            assertEquals(expected.targetId, doc.head.revisionId)
+            assertEquals(expected.snapshot, SnapshotCodec.decode(doc.revisions.first().snapshot))
+        }
+
+    @Test
     fun portableBackupRestoresExactPhotosAndPlacementIntoSeparateCleanWorkspace() = isolated(allowIsolatedM2Tablet = true) {
         val loose = PhotoId(UUID.randomUUID().toString())
         val old = seedV2Photo(loose)
