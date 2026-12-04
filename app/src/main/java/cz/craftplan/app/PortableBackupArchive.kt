@@ -1,0 +1,320 @@
+package cz.craftplan.app
+
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.DataInputStream
+import java.io.DataOutputStream
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.io.RandomAccessFile
+import java.util.UUID
+import java.util.zip.CRC32
+import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
+import java.util.zip.ZipOutputStream
+
+/** Candidate format limits, independent of Room's schema. V1 accepts only archives
+ * this writer produces: ordinary single-volume ZIP, stored entries, no comments. */
+internal const val MAX_BACKUP_FILE_BYTES = 2L * 1024 * 1024 * 1024
+private const val MAX_BACKUP_DOCUMENTS = 2_000
+private const val MAX_BACKUP_NODES = 10_000
+internal const val MAX_BACKUP_SNAPSHOT_BYTES = 32 * 1024 * 1024
+private const val MAX_BACKUP_REVISIONS = 20_000
+private const val MAX_MANIFEST_BYTES = MAX_BACKUP_SNAPSHOT_BYTES + 16 * 1024 * 1024
+private const val HEADER = "craftplan-backup.bin"
+private const val MANIFEST_DIGEST = "craftplan-backup.sha256"
+
+internal class InvalidPortableBackup(message: String, cause: Exception? = null) : IOException(message, cause)
+
+internal data class BackupDocument(
+    val head: DocumentHead,
+    val nodeId: String?,
+    // Newest first; first and previous remain accessible through the original IDs.
+    val revisions: List<DocumentRevision>,
+)
+
+internal data class BackupCut(
+    val backupId: String,
+    val snapshotCutId: String,
+    val nodes: List<OrganizationNode>,
+    val documents: List<BackupDocument>,
+)
+
+internal object PortableBackupArchive {
+    private const val MAGIC = 0x4350424B // CPBK
+    private const val FORMAT = 1
+    private const val MEASUREMENT_ENCODING = 1
+
+    /** [output] must be a new app-private stage, never an existing user's ZIP. */
+    fun write(output: File, cut: BackupCut, media: (StoredPhoto) -> ByteArray) {
+        val photos = verifyManifest(cut)
+        val manifest = encode(cut)
+        rejectUnless(output.isFile && output.length() == 0L, "Expected empty private stage")
+        rejectUnless(photos.sumOf { it.size.toLong() } + manifest.size +
+            1024L * (photos.size + 2) <= MAX_BACKUP_FILE_BYTES, "Archive size limit")
+        FileOutputStream(output).use { file ->
+            ZipOutputStream(file.buffered()).use { zip ->
+                zip.entry(HEADER, manifest)
+                zip.entry(MANIFEST_DIGEST, sha256(manifest).toByteArray(Charsets.US_ASCII))
+                for (photo in photos) {
+                    val bytes = media(photo)
+                    checkMedia(photo, bytes)
+                    zip.entry(path(photo), bytes)
+                }
+                zip.finish()
+                zip.flush()
+                file.fd.sync()
+            }
+        }
+        // Verify the exact finalized file, not just the input records.
+        read(output)
+    }
+
+    /** Reads and verifies the entire archive. The callback may only stage into a
+     * disposable private area; it must not modify authoritative data. */
+    fun read(file: File, stageMedia: (StoredPhoto, ByteArray) -> Unit = { _, _ -> }): BackupCut {
+        try {
+            val entryCount = checkZipDirectoryBounds(file)
+            ZipFile(file).use { zip ->
+                rejectUnless(zip.size() == entryCount, "ZIP directory count differs")
+                val entries = zip.entries().asSequence().toList()
+                val byName = entries.associateBy { it.name }
+                rejectUnless(byName.size == entryCount, "Repeated ZIP name")
+                rejectUnless(entries.all {
+                    !it.isDirectory && it.method == ZipEntry.STORED && it.size >= 0 &&
+                        it.size == it.compressedSize && it.crc >= 0 && it.comment == null
+                }, "Unsupported ZIP entries")
+                val manifest = byName[HEADER] ?: throw InvalidPortableBackup("Missing manifest")
+                val digest = byName[MANIFEST_DIGEST] ?: throw InvalidPortableBackup("Missing manifest digest")
+                val manifestBytes = zip.readExact(manifest, MAX_MANIFEST_BYTES)
+                val claimedDigest = zip.readExact(digest, 64).toString(Charsets.US_ASCII)
+                rejectUnless(sha256(manifestBytes) == claimedDigest, "Manifest digest differs")
+                val cut = decode(manifestBytes)
+                val photos = verifyManifest(cut)
+                rejectUnless(byName.keys == (photos.map(::path) + HEADER + MANIFEST_DIGEST).toSet(), "ZIP entries do not match manifest")
+                rejectUnless(photos.sumOf { it.size.toLong() } <= MAX_BACKUP_FILE_BYTES, "Archive size limit")
+                for (photo in photos) {
+                    val entry = byName.getValue(path(photo))
+                    rejectUnless(entry.size == photo.size.toLong(), "Declared photo length differs")
+                    val bytes = zip.readExact(entry, photo.size)
+                    checkMedia(photo, bytes)
+                    stageMedia(photo, bytes)
+                }
+                return cut
+            }
+        } catch (error: InvalidPortableBackup) {
+            throw error
+        } catch (error: IllegalArgumentException) {
+            throw InvalidPortableBackup("Invalid archive data", error)
+        }
+    }
+
+    internal fun verifyManifest(cut: BackupCut): List<StoredPhoto> {
+        requireUuid(cut.backupId)
+        requireUuid(cut.snapshotCutId)
+        rejectUnless(cut.nodes.size <= MAX_BACKUP_NODES && cut.documents.size <= MAX_BACKUP_DOCUMENTS, "Object limit")
+        val nodes = cut.nodes.associateBy { it.id }
+        rejectUnless(nodes.size == cut.nodes.size, "Repeated organization ID")
+        for (node in cut.nodes) {
+            requireUuid(node.id)
+            val kind = OrganizationKind.entries.firstOrNull { it.code == node.kindCode }
+                ?: throw InvalidPortableBackup("Unknown organization kind")
+            val parent = node.parentId?.let { nodes[it] ?: throw InvalidPortableBackup("Missing parent") }
+            val parentKind = parent?.let { p -> OrganizationKind.entries.firstOrNull { it.code == p.kindCode }
+                ?: throw InvalidPortableBackup("Unknown parent kind") }
+            rejectUnless(kind.allowsParent(parentKind), "Wrong parent kind")
+            rejectUnless(node.createdAt >= 0 && node.name.orEmpty().length <= 200 &&
+                node.address.orEmpty().length <= 500 && node.note.orEmpty().length <= 4_000,
+                "Invalid organization fields")
+        }
+        val checked = hashSetOf<String>()
+        for (node in cut.nodes) {
+            val path = hashSetOf<String>()
+            var id: String? = node.id
+            while (id != null && id !in checked) {
+                rejectUnless(path.add(id), "Organization cycle")
+                id = nodes.getValue(id).parentId
+            }
+            checked.addAll(path)
+        }
+
+        val photoIds = hashSetOf<String>()
+        val mediaIds = hashSetOf<UUID>()
+        val operations = hashSetOf<String>()
+        val dimensionOwners = hashMapOf<UUID, String>()
+        val revisions = hashSetOf<String>()
+        var snapshotBytes = 0L
+        return cut.documents.map { document ->
+            val h = document.head
+            requireUuid(h.documentId)
+            requireUuid(h.storageGeneration)
+            requireUuid(h.revisionId ?: throw InvalidPortableBackup("Unconfirmed photo"))
+            rejectUnless(photoIds.add(h.documentId) && (document.nodeId == null || document.nodeId in nodes),
+                "Repeated photo ID or unknown placement")
+            val chain = document.revisions
+            rejectUnless(chain.isNotEmpty() && chain.first().revisionId == h.revisionId &&
+                h.previousRevisionId == chain.getOrNull(1)?.revisionId, "Invalid revision head")
+            var stored: StoredPhoto? = null
+            for ((i, rev) in chain.withIndex()) {
+                requireUuid(rev.revisionId)
+                requireUuid(rev.saveOperationId)
+                rejectUnless(rev.documentId == h.documentId && rev.storageGeneration == h.storageGeneration &&
+                    rev.previousRevisionId == chain.getOrNull(i + 1)?.revisionId && rev.editGeneration > 0 &&
+                    operations.add(rev.saveOperationId) && revisions.add(rev.revisionId) &&
+                    revisions.size <= MAX_BACKUP_REVISIONS, "Invalid revision chain")
+                snapshotBytes += rev.snapshot.size
+                rejectUnless(rev.snapshot.size in 1..MAX_SNAPSHOT_BYTES && snapshotBytes <= MAX_BACKUP_SNAPSHOT_BYTES &&
+                    sha256(rev.snapshot) == rev.snapshotDigest, "Snapshot size or digest differs")
+                val snapshot = SnapshotCodec.decode(rev.snapshot)
+                rejectUnless(snapshot.photo.id.documentId == h.documentId &&
+                    (stored == null || stored == snapshot.photo), "Snapshot media identity differs")
+                for (dimension in snapshot.dimensions) {
+                    val previousOwner = dimensionOwners.putIfAbsent(dimension.id, h.documentId)
+                    rejectUnless(previousOwner == null || previousOwner == h.documentId, "Shared dimension ID")
+                }
+                stored = snapshot.photo
+            }
+            checkNotNull(stored).also { rejectUnless(mediaIds.add(it.mediaId), "Repeated media ID") }
+        }
+    }
+
+    private class BoundedManifest : ByteArrayOutputStream() {
+        override fun write(value: Int) {
+            rejectUnless(size() < MAX_MANIFEST_BYTES, "Manifest size limit")
+            super.write(value)
+        }
+
+        override fun write(bytes: ByteArray, offset: Int, length: Int) {
+            rejectUnless(length <= MAX_MANIFEST_BYTES - size(), "Manifest size limit")
+            super.write(bytes, offset, length)
+        }
+    }
+
+    private fun encode(cut: BackupCut): ByteArray = BoundedManifest().apply {
+        DataOutputStream(this).use { d ->
+            d.writeInt(MAGIC)
+            d.writeInt(FORMAT)
+            d.writeInt(MEASUREMENT_ENCODING)
+            d.writeUTF(cut.backupId)
+            d.writeUTF(cut.snapshotCutId)
+            d.writeByte(0) // Confirmed whole-workspace scope. No trash exists in this slice.
+            d.writeInt(cut.nodes.size)
+            for (node in cut.nodes) {
+                d.writeUTF(node.id); d.optional(node.parentId); d.writeInt(node.kindCode)
+                d.optional(node.name); d.optional(node.address); d.optional(node.note); d.writeLong(node.createdAt)
+            }
+            d.writeInt(cut.documents.size)
+            for ((h, node, revisions) in cut.documents) {
+                d.writeUTF(h.documentId); d.writeUTF(h.storageGeneration)
+                d.writeUTF(checkNotNull(h.revisionId)); d.optional(h.previousRevisionId); d.optional(node)
+                d.writeInt(revisions.size)
+                for (revision in revisions) {
+                    d.writeUTF(revision.revisionId); d.optional(revision.previousRevisionId)
+                    d.writeUTF(revision.saveOperationId); d.writeLong(revision.editGeneration)
+                    d.writeUTF(revision.snapshotDigest)
+                    d.writeInt(revision.snapshot.size); d.write(revision.snapshot)
+                }
+            }
+        }
+    }.toByteArray().also { rejectUnless(it.size <= MAX_MANIFEST_BYTES, "Manifest size limit") }
+
+    private fun decode(bytes: ByteArray): BackupCut = DataInputStream(ByteArrayInputStream(bytes)).use { d ->
+        rejectUnless(d.readInt() == MAGIC && d.readInt() == FORMAT && d.readInt() == MEASUREMENT_ENCODING,
+            "Unsupported backup format")
+        val backupId = d.readUTF()
+        val snapshotCutId = d.readUTF()
+        rejectUnless(d.readUnsignedByte() == 0, "Unsupported backup scope")
+        val nodes = List(d.count(MAX_BACKUP_NODES)) {
+            OrganizationNode(d.readUTF(), d.optional(), d.readInt(), d.optional(), d.optional(),
+                d.optional(), d.readLong())
+        }
+        var count = 0
+        var total = 0L
+        val documents = List(d.count(MAX_BACKUP_DOCUMENTS)) {
+            val head = DocumentHead(d.readUTF(), d.readUTF(), d.readUTF(), d.optional())
+            val placement = d.optional()
+            val n = d.count(MAX_BACKUP_REVISIONS)
+            count += n
+            rejectUnless(count <= MAX_BACKUP_REVISIONS, "Revision count limit")
+            val rows = List(n) {
+                val id = d.readUTF()
+                val previous = d.optional()
+                val operation = d.readUTF()
+                val generation = d.readLong()
+                val digest = d.readUTF()
+                val size = d.count(MAX_SNAPSHOT_BYTES)
+                total += size
+                rejectUnless(size > 0 && total <= MAX_BACKUP_SNAPSHOT_BYTES, "Snapshot size limit")
+                val snapshot = d.readNBytes(size)
+                rejectUnless(snapshot.size == size, "Truncated snapshot")
+                DocumentRevision(id, head.documentId, head.storageGeneration, previous, operation, generation, digest, snapshot)
+            }
+            BackupDocument(head, placement, rows)
+        }
+        rejectUnless(d.read() == -1, "Unexpected manifest bytes")
+        BackupCut(backupId, snapshotCutId, nodes, documents)
+    }
+
+    private fun checkZipDirectoryBounds(file: File): Int = RandomAccessFile(file, "r").use { input ->
+        // Only bound the central directory before handing it to the standard reader.
+        // Our ZIP has the 22-byte classic footer, no comments, split volumes or Zip64.
+        val size = input.length()
+        rejectUnless(size in 22..MAX_BACKUP_FILE_BYTES, "Archive size limit")
+        input.seek(size - 22)
+        rejectUnless(input.readInt() == 0x504b0506 && input.readInt() == 0, "Unsupported ZIP directory")
+        val diskEntries = java.lang.Short.reverseBytes(input.readShort()).toInt() and 0xffff
+        val entries = java.lang.Short.reverseBytes(input.readShort()).toInt() and 0xffff
+        val length = Integer.reverseBytes(input.readInt()).toLong() and 0xffffffffL
+        val start = Integer.reverseBytes(input.readInt()).toLong() and 0xffffffffL
+        rejectUnless(diskEntries == entries && entries in 2..(MAX_BACKUP_DOCUMENTS + 2) &&
+            length in 46L..(1024L * 1024) && start + length == size - 22 &&
+            input.readUnsignedShort() == 0, "Invalid ZIP directory size")
+        entries
+    }
+
+    private fun ZipOutputStream.entry(name: String, bytes: ByteArray) {
+        val item = ZipEntry(name).apply {
+            method = ZipEntry.STORED
+            size = bytes.size.toLong()
+            compressedSize = size
+            crc = crc(bytes)
+        }
+        putNextEntry(item)
+        write(bytes)
+        closeEntry()
+    }
+
+    private fun ZipFile.readExact(entry: ZipEntry, maximum: Int): ByteArray {
+        rejectUnless(entry.size in 1L..maximum.toLong(), "Entry size limit")
+        val bytes = getInputStream(entry).use { it.readNBytes(entry.size.toInt() + 1) }
+        rejectUnless(bytes.size.toLong() == entry.size && crc(bytes) == entry.crc, "Entry bytes differ")
+        return bytes
+    }
+
+    private fun checkMedia(photo: StoredPhoto, bytes: ByteArray) =
+        rejectUnless(bytes.size == photo.size && sha256(bytes) == photo.sha256, "Photo content differs")
+
+    private fun path(photo: StoredPhoto): String =
+        "media/${photo.mediaId}.${checkNotNull(PhotoMediaFormat.fromMime(photo.mimeType)).suffix}"
+
+    private fun crc(bytes: ByteArray): Long = CRC32().apply { update(bytes) }.value
+    private fun DataOutputStream.optional(value: String?) {
+        writeBoolean(value != null)
+        if (value != null) writeUTF(value)
+    }
+    private fun DataInputStream.optional(): String? = when (readUnsignedByte()) {
+        0 -> null
+        1 -> readUTF()
+        else -> throw InvalidPortableBackup("Invalid optional field")
+    }
+    private fun DataInputStream.count(maximum: Int): Int = readInt().also {
+        rejectUnless(it in 0..maximum, "Invalid count or length")
+    }
+    private fun requireUuid(value: String) {
+        rejectUnless(value.length == 36 && UUID.fromString(value).toString() == value, "Invalid identity")
+    }
+    private inline fun rejectUnless(condition: Boolean, reason: String) {
+        if (!condition) throw InvalidPortableBackup(reason)
+    }
+}

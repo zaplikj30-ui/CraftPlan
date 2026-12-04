@@ -142,6 +142,15 @@ internal val ORGANIZATION_SCHEMA = listOf(
     "CREATE INDEX `index_photo_placement_nodeId` ON `photo_placement` (`nodeId`)",
 )
 
+@Dao
+internal interface BackupCatalogDao {
+    @Query("""SELECT EXISTS(SELECT 1 FROM document_head WHERE documentId != '$SYNTHETIC_DOCUMENT_ID'
+        UNION ALL SELECT 1 FROM document_revision WHERE documentId != '$SYNTHETIC_DOCUMENT_ID'
+        UNION ALL SELECT 1 FROM photo_import UNION ALL SELECT 1 FROM organization_node
+        UNION ALL SELECT 1 FROM photo_placement)""")
+    suspend fun hasNonSyntheticWork(): Boolean
+}
+
 @Database(
     entities = [DocumentHead::class, DocumentRevision::class, PhotoImportRow::class,
         OrganizationNode::class, PhotoPlacement::class],
@@ -151,4 +160,5 @@ internal abstract class DocumentDatabase : RoomDatabase() {
     abstract fun documents(): DocumentDao
     abstract fun photoImports(): PhotoImportDao
     abstract fun organization(): OrganizationDao
+    abstract fun backupCatalog(): BackupCatalogDao
 }

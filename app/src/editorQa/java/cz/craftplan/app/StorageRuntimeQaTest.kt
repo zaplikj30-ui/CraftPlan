@@ -290,6 +290,75 @@ class StorageRuntimeQaTest {
     }
 
     @Test
+    fun portableBackupRestoresExactPhotosAndPlacementIntoSeparateCleanWorkspace() = isolated {
+        val loose = PhotoId(UUID.randomUUID().toString())
+        val old = seedV2Photo(loose)
+        lateinit var placed: PhotoId
+        lateinit var destination: String
+        lateinit var measured: DocumentSave
+        val archive = withDatabase { db ->
+            val (organization, imports) = organizedImports(db)
+            val (customer, job) = organization.createJobWithCustomer(
+                UUID.randomUUID().toString(), listOf("Cvičný", "Cvičná adresa", ""),
+                UUID.randomUUID().toString(), "Záloha", "", "Podklad",
+            )
+            val folder = organization.create(UUID.randomUUID().toString(), OrganizationKind.FOLDER,
+                job.id, "Složka", "", "")
+            destination = folder.id
+            val candidate = imports.receiveInto(photoBytes.inputStream(), null, PhotoQuality.FULL, folder.id)
+            placed = candidate.photoId
+            val photo = StoredPhoto.synthetic.copy(id = placed, mediaId = UUID.randomUUID())
+            val opened = imports.confirm(candidate, photo)
+            val exact = snapshot("1/3 in").dimensions.single().copy(photoId = photo.id)
+            measured = DocumentSave(opened.version, 2, opened.snapshot.copy(dimensions = listOf(exact)))
+            assertEquals(measured.ack, imports.save(measured))
+            assertEquals(3, organization.nodes().size)
+            val backup = backupStore(db, imports)
+            backup.exportToPrivateStage().also { file ->
+                assertTrue(file.isFile)
+                assertTrue(file.inputStream().use { runCatching { backup.restoreClean(it) } }.exceptionOrNull()
+                    is BackupTargetNotEmpty)
+                assertEquals(customer.id, organization.nodes().first { node -> node.id == job.id }.parentId)
+                assertEquals(measured.snapshot, imports.open(placed).snapshot)
+            }
+        }
+        val target = newBackupTarget()
+        target.withDatabase { db ->
+            val (_, imports) = target.organizedImports(db)
+            val backup = target.backupStore(db, imports)
+            assertFalse(db.backupCatalog().hasNonSyntheticWork())
+            val invalid = archive.readBytes().let { it.copyOf(it.size - 1) }
+            assertTrue(runCatching { backup.restoreClean(invalid.inputStream()) }.exceptionOrNull() is InvalidPortableBackup)
+            assertFalse(db.backupCatalog().hasNonSyntheticWork())
+            db.command("""CREATE TRIGGER reject_backup_placement BEFORE INSERT ON photo_placement
+                BEGIN SELECT RAISE(ABORT, 'qa rejects restored placement'); END""")
+            val failure = archive.inputStream().use { runCatching { backup.restoreClean(it) } }.exceptionOrNull()
+            assertTrue(failure.toString(), generateSequence(failure) { it.cause }
+                .any { it is SQLiteException && it.message.orEmpty().contains("qa rejects restored placement") })
+            assertFalse(db.backupCatalog().hasNonSyntheticWork())
+            assertFalse(target.hasRestoredMedia())
+            db.command("DROP TRIGGER reject_backup_placement")
+            val restored = archive.inputStream().use { backup.restoreClean(it) }
+            assertEquals(3, restored.nodes.size)
+            assertEquals(setOf(loose.name, placed.name), restored.documents.map { it.head.documentId }.toSet())
+        }
+        target.withDatabase { db ->
+            val (organization, imports) = target.organizedImports(db)
+            assertEquals(listOf(loose), imports.list().inOrganization(null))
+            assertEquals(listOf(placed), imports.list().inOrganization(destination))
+            assertEquals(3, organization.nodes().size)
+            for ((id, saved) in listOf(loose to old, placed to measured)) {
+                val reopened = imports.open(id)
+                assertFalse(reopened.recovered)
+                assertEquals(saved.version, reopened.version)
+                assertEquals(saved.snapshot, reopened.snapshot)
+                assertArrayEquals(photoBytes, reopened.photoBytes)
+            }
+            assertEquals(2L, db.documents().revisionCount(placed.name))
+        }
+    }
+
+    @Test
     fun invalidV1SchemaFailsMigrationWithoutDestructiveRecreation() = isolated {
         val (a, b) = seedV1()
         BundledSQLiteDriver().open(dbFile.absolutePath).use {
@@ -501,6 +570,20 @@ class StorageRuntimeQaTest {
         suspend fun assertAbsent(db: DocumentDatabase, attempted: DocumentSave) {
             assertNull(db.documents().operation(attempted.operationId))
             assertNull(db.documents().revision(attempted.targetId))
+        }
+
+        fun hasRestoredMedia(): Boolean = checkNotNull(directory.list()).any { it.startsWith("photo-") }
+
+        fun newBackupTarget(): Fixture = Fixture(context, testContext,
+            Files.createTempDirectory(directory.toPath(), "backup-target-").toFile())
+
+        fun backupStore(db: DocumentDatabase, imports: PhotoImports): PortableBackupStore {
+            val sync = ::syncPrivateDirectory
+            return PortableBackupStore(directory, sync, { stage, final -> Os.rename(stage.path, final.path) },
+                RoomDocumentTransactions(db), db.organization(), db.photoImports(), db.backupCatalog(),
+                { !imports.hasBackupDrafts() }) { photo, bytes ->
+                previewJpeg(ImportCandidate(photo.id, photo.sha256), bytes, photo).bitmap.recycle()
+            }
         }
 
         fun organizedImports(db: DocumentDatabase): Pair<OrganizationStore, PhotoImports> {

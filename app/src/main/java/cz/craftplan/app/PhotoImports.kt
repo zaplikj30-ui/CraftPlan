@@ -131,6 +131,13 @@ internal class PhotoImports(
     private val recoveryPreviewLock = Mutex()
     private val captures = CameraCaptureStore(File(directory, CameraCaptureStore.DIRECTORY), syncDirectory)
 
+    /** Restore is gated on an otherwise empty workspace, including unresolved files.
+     * Caller serializes entry from the UI; do not take captureLock under a DB writer. */
+    fun hasBackupDrafts(): Boolean = captures.attempts().isNotEmpty() ||
+        checkNotNull(directory.list()).any {
+            it.startsWith("import-") || it.startsWith(".import-") || it.startsWith(".camera-rejected-")
+        }
+
     suspend fun list(): PhotoList {
         // Repair only proven completed receives; partial streams never become candidates.
         staging.recoverCompletedExternalReceives()

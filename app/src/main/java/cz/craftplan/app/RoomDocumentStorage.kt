@@ -23,6 +23,7 @@ internal object AppDocumentStorage {
 
 internal data class DocumentStorage(
     val synthetic: DocumentRepository, val imports: PhotoImports, val organization: OrganizationStore? = null,
+    val backup: PortableBackupStore? = null,
 )
 
 private fun openDocumentStorage(context: Context): DocumentStorage {
@@ -48,7 +49,14 @@ private fun openDocumentStorage(context: Context): DocumentStorage {
     val organization = OrganizationStore(database.organization(), transactions) { sync(privateDirectory) }
     val imports = PhotoImports(privateDirectory, sync, ImportStaging(privateDirectory, sync, rename),
         transactions, database.photoImports(), organization, ::repository)
-    return DocumentStorage(synthetic, imports, organization)
+    val backup = PortableBackupStore(privateDirectory, sync, rename, transactions,
+        database.organization(), database.photoImports(), database.backupCatalog(), { !imports.hasBackupDrafts() }) { photo, bytes ->
+        val candidate = ImportCandidate(photo.id, photo.sha256)
+        val admitted = if (photo.mimeType == PhotoMediaFormat.JPEG.mime) previewJpeg(candidate, bytes, photo)
+            else previewStaticImport(candidate, bytes, photo)
+        admitted.bitmap.recycle()
+    }
+    return DocumentStorage(synthetic, imports, organization, backup)
 }
 
 internal fun openDocumentDatabase(context: Context, file: File): DocumentDatabase =

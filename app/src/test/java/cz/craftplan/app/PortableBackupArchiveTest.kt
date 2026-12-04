@@ -1,0 +1,138 @@
+package cz.craftplan.app
+
+import java.io.File
+import java.util.UUID
+import java.util.zip.CRC32
+import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
+import java.util.zip.ZipOutputStream
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+
+class PortableBackupArchiveTest {
+    @get:Rule val folder = TemporaryFolder()
+
+    private val sample = byteArrayOf(1, 2, 3, 4)
+    private fun id() = UUID.randomUUID().toString()
+
+    private fun cut(): BackupCut {
+        val customer = OrganizationNode(id(), null, OrganizationKind.CUSTOMER.code, "Cvičný", null, null, 1)
+        val job = OrganizationNode(id(), customer.id, OrganizationKind.JOB.code, "Zakázka", null, null, 2)
+        val folder = OrganizationNode(id(), job.id, OrganizationKind.FOLDER.code, "Složka", null, null, 3)
+        return BackupCut(id(), id(), listOf(folder, customer, job), listOf(document(null), document(folder.id)))
+    }
+
+    private fun document(nodeId: String?): BackupDocument {
+        val photo = StoredPhoto.synthetic.copy(id = PhotoId(id()), mediaId = UUID.randomUUID(),
+            size = sample.size, sha256 = sha256(sample))
+        val generation = id()
+        val old = id()
+        val current = id()
+        val dimension = PhotoDimension(UUID.randomUUID(), photo.id, PhotoAnchor(.1f, .2f), PhotoAnchor(.9f, .8f),
+            note = "Přesné", labelT = .3f).withManualLength("1/3 in")
+        val firstSnapshot = SnapshotCodec.encode(DocumentSnapshot(emptyList(), true, photo))
+        val nextSnapshot = SnapshotCodec.encode(DocumentSnapshot(listOf(dimension), false, photo))
+        return BackupDocument(DocumentHead(photo.id.name, generation, current, old), nodeId, listOf(
+            DocumentRevision(current, photo.id.name, generation, old, id(), 2, sha256(nextSnapshot), nextSnapshot),
+            DocumentRevision(old, photo.id.name, generation, null, id(), 1, sha256(firstSnapshot), firstSnapshot),
+        ))
+    }
+
+    @Test
+    fun roundTripRetainsActualMediaAndEveryRevision() {
+        val cut = cut()
+        val file = folder.newFile()
+        PortableBackupArchive.write(file, cut) { sample }
+        val media = mutableMapOf<PhotoId, ByteArray>()
+        val restored = PortableBackupArchive.read(file) { photo, bytes -> media[photo.id] = bytes }
+        assertEquals(cut.backupId, restored.backupId)
+        assertEquals(cut.snapshotCutId, restored.snapshotCutId)
+        assertEquals(cut.nodes, restored.nodes)
+        assertEquals(cut.documents.map { it.head to it.nodeId }, restored.documents.map { it.head to it.nodeId })
+        for ((expected, actual) in cut.documents.zip(restored.documents)) {
+            for ((before, after) in expected.revisions.zip(actual.revisions)) {
+                assertEquals(before.copy(snapshot = after.snapshot), after)
+                assertArrayEquals(before.snapshot, after.snapshot)
+                assertEquals(SnapshotCodec.decode(before.snapshot), SnapshotCodec.decode(after.snapshot))
+            }
+            assertArrayEquals(sample, media.getValue(PhotoId(expected.head.documentId)))
+        }
+    }
+
+    @Test
+    fun replacedMediaWithValidZipCrcStillFailsDeclaredDigest() {
+        val file = folder.newFile()
+        PortableBackupArchive.write(file, cut()) { sample }
+        var changed = false
+        val forged = rezip(file) { name, bytes ->
+            if (!changed && name.startsWith("media/")) {
+                changed = true
+                bytes.copyOf().apply { this[0] = 9 }
+            } else bytes
+        }
+        assertTrue(changed)
+        assertThrows(InvalidPortableBackup::class.java) { PortableBackupArchive.read(forged) }
+    }
+
+    @Test
+    fun incompleteExtraAndUnsupportedArchiveDataIsRejectedBeforeStaging() {
+        val file = folder.newFile()
+        PortableBackupArchive.write(file, cut()) { sample }
+        val bytes = file.readBytes()
+        val truncated = folder.newFile().also { it.writeBytes(bytes.copyOf(bytes.size - 1)) }
+        val extra = rezip(file, extra = true) { _, payload -> payload }
+        val compressed = rezip(file, stored = false) { _, payload -> payload }
+        val badManifest = rezip(file) { name, payload ->
+            if (name == "craftplan-backup.bin") payload.copyOf().apply { this[0] = 0 } else payload
+        }
+        for (invalid in listOf(truncated, extra, compressed, badManifest)) {
+            var staged = false
+            assertThrows(InvalidPortableBackup::class.java) {
+                PortableBackupArchive.read(invalid) { _, _ -> staged = true }
+            }
+            assertFalse(staged)
+        }
+    }
+
+    @Test
+    fun damagedGraphAndBrokenPreviousLinkAreNotExportable() {
+        val base = cut()
+        val saved = base.documents.last()
+        val file = folder.newFile()
+        val variants = listOf(
+            base.copy(documents = base.documents + saved),
+            base.copy(documents = listOf(saved.copy(nodeId = id()))),
+            base.copy(documents = listOf(saved.copy(revisions = saved.revisions.take(1)))),
+            base.copy(nodes = base.nodes.map { if (it.kind == OrganizationKind.FOLDER) it.copy(parentId = it.id) else it }),
+        )
+        for (broken in variants) {
+            assertThrows(InvalidPortableBackup::class.java) { PortableBackupArchive.write(file, broken) { sample } }
+            assertEquals(0L, file.length())
+        }
+    }
+
+    private fun rezip(file: File, extra: Boolean = false, stored: Boolean = true,
+        change: (String, ByteArray) -> ByteArray,
+    ): File = folder.newFile().also { output ->
+        ZipFile(file).use { source ->
+            ZipOutputStream(output.outputStream()).use { target ->
+                fun writeEntry(name: String, bytes: ByteArray) {
+                    val entry = ZipEntry(name)
+                    if (stored) {
+                        entry.method = ZipEntry.STORED
+                        entry.size = bytes.size.toLong()
+                        entry.compressedSize = entry.size
+                        entry.crc = CRC32().apply { update(bytes) }.value
+                    }
+                    target.putNextEntry(entry); target.write(bytes); target.closeEntry()
+                }
+                for (entry in source.entries().asSequence()) {
+                    writeEntry(entry.name, change(entry.name, source.getInputStream(entry).use { it.readBytes() }))
+                }
+                if (extra) writeEntry("unexpected.txt", byteArrayOf(1))
+            }
+        }
+    }
+}
