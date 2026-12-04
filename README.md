@@ -2,11 +2,10 @@
 
 ## Aktuální stav a další krok
 
-### M1 – zbytečné kreslení skryté mřížky při zoomu (4. 12. 2026)
+### M1 – optimalizace zakrytých teček zůstává odložená (4. 12. 2026)
 
-- Editor už neposílá k vykreslení mřížku zakrytou neprůhlednou fotografií. Při částečném zakrytí vynechá jen celé tečky bezpečně uvnitř obrázku; poloprůhledné obrázky, okraje, kreslení kót, jejich přesnost ani vzhled popisků se nemění. Jde o snížení průběžné práce v pozadí s libovolným počtem kót, ne o prokázanou příčinu většího propadu při 200–500.
-- **PASS 462/462 JVM testů**, 0 chyb a přeskočení, včetně dvou regresí viditelnosti mřížky; kompilace release a Android QA, strict/offline. **NOT RUN** vizuální Android kontrola a výkonové A/B. Před závěrem o zrychlení porovnat APK 252 a nový kandidát stejně: shodný syntetický podklad, zoom/posun, lehký případ 5 a zátěž 200/500, zachované okraje a průhlednost. Bez nového APK, Actions či veřejného vydání v této změně.
-
+- Ověřeno původní [rozhodnutí z 2. 12. v PR #5](https://github.com/zaplikj30-ui/CraftPlan/pull/5#issuecomment-7341189065): mřížku na M1 neměnit, zakryté tečky řešit až s návrhem vícefotkového plátna s pohyblivými fotografiemi nebo při prokázaném významném podílu na zátěži. Dosavadní měření ukazuje nárůst s počtem kót, ne významný podíl mřížky.
+- Pokus [31c0d25](https://github.com/zaplikj30-ui/CraftPlan/commit/31c0d25813bf9302b8ad431d2e0ed37a557c58a0) je vrácen běžným navazujícím commitem. Zdroj i testy jsou zpět stejné jako u APK 252 (rozdíl pouze README). Žádné nové APK ani Actions. Další diagnostika zoomu má zkoumat rostoucí práci při vykreslování kót, ne znovu optimalizovat mřížku bez důkazu.
 
 ### M1 – fyzická kontrola editoru a zátěže, APK 252 (4. 12. 2026)
 

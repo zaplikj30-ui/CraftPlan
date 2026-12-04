@@ -384,15 +384,14 @@ internal class PhotoEditorView(context: Context, photo: Bitmap, media: StoredPho
         val saveCount = canvas.save()
         canvas.clipRect(0, 0, width, height)
         canvas.drawColor(WORKSPACE_COLOR)
+        // Always visible on the empty workspace; the opaque photo covers the dots.
+        drawWorkspaceGrid(canvas)
         photoBounds.set(
             viewport.left,
             viewport.top,
             viewport.photoRight,
             viewport.photoBottom,
         )
-        // Never queue dots the opaque photo will completely cover. Transparent
-        // images and the photo edge still get the original grid underneath.
-        drawWorkspaceGrid(canvas, !image.hasAlpha())
         canvas.drawBitmap(image, null, photoBounds, paint)
         val drag = dimensionDrag
         val edit = dimensionEdit
@@ -456,24 +455,19 @@ internal class PhotoEditorView(context: Context, photo: Bitmap, media: StoredPho
             msdfAtlas?.needsAnotherFrame == true) postInvalidateOnAnimation()
     }
 
-    private fun drawWorkspaceGrid(canvas: Canvas, opaquePhoto: Boolean) {
+    private fun drawWorkspaceGrid(canvas: Canvas) {
         // A visual motion cue only; not a ruler or a measurement coordinate system.
         // Keep it tied to the moving workspace, rather than to screen coordinates.
         val spacing = 44f * density
         if (spacing <= 0f) return
         val radius = 1.4f * density
-        // A two-pixel guard keeps the antialiased dot and bitmap filtering
-        // away from the boundary where the background may still contribute.
-        val covered = WorkspaceGridOcclusion(photoBounds.left, photoBounds.top, photoBounds.right,
-            photoBounds.bottom, radius + 2f, opaquePhoto)
-        if (covered.coversViewport(width, height)) return
         val x0 = workspaceGridOffset(viewport.left, spacing)
         val y0 = workspaceGridOffset(viewport.top, spacing)
         var y = y0
         while (y < height) {
             var x = x0
             while (x < width) {
-                if (!covered.covers(x, y)) canvas.drawCircle(x, y, radius, gridPaint)
+                canvas.drawCircle(x, y, radius, gridPaint)
                 x += spacing
             }
             y += spacing
