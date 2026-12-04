@@ -5,7 +5,7 @@
 ### M1 – Android regrese a testovací APK 252 (4. 12. 2026)
 
 - **PASS 3/3 na čistém Android emulátoru**: [série, bezpečná obnova a opakování Uložit a skončit](https://github.com/zaplikj30-ui/CraftPlan/actions/runs/47313452797). Prošel ověřovač přesného seznamu tří metod. Testovací revize `7a338481eefdb1f239d00c8f2e8ce6e604e600ac` a [zdroj APK 252](https://github.com/zaplikj30-ui/CraftPlan/commit/8058de36272916732acb60f82595e4fee3898028) mají shodný zdrojový strom `75c553a0244b56ac84aca8e43e098b50002cc0cc`.
-- **PASS sestavení a podpis**: [APK 252, versionCode 1252](https://github.com/zaplikj30-ui/CraftPlan/actions/runs/47314719021). SHA-256 APK `c6fabe16541c4191d0682cf66c4b20edbce2f3902e67685c2dd5311faacd205c`, ověřen proti záznamu CI. Stejný podpis jako APK 250. Bez veřejného vydání. **Instalace na Samsung a ověření oprav na telefonu zatím NOT RUN**, telefon při instalaci nebyl dostupný přes USB. Brána M1 zůstává otevřená.
+- **PASS sestavení a podpis**: [APK 252, versionCode 1252](https://github.com/zaplikj30-ui/CraftPlan/actions/runs/47314719021). SHA-256 APK `c6fabe16541c4191d0682cf66c4b20edbce2f3902e67685c2dd5311faacd205c`, ověřen proti záznamu CI. Stejný podpis jako APK 250. Bez veřejného vydání. **Instalace na Samsung Galaxy S24 Ultra PASS:** po obnově spojení ADB úspěšně aktualizováno z `1250` na `1252` přes `install -r` bez odinstalace nebo vymazání dat. Verze `1252` (`0.1.0-test`) ověřena přímo z Android Package Manageru. Praktické ověření nových oprav na telefonu zatím NOT RUN. Brána M1 zůstává otevřená.
 
 
 ### M1 – závěrečné ověření výsledné verze (4. 12. 2026)
