@@ -104,6 +104,7 @@ internal class RoomPhotoCopyStore(
     private val organization: OrganizationDao,
     private val catalog: PhotoImportDao,
     private val journal: PhotoCopyDao,
+    private val photoTrash: PhotoTrashDao,
     private val prepareMedia: (StoredPhoto, StoredPhoto) -> Unit,
     private val syncDatabaseDirectory: () -> Unit,
     private val discardUnpublishedMedia: (StoredPhoto) -> Unit,
@@ -117,7 +118,7 @@ internal class RoomPhotoCopyStore(
             val pinned = head(photo.documentId) ?: throw PhotoCopyConflict()
             if (photo == PhotoId.SYNTHETIC_WORKBENCH || pinned.revisionId == null ||
                 organization.placement(photo.documentId) != location ||
-                !catalog.exists(photo.documentId)) throw PhotoCopyConflict()
+                !catalog.exists(photo.documentId) || photoTrash.isTrashed(photo.documentId)) throw PhotoCopyConflict()
             PhotoCopySourcePin(pinned, location)
         }
         OrganizationPhotoCopyIntent(id, destination, sources).also { OrganizationPhotoCopyIntentCodec.encode(it) }
@@ -152,7 +153,7 @@ internal class RoomPhotoCopyStore(
                 for (pin in intent.sources) {
                     if (head(pin.head.documentId) != pin.head ||
                         organization.placement(pin.head.documentId) != pin.placement ||
-                        !catalog.exists(pin.head.documentId)) throw PhotoCopyConflict()
+                        !catalog.exists(pin.head.documentId) || photoTrash.isTrashed(pin.head.documentId)) throw PhotoCopyConflict()
                 }
                 journal.reserve(PhotoCopyOperationRow(token, bytes, null))
             }
@@ -265,7 +266,8 @@ internal class RoomPhotoCopyStore(
         var totalBytes = 0L
         return intent.sources.map { source ->
             val h = source.head
-            if (requireCurrent && (head(h.documentId) != h || organization.placement(h.documentId) != source.placement)) {
+            if (requireCurrent && (head(h.documentId) != h || organization.placement(h.documentId) != source.placement ||
+                    photoTrash.isTrashed(h.documentId))) {
                 throw PhotoCopyConflict()
             }
             val chain = mutableListOf<DocumentRevision>()
@@ -316,6 +318,7 @@ internal class RoomPhotoCopyStore(
                 override suspend fun sourceIsUnchanged(source: BackupDocument, photo: StoredPhoto): Boolean {
                     val id = source.head.documentId
                     return documents.head(id) == source.head && organization.placement(id) == source.nodeId &&
+                        !photoTrash.isTrashed(id) &&
                         documents.revisionCount(id) == source.revisions.size.toLong() && catalogMatches(id, photo) &&
                         source.revisions.all { expected ->
                             val current = documents.revision(expected.revisionId) ?: return@all false

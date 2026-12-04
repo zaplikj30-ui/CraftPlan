@@ -226,6 +226,16 @@
     <string name="organization_selection_count">Označeno: %1$d</string>
     <string name="organization_select_all">Označit vše</string>
     <string name="organization_selection_actions">Akce výběru</string>
+    <string name="organization_trash">Koš</string>
+    <string name="organization_trash_move">Přesunout do Koše</string>
+    <string name="organization_trash_confirm">Počet fotografií: %1$d. Z Koše je můžeš obnovit. Nic se nemaže natrvalo.</string>
+    <string name="organization_trash_failed">Stav se nepodařilo potvrdit. Zkontroluj seznam a zkus to znovu.</string>
+    <string name="organization_trash_empty">Koš je prázdný.</string>
+    <string name="organization_trash_photo">Fotografie v Koši %1$d</string>
+    <string name="organization_trash_restore">Obnovit označené</string>
+    <string name="organization_trash_restored">Fotografie se vrátily na původní místo.</string>
+    <string name="organization_trash_recovered">Obnovené z koše</string>
+    <string name="organization_trash_restored_recovery">Fotografie, jejichž původní místo už neexistuje, najdeš v přehledu Obnovené z koše.</string>
     <string name="organization_move_photos">Přesunout do zakázky nebo složky</string>
     <string name="organization_move_confirm">Přesunout</string>
     <string name="organization_move_destination">Cíl: %1$s</string>

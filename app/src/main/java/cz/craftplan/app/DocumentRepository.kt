@@ -38,8 +38,12 @@ internal class UncertainDocumentSave(cause: Exception) : IOException("Save must 
 internal class DocumentRepository(
     private val transactions: DocumentTransactions,
     private val photos: PrivatePhotoStore,
+    private val isTrashed: suspend () -> Boolean,
     private val syncStorage: () -> Unit,
 ) {
+    constructor(transactions: DocumentTransactions, photos: PrivatePhotoStore, syncStorage: () -> Unit) :
+        this(transactions, photos, { false }, syncStorage)
+
     private val photo = photos.photo
     private val documentId = photo.id.documentId
 
@@ -53,6 +57,7 @@ internal class DocumentRepository(
             }
         }
         return transactions.read {
+            if (isTrashed()) throw PhotoTrashConflict()
             val head = checkNotNull(checkedHead(documentId, allowRecovery = true))
             val latest = head.revisionId
             if (latest == null) {
@@ -131,6 +136,7 @@ internal class DocumentRepository(
             ) throw DocumentConflict()
             return true
         }
+        if (isTrashed()) throw PhotoTrashConflict()
         if (head.revisionId != proposed.previousRevisionId || revision(proposed.revisionId) != null) {
             throw DocumentConflict()
         }
@@ -155,13 +161,16 @@ internal class DocumentRepository(
             transactions: DocumentTransactions,
             photoId: PhotoId,
             repository: (StoredPhoto) -> DocumentRepository,
-        ): OpenDocument = openConfirmedMedia(transactions, photoId) { repository(it).photos.readAndSync() }
+            isTrashed: suspend () -> Boolean = { false },
+        ): OpenDocument = openConfirmedMedia(transactions, photoId, isTrashed) { repository(it).photos.readAndSync() }
 
         suspend fun openConfirmedMedia(
             transactions: DocumentTransactions,
             photoId: PhotoId,
+            isTrashed: suspend () -> Boolean = { false },
             readMedia: (StoredPhoto) -> ByteArray,
         ): OpenDocument = transactions.read {
+            if (isTrashed()) throw PhotoTrashConflict()
             val head = checkedHead(photoId.documentId, allowRecovery = true)
                 ?: throw IOException("Missing document head")
             val latest = head.revisionId ?: throw IOException("Document has no confirmed revision")

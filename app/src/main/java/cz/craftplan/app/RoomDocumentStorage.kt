@@ -26,6 +26,7 @@ internal data class DocumentStorage(
     val synthetic: DocumentRepository, val imports: PhotoImports, val organization: OrganizationStore? = null,
     val backup: PortableBackupStore? = null,
     val copies: OrganizationCopySession? = null,
+    val trash: PhotoTrashStore? = null,
 )
 
 private fun openDocumentStorage(context: Context): DocumentStorage {
@@ -40,19 +41,19 @@ private fun openDocumentStorage(context: Context): DocumentStorage {
         Os.rename(staged.absolutePath, final.absolutePath)
     }
     fun repository(photo: StoredPhoto, source: () -> ByteArray) =
-        DocumentRepository(transactions, PrivatePhotoStore(privateDirectory, sync, rename, photo, source)) {
-            sync(privateDirectory)
-        }
+        DocumentRepository(transactions, PrivatePhotoStore(privateDirectory, sync, rename, photo, source),
+            isTrashed = { database.photoTrash().isTrashed(photo.id.documentId) },
+        ) { sync(privateDirectory) }
     val synthetic = repository(StoredPhoto.synthetic) {
         context.resources.openRawResource(R.raw.synthetic_workbench).use {
             it.readNBytes(StoredPhoto.synthetic.size + 1)
         }
     }
-    val organization = OrganizationStore(database.organization(), transactions) { sync(privateDirectory) }
+    val organization = OrganizationStore(database.organization(), transactions, database.photoTrash()) { sync(privateDirectory) }
     val imports = PhotoImports(privateDirectory, sync, ImportStaging(privateDirectory, sync, rename),
-        transactions, database.photoImports(), organization, ::repository)
+        transactions, database.photoImports(), organization, database.photoTrash(), ::repository)
     val backup = PortableBackupStore(privateDirectory, sync, rename, transactions,
-        database.organization(), database.photoImports(), database.backupCatalog(), database.photoCopies(), { !imports.hasBackupDrafts() }) { photo, bytes ->
+        database.organization(), database.photoImports(), database.backupCatalog(), database.photoCopies(), database.photoTrash(), { !imports.hasBackupDrafts() }) { photo, bytes ->
         val candidate = ImportCandidate(photo.id, photo.sha256)
         val admitted = if (photo.mimeType == PhotoMediaFormat.JPEG.mime) previewJpeg(candidate, bytes, photo)
             else previewStaticImport(candidate, bytes, photo)
@@ -60,7 +61,7 @@ private fun openDocumentStorage(context: Context): DocumentStorage {
     }
     val media = OrganizationPhotoCopyMedia(privateDirectory, sync, rename)
     val journal = RoomPhotoCopyStore(transactions, database.organization(), database.photoImports(),
-        database.photoCopies(), media::prepare, { sync(privateDirectory) }, media::discardUnpublished)
+        database.photoCopies(), database.photoTrash(), media::prepare, { sync(privateDirectory) }, media::discardUnpublished)
     val pendingCopy = context.getSharedPreferences("m2_copy_confirmation", Context.MODE_PRIVATE)
     val copies = OrganizationCopySession(journal, object : OrganizationCopyCheckpoint {
         override fun read(): UUID? = pendingCopy.getString("operation", null)?.let(UUID::fromString)
@@ -77,13 +78,15 @@ private fun openDocumentStorage(context: Context): DocumentStorage {
             id !in confirmed || id in needsRecovery || fresh.placements[id.name] != location
         }) throw PhotoCopyConflict()
     }
-    return DocumentStorage(synthetic, imports, organization, backup, copies)
+    val trash = PhotoTrashStore(transactions, database.organization(), database.photoTrash(),
+        database.photoCopies()) { sync(privateDirectory) }
+    return DocumentStorage(synthetic, imports, organization, backup, copies, trash)
 }
 
 internal fun openDocumentDatabase(context: Context, file: File): DocumentDatabase =
     Room.databaseBuilder<DocumentDatabase>(context, file.absolutePath)
         .setDriver(BundledSQLiteDriver())
-        .addMigrations(PHOTO_CATALOG_MIGRATION, ORGANIZATION_MIGRATION, PHOTO_COPY_MIGRATION)
+        .addMigrations(PHOTO_CATALOG_MIGRATION, ORGANIZATION_MIGRATION, PHOTO_COPY_MIGRATION, PHOTO_TRASH_MIGRATION)
         .setJournalMode(RoomDatabase.JournalMode.TRUNCATE)
         .setQueryCoroutineContext(Dispatchers.IO)
         .build()

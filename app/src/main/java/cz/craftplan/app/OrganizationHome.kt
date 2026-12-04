@@ -76,14 +76,22 @@ internal fun OrganizationHome(
     var formId by rememberSaveable { mutableStateOf<String?>(null) }
     var customerForNewJob by rememberSaveable { mutableStateOf(false) }
     var customerDraft by rememberSaveable { mutableStateOf<ArrayList<String>?>(null) }
+    var trashDialog by rememberSaveable { mutableStateOf(false) }
+    var trashConfirm by remember(gallery, navigating, state.organizationNodeId) { mutableStateOf(false) }
+
 
     val photoScope = when {
         gallery == GallerySource.ALL -> OrganizationPhotoScope.All
+        gallery == GallerySource.RECOVERED -> OrganizationPhotoScope.Recovered
         gallery == GallerySource.DRAFTS -> OrganizationPhotoScope.At(null)
         navigating && current == null -> OrganizationPhotoScope.None
         else -> OrganizationPhotoScope.At(current?.id)
     }
     val photos = state.importedPhotos
+    val hasRecovered = remember(photos.trashEntries) { photos.trashEntries.any { it.restoredToRecovery } }
+    val trashCanMutate = state.photoListStatus == PhotoListStatus.READY && state.organizationCopyReady &&
+        state.organizationCopyWork?.let { it.receipt != null } != false
+
     // Changing layout, opening a menu or tapping a checkbox must not rescan the gallery.
     val projection = remember(photos, photoScope) { photos.projectOrganizationPhotos(photoScope) }
     val candidates = projection.visible
@@ -113,6 +121,7 @@ internal fun OrganizationHome(
             moveFailed = false
             copyDialog = false
             copyFailed = false
+            trashConfirm = false
         }
     }
 
@@ -163,6 +172,44 @@ internal fun OrganizationHome(
                 onAcknowledge = { state.acknowledgeOrganizationCopy(copyWork.intent.operationId) },
             )
         }
+    }
+
+    if (trashConfirm && inSelection) {
+        AlertDialog(
+            onDismissRequest = { if (!state.organizationBusy) trashConfirm = false },
+            title = { Text(stringResource(R.string.organization_trash_move)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(stringResource(R.string.organization_trash_confirm, selected.size))
+                    if (state.organizationTrashFailed) Text(stringResource(R.string.organization_trash_failed))
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    state.trashOrganizationPhotos(selected) { ok ->
+                        if (ok) { trashConfirm = false; selectedIds = emptySet() }
+                    }
+                }, enabled = canNavigate && trashCanMutate) {
+                    Text(stringResource(R.string.organization_trash_move))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { trashConfirm = false }, enabled = !state.organizationBusy) {
+                    Text(stringResource(R.string.cancel_value))
+                }
+            },
+        )
+    }
+
+    if (trashDialog) {
+        OrganizationTrashDialog(photos, state.organizationThumbnails,
+            busy = !canNavigate || state.photoListStatus == PhotoListStatus.LOADING,
+            mayRestore = trashCanMutate,
+            failed = state.organizationTrashFailed,
+            restoredToRecovery = state.organizationTrashRestoredToRecovery,
+            onRestore = state::restoreOrganizationPhotos,
+            onClose = { trashDialog = false; state.clearOrganizationTrashMessage() },
+        )
     }
 
     fun create(kind: OrganizationKind, parentId: String?) {
@@ -274,6 +321,9 @@ internal fun OrganizationHome(
                 onCopy = if (state.organizationCopyReady && copyWork == null && !state.organizationCopyCheckFailed) {
                     { copyFailed = false; copyDialog = true }
                 } else null,
+                onTrash = if (trashCanMutate) {
+                    { state.clearOrganizationTrashMessage(); trashConfirm = true }
+                } else null,
             )
         } else Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             if (root && gallery == null) {
@@ -282,6 +332,8 @@ internal fun OrganizationHome(
                         Icon(painterResource(R.drawable.ic_home_menu), stringResource(R.string.organization_menu))
                     }
                     DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        DropdownMenuItem(text = { Text(stringResource(R.string.organization_trash)) },
+                            onClick = { menu = false; state.clearOrganizationTrashMessage(); trashDialog = true })
                         DropdownMenuItem(text = { Text(stringResource(R.string.editor_settings)) },
                             onClick = { menu = false; settings = true })
                         if (BuildConfig.ENABLE_STRESS_TOOLS) {
@@ -298,6 +350,7 @@ internal fun OrganizationHome(
             Text(
                 when {
                     current != null -> nodeLabel(current)
+                    gallery == GallerySource.RECOVERED -> stringResource(R.string.organization_trash_recovered)
                     gallery != null -> stringResource(R.string.organization_gallery)
                     navigating -> stringResource(R.string.organization_jobs)
                     else -> stringResource(R.string.app_name)
@@ -341,6 +394,7 @@ internal fun OrganizationHome(
                 }
                 DropdownMenu(expanded = galleryMenu && canNavigate, onDismissRequest = { galleryMenu = false }) {
                     for (option in GallerySource.entries) {
+                        if (option == GallerySource.RECOVERED && !hasRecovered) continue
                         DropdownMenuItem(
                             text = { Text(stringResource(option.label)) },
                             onClick = { galleryMenu = false; openGallerySource(option) },
@@ -382,6 +436,11 @@ internal fun OrganizationHome(
                 }
                 item(span = { GridItemSpan(maxLineSpan) }) {
                     Text(stringResource(R.string.organization_drafts), style = MaterialTheme.typography.titleMedium)
+                }
+                if (hasRecovered) item(span = { GridItemSpan(maxLineSpan) }) {
+                    TextButton(onClick = { openGallerySource(GallerySource.RECOVERED) }, enabled = canNavigate && !inSelection) {
+                        Text(stringResource(R.string.organization_trash_recovered))
+                    }
                 }
             } else if (navigating && current == null && locationReady) {
                 item(span = { GridItemSpan(maxLineSpan) }) {
@@ -452,6 +511,7 @@ private enum class GallerySource(val label: Int) {
     ALL(R.string.organization_all_photos),
     DRAFTS(R.string.organization_drafts),
     JOBS(R.string.organization_jobs_folders),
+    RECOVERED(R.string.organization_trash_recovered),
 }
 
 @Composable

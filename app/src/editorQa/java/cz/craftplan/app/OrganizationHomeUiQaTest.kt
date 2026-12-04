@@ -90,6 +90,11 @@ class OrganizationHomeUiQaTest {
             await(R.string.organization_add)
 
             click(R.string.organization_menu, byDescription = true)
+            click(R.string.organization_trash)
+            await(R.string.organization_trash)
+            await(android.R.string.cancel)
+            click(android.R.string.cancel)
+            click(R.string.organization_menu, byDescription = true)
             click(R.string.editor_settings)
             await(R.string.backup_settings)
             click(R.string.organization_photo_settings)

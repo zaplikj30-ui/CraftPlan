@@ -27,12 +27,13 @@ internal class PortableBackupStore(
     private val photoDao: PhotoImportDao,
     private val backupDao: BackupCatalogDao,
     private val copyDao: PhotoCopyDao,
+    private val trashDao: PhotoTrashDao,
     private val noRecoverableDrafts: suspend () -> Boolean,
     private val availableBytes: (() -> Long)? = null,
     private val verifyPhoto: (StoredPhoto, ByteArray) -> Unit,
 ) {
     /** Make a single Room read snapshot. Existing confirmed media/revisions are
-     * immutable and cannot be deleted in this slice. Future trash/GC must
+     * immutable; reversible trash only changes placement and its journal. Future purge must
      * coordinate an explicit pin before this reader transaction is released. */
     private suspend fun confirmedCut(): BackupCut = transactions.read {
         if (!noRecoverableDrafts() || copyDao.hasPending()) throw BackupSourceNeedsReview()
@@ -75,7 +76,7 @@ internal class PortableBackupStore(
             BackupCopyOperation(intent, PhotoCopyReceipt(intent.operationId, checkNotNull(row.fingerprint),
                 intent.destination, mapping))
         }
-        BackupCut(UUID.randomUUID().toString(), UUID.randomUUID().toString(), nodes, documents, operations)
+        BackupCut(UUID.randomUUID().toString(), UUID.randomUUID().toString(), nodes, documents, operations, trashDao.all())
     }
 
     /** Caller owns this private temporary file and must later copy or discard it.
@@ -185,6 +186,10 @@ internal class PortableBackupStore(
                             copyDao.insertOrigin(PhotoCopyOriginRow(origin.targetId, op, origin.sourceId, origin.sourceRevision))
                         }
                         check(copyDao.complete(op, receipt.fingerprint) == 1)
+                    }
+                    for (entry in cut.trashEntries) {
+                        context.ensureActive()
+                        trashDao.save(entry)
                     }
                     context.ensureActive()
                     bodyReachedCommit = true

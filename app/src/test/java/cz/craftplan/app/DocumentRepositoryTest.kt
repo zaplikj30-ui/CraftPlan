@@ -72,6 +72,26 @@ class DocumentRepositoryTest {
         assertArrayEquals(bundledSyntheticPhoto(), reopened.photoBytes)
     }
     @Test
+    fun editorCannotWriteANewRevisionWhileThePhotoIsInTrash() = runBlocking {
+        val storage = TestDocumentTransactions()
+        val photos = PrivatePhotoStore(folder.newFolder(), {}) { bundledSyntheticPhoto() }
+        var trashed = false
+        val repository = DocumentRepository(storage, photos, isTrashed = { trashed }) {}
+        val initial = repository.open()
+        val first = DocumentSave(initial.version, 1, initial.snapshot)
+        val ack = repository.save(first)
+        trashed = true
+        assertEquals(ack, repository.save(first)) // Verify a previous write, not a new edit.
+        fails<PhotoTrashConflict> { repository.open() }
+        val newer = DocumentSave(ack.version, 2, initial.snapshot.copy(showNotes = false))
+        fails<UncertainDocumentSave> { repository.save(newer) }
+        assertEquals(setOf(first.targetId), storage.revisions.keys)
+        trashed = false
+        assertEquals(initial.snapshot, repository.open().snapshot)
+        assertEquals(newer.targetId, repository.save(newer).version.revisionId)
+    }
+
+    @Test
     fun failedPublicationRollsBackAndRetryUsesTheSameIdentifiers() = runBlocking {
         val storage = TestDocumentTransactions()
         val repository = newRepository(storage)

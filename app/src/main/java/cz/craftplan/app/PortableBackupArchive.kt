@@ -17,7 +17,7 @@ import java.util.zip.ZipOutputStream
 /** Candidate format limits, independent of Room's schema. V1 accepts only archives
  * this writer produces: ordinary single-volume ZIP, stored entries, no comments. */
 internal const val MAX_BACKUP_FILE_BYTES = 2L * 1024 * 1024 * 1024
-private const val MAX_BACKUP_DOCUMENTS = 2_000
+internal const val MAX_BACKUP_DOCUMENTS = 2_000
 private const val MAX_BACKUP_NODES = 10_000
 internal const val MAX_BACKUP_SNAPSHOT_BYTES = 32 * 1024 * 1024
 internal const val MAX_BACKUP_REVISIONS = 20_000
@@ -40,6 +40,7 @@ internal data class BackupCut(
     val nodes: List<OrganizationNode>,
     val documents: List<BackupDocument>,
     val copyOperations: List<BackupCopyOperation> = emptyList(),
+    val trashEntries: List<PhotoTrashEntry> = emptyList(),
 )
 
 /** Only completed operations travel with a whole-workspace backup. */
@@ -52,6 +53,7 @@ internal object PortableBackupArchive {
     private const val MAGIC = 0x4350424B // CPBK
     private const val LEGACY_FORMAT = 1
     private const val COPY_PROVENANCE_FORMAT = 2
+    private const val PHOTO_TRASH_FORMAT = 3
     private const val MAX_COPY_INTENT_BYTES = 512 * 1024
     private const val MEASUREMENT_ENCODING = 1
 
@@ -149,6 +151,7 @@ internal object PortableBackupArchive {
         }
 
         verifyCopyOperations(cut)
+        verifyTrashEntries(cut)
 
         val photoIds = hashSetOf<String>()
         val mediaIds = hashSetOf<UUID>()
@@ -190,6 +193,20 @@ internal object PortableBackupArchive {
         }
     }
 
+    private fun verifyTrashEntries(cut: BackupCut) {
+        rejectUnless(cut.trashEntries.size <= cut.documents.size, "Trash entry count limit")
+        val documents = cut.documents.associateBy { it.head.documentId }
+        val seen = hashSetOf<String>()
+        for (entry in cut.trashEntries) {
+            requireUuid(entry.photoId)
+            requireUuid(entry.token)
+            entry.originalNodeId?.let(::requireUuid)
+            val photo = documents[entry.photoId] ?: throw InvalidPortableBackup("Trash entry without photo")
+            rejectUnless(seen.add(entry.photoId) && photo.nodeId == null && entry.trashedAt >= 0 &&
+                (!entry.restoredToRecovery || entry.originalNodeId != null), "Conflicting trash entry")
+        }
+    }
+
     private fun verifyCopyOperations(cut: BackupCut) {
         rejectUnless(cut.copyOperations.size <= cut.documents.size, "Copy operation count limit")
         val documents = cut.documents.mapTo(hashSetOf()) { it.head.documentId }
@@ -225,11 +242,16 @@ internal object PortableBackupArchive {
     private fun encode(cut: BackupCut): ByteArray = BoundedManifest().apply {
         DataOutputStream(this).use { d ->
             d.writeInt(MAGIC)
-            d.writeInt(if (cut.copyOperations.isEmpty()) LEGACY_FORMAT else COPY_PROVENANCE_FORMAT)
+            val format = when {
+                cut.trashEntries.isNotEmpty() -> PHOTO_TRASH_FORMAT
+                cut.copyOperations.isNotEmpty() -> COPY_PROVENANCE_FORMAT
+                else -> LEGACY_FORMAT
+            }
+            d.writeInt(format)
             d.writeInt(MEASUREMENT_ENCODING)
             d.writeUTF(cut.backupId)
             d.writeUTF(cut.snapshotCutId)
-            d.writeByte(0) // Confirmed whole-workspace scope. No trash exists in this slice.
+            d.writeByte(0) // Confirmed whole workspace, including trash if present.
             d.writeInt(cut.nodes.size)
             for (node in cut.nodes) {
                 d.writeUTF(node.id); d.optional(node.parentId); d.writeInt(node.kindCode)
@@ -247,7 +269,7 @@ internal object PortableBackupArchive {
                     d.writeInt(revision.snapshot.size); d.write(revision.snapshot)
                 }
             }
-            if (cut.copyOperations.isNotEmpty()) {
+            if (format >= COPY_PROVENANCE_FORMAT) {
                 d.writeInt(cut.copyOperations.size)
                 for ((intent, receipt) in cut.copyOperations) {
                     val encoded = OrganizationPhotoCopyIntentCodec.encode(intent)
@@ -257,13 +279,23 @@ internal object PortableBackupArchive {
                     for (origin in receipt.origins) d.writeUTF(origin.targetId)
                 }
             }
+            if (format >= PHOTO_TRASH_FORMAT) {
+                d.writeInt(cut.trashEntries.size)
+                for (entry in cut.trashEntries) {
+                    d.writeUTF(entry.photoId)
+                    d.optional(entry.originalNodeId)
+                    d.writeUTF(entry.token)
+                    d.writeLong(entry.trashedAt)
+                    d.writeByte(if (entry.restoredToRecovery) 1 else 0)
+                }
+            }
         }
     }.toByteArray().also { rejectUnless(it.size <= MAX_MANIFEST_BYTES, "Manifest size limit") }
 
     private fun decode(bytes: ByteArray): BackupCut = DataInputStream(ByteArrayInputStream(bytes)).use { d ->
         rejectUnless(d.readInt() == MAGIC, "Unsupported backup format")
         val format = d.readInt()
-        rejectUnless(format in LEGACY_FORMAT..COPY_PROVENANCE_FORMAT && d.readInt() == MEASUREMENT_ENCODING,
+        rejectUnless(format in LEGACY_FORMAT..PHOTO_TRASH_FORMAT && d.readInt() == MEASUREMENT_ENCODING,
             "Unsupported backup format")
         val backupId = d.readUTF()
         val snapshotCutId = d.readUTF()
@@ -296,7 +328,9 @@ internal object PortableBackupArchive {
             BackupDocument(head, placement, rows)
         }
         val operations = if (format == LEGACY_FORMAT) emptyList() else {
-            val n = d.count(documents.size).also { rejectUnless(it > 0, "Empty copy operation metadata") }
+            val n = d.count(documents.size).also {
+                rejectUnless(format >= PHOTO_TRASH_FORMAT || it > 0, "Empty copy operation metadata")
+            }
             var origins = 0
             List(n) {
                 val size = d.count(MAX_COPY_INTENT_BYTES)
@@ -312,8 +346,20 @@ internal object PortableBackupArchive {
                 BackupCopyOperation(intent, PhotoCopyReceipt(intent.operationId, fingerprint, intent.destination, mapping))
             }
         }
+        val trash = if (format < PHOTO_TRASH_FORMAT) emptyList() else {
+            val n = d.count(documents.size).also { rejectUnless(it > 0, "Empty trash metadata") }
+            List(n) {
+                val id = d.readUTF()
+                val original = d.optional()
+                val token = d.readUTF()
+                val time = d.readLong()
+                val state = d.readUnsignedByte()
+                rejectUnless(state in 0..1, "Invalid trash state")
+                PhotoTrashEntry(id, original, token, time, restoredToRecovery = state == 1)
+            }
+        }
         rejectUnless(d.read() == -1, "Unexpected manifest bytes")
-        BackupCut(backupId, snapshotCutId, nodes, documents, operations)
+        BackupCut(backupId, snapshotCutId, nodes, documents, operations, trash)
     }
 
     private fun checkZipDirectoryBounds(file: File): Int = RandomAccessFile(file, "r").use { input ->

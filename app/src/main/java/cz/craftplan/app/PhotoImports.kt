@@ -38,6 +38,7 @@ internal data class PhotoList(
     val emptyCaptureOnly: Set<PhotoId> = emptySet(),
     val unconfirmedPublications: List<PhotoId> = emptyList(),
     val placements: Map<String, String> = emptyMap(),
+    val trashEntries: List<PhotoTrashEntry> = emptyList(),
 )
 
 internal sealed interface CaptureSource {
@@ -121,13 +122,14 @@ internal class PhotoImports(
     private val transactions: DocumentTransactions,
     private val catalog: PhotoImportDao,
     private val organization: OrganizationStore?,
+    private val photoTrash: PhotoTrashDao?,
     private val repository: (StoredPhoto, () -> ByteArray) -> DocumentRepository,
 ) {
     constructor(
         directory: File, syncDirectory: (File) -> Unit, staging: ImportStaging,
         transactions: DocumentTransactions, catalog: PhotoImportDao,
         repository: (StoredPhoto, () -> ByteArray) -> DocumentRepository,
-    ) : this(directory, syncDirectory, staging, transactions, catalog, null, repository)
+    ) : this(directory, syncDirectory, staging, transactions, catalog, null, null, repository)
 
     private val captureLock = Mutex()
     private val recoveryPreviewLock = Mutex()
@@ -143,25 +145,27 @@ internal class PhotoImports(
     suspend fun list(): PhotoList {
         // Repair only proven completed receives; partial streams never become candidates.
         staging.recoverCompletedExternalReceives()
-        val (confirmedIds, placements) = transactions.read {
-            confirmedPhotoIds() to organization?.publishedPlacements().orEmpty()
+        val (confirmedIds, placements, trash) = transactions.read {
+            Triple(confirmedPhotoIds(), organization?.publishedPlacements().orEmpty(), photoTrash?.all().orEmpty())
         }
-        val published = confirmedIds.mapNotNull { id ->
+        val hidden = trash.filterNot { it.restoredToRecovery }.mapTo(hashSetOf()) { it.photoId }
+        val allPublished = confirmedIds.mapNotNull { id ->
             try {
                 PhotoId(id).takeIf { it.documentId == id }
             } catch (_: IllegalArgumentException) {
                 null
             }
         }
+        val published = allPublished.filterNot { it.documentId in hidden }
         val cameraAttempts = captures.attempts()
-        val committed = published.toHashSet()
+        val committed = allPublished.toHashSet()
         val staged = staging.candidates()
         val conflictingStages = staged.groupBy { it.photoId }.filterValues { it.size > 1 }.keys
         val publicationIds = staging.publicationIds()
         val stagedIds = staged.mapTo(hashSetOf()) { it.photoId }
         val pendingCaptures = (cameraAttempts + conflictingStages + publicationIds.filterNot { it in stagedIds })
             .distinct().filterNot { it in committed }
-        val represented = (published + pendingCaptures).toHashSet()
+        val represented = (allPublished + pendingCaptures).toHashSet()
         val recoveryIds = (cameraAttempts + stagedIds + publicationIds).toHashSet()
         val emptyCandidates = pendingCaptures.filter { it !in stagedIds && captures.isEmptyOutput(it) }
         val emptyCaptureOnly = if (emptyCandidates.isEmpty()) emptySet() else transactions.read {
@@ -174,7 +178,7 @@ internal class PhotoImports(
         val withRecoverySources = published.filter { it in recoveryIds }
         val uncertain = withRecoverySources.filterNot { hasDurableFirstPublication(it) }
         return PhotoList(published - uncertain.toSet(), staged.filterNot { it.photoId in represented },
-            pendingCaptures, withRecoverySources, emptyCaptureOnly, uncertain, placements)
+            pendingCaptures, withRecoverySources, emptyCaptureOnly, uncertain, placements, trash)
     }
 
     private suspend fun hasDurableFirstPublication(id: PhotoId): Boolean = try {
@@ -630,10 +634,15 @@ internal class PhotoImports(
     }
 
     suspend fun open(id: PhotoId): OpenDocument =
-        DocumentRepository.openConfirmed(transactions, id, ::existingRepository).also { finishVerifiedImport(it) }
+        DocumentRepository.openConfirmed(transactions, id, ::existingRepository,
+            isTrashed = { photoTrash?.isTrashed(id.documentId) == true },
+        ).also { finishVerifiedImport(it) }
 
     suspend fun recoverConfirmed(id: PhotoId): OpenDocument = captureLock.withLock {
-        val recovered = DocumentRepository.openConfirmedMedia(transactions, id, ::readMatchingRecoveryMedia)
+        val recovered = DocumentRepository.openConfirmedMedia(transactions, id,
+            isTrashed = { photoTrash?.isTrashed(id.documentId) == true },
+            readMedia = ::readMatchingRecoveryMedia,
+        )
         // Match the snapshot and media to the authoritative revision, but keep this session read-only.
         storagePhase(StoragePhase.DB_DIRECTORY_SYNC) { syncDirectory(directory) }
         recovered.copy(recovered = true, recoveredFromMedia = true)

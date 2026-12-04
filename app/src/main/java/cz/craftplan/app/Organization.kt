@@ -66,6 +66,9 @@ internal interface OrganizationDao {
     @Upsert
     suspend fun upsertPlacement(placement: PhotoPlacement)
 
+    @Query("DELETE FROM photo_placement WHERE photoId = :photoId")
+    suspend fun deletePlacement(photoId: String): Int
+
     @Query("SELECT nodeId FROM photo_placement WHERE photoId = :photoId")
     suspend fun placement(photoId: String): String?
 
@@ -77,6 +80,7 @@ internal interface OrganizationDao {
 internal class OrganizationStore(
     private val dao: OrganizationDao,
     private val transactions: DocumentTransactions,
+    private val photoTrash: PhotoTrashDao? = null,
     private val confirmDirectory: () -> Unit = {},
 ) {
     suspend fun nodes(): List<OrganizationNode> = dao.nodes()
@@ -146,10 +150,12 @@ internal class OrganizationStore(
             require(node.kind == OrganizationKind.JOB || node.kind == OrganizationKind.FOLDER)
             val actual = expectedSources.keys.associateWith { id ->
                 check(id != PhotoId.SYNTHETIC_WORKBENCH && head(id.documentId)?.revisionId != null)
+                if (photoTrash?.isTrashed(id.documentId) == true) throw PhotoTrashConflict()
                 dao.placement(id.name)
             }
             planPhotoMove(expectedSources, actual, destination).forEach { id ->
                 dao.upsertPlacement(PhotoPlacement(id.name, destination))
+                if (photoTrash?.find(id.documentId)?.restoredToRecovery == true) photoTrash.clear(id.documentId)
             }
         }
         // Repeat the barrier even for an idempotent retry after an uncertain ACK.
@@ -179,5 +185,8 @@ internal fun planOrganizationDetailsEdit(
     return requested
 }
 
-internal fun PhotoList.inOrganization(nodeId: String?): List<PhotoId> =
-    confirmed.filter { placements[it.name] == nodeId }
+internal fun PhotoList.inOrganization(nodeId: String?): List<PhotoId> {
+    val recovered = if (nodeId == null) trashEntries.filter { it.restoredToRecovery }
+        .mapTo(hashSetOf()) { it.photoId } else emptySet()
+    return confirmed.filter { placements[it.name] == nodeId && it.documentId !in recovered }
+}

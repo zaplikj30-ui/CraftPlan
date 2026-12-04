@@ -134,6 +134,66 @@ class PortableBackupArchiveTest {
         }
     }
 
+    @Test
+    fun versionThreeCarriesTrashedAndRecoveredPhotosWithoutDroppingCopyProvenance() {
+        val original = cut()
+        val destination = original.nodes.single { it.kind == OrganizationKind.FOLDER }
+        val plan = planOrganizationPhotoCopy(listOf(original.documents.first()), destination)
+        val copy = plan.photos.single()
+        val source = copy.source.head
+        val origin = PhotoCopyOrigin(copy.target.head.documentId, source.documentId, checkNotNull(source.revisionId))
+        val receipt = PhotoCopyReceipt(plan.intent.operationId, sha256(sample), destination.id, listOf(origin))
+        val placed = original.documents.last()
+        val marked = listOf(
+            PhotoTrashEntry(placed.head.documentId, placed.nodeId, id(), 12),
+            PhotoTrashEntry(copy.target.head.documentId, id(), id(), 13, restoredToRecovery = true),
+        )
+        val withTrash = original.copy(documents = listOf(original.documents.first(), placed.copy(nodeId = null),
+            copy.target.copy(nodeId = null)), copyOperations = listOf(BackupCopyOperation(plan.intent, receipt)),
+            trashEntries = marked)
+        val file = folder.newFile()
+        PortableBackupArchive.write(file, withTrash) { sample }
+        assertEquals(3, formatVersion(file))
+        val bytes = hashSetOf<PhotoId>()
+        val restored = PortableBackupArchive.read(file) { photo, data ->
+            assertArrayEquals(sample, data)
+            bytes.add(photo.id)
+        }
+        assertEquals(marked, restored.trashEntries)
+        assertEquals(withTrash.copyOperations, restored.copyOperations)
+        assertEquals(withTrash.documents.map { it.head }, restored.documents.map { it.head })
+        assertEquals(withTrash.documents.map { PhotoId(it.head.documentId) }.toSet(), bytes)
+        withTrash.documents.zip(restored.documents).forEach { (old, actual) ->
+            old.revisions.zip(actual.revisions).forEach { (a, b) -> assertArrayEquals(a.snapshot, b.snapshot) }
+        }
+
+        val withoutCopy = withTrash.copy(copyOperations = emptyList())
+        val noCopyFile = folder.newFile()
+        PortableBackupArchive.write(noCopyFile, withoutCopy) { sample }
+        assertEquals(marked, PortableBackupArchive.read(noCopyFile).trashEntries)
+        assertThrows(IllegalArgumentException::class.java) { planPortableBackupCopy(withTrash) }
+    }
+
+    @Test
+    fun conflictingOrOrphanedTrashEntriesNeverProduceAnArchive() {
+        val base = cut()
+        val placed = base.documents.last()
+        val row = PhotoTrashEntry(placed.head.documentId, placed.nodeId, id(), 5)
+        val prepared = base.copy(documents = listOf(base.documents.first(), placed.copy(nodeId = null)))
+        val invalid = listOf(
+            base.copy(trashEntries = listOf(row)),
+            prepared.copy(trashEntries = listOf(row, row.copy(token = id()))),
+            prepared.copy(trashEntries = listOf(row.copy(photoId = id()))),
+            prepared.copy(trashEntries = listOf(row.copy(originalNodeId = null, restoredToRecovery = true))),
+            prepared.copy(trashEntries = listOf(row.copy(trashedAt = -1))),
+        )
+        for (cut in invalid) {
+            val file = folder.newFile()
+            assertThrows(InvalidPortableBackup::class.java) { PortableBackupArchive.write(file, cut) { sample } }
+            assertEquals(0L, file.length())
+        }
+    }
+
     private fun formatVersion(file: File): Int = ZipFile(file).use { zip ->
         java.io.DataInputStream(zip.getInputStream(zip.getEntry("craftplan-backup.bin"))).use { input ->
             assertEquals(0x4350424B, input.readInt())

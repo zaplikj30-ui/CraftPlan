@@ -4,6 +4,7 @@ package cz.craftplan.app
 internal sealed interface OrganizationPhotoScope {
     data object All : OrganizationPhotoScope
     data object None : OrganizationPhotoScope
+    data object Recovered : OrganizationPhotoScope
     data class At(val nodeId: String?) : OrganizationPhotoScope
 }
 
@@ -18,6 +19,10 @@ internal fun PhotoList.projectOrganizationPhotos(scope: OrganizationPhotoScope):
     val visible = when (scope) {
         OrganizationPhotoScope.All -> confirmed
         OrganizationPhotoScope.None -> emptyList()
+        OrganizationPhotoScope.Recovered -> {
+            val ids = trashEntries.filter { it.restoredToRecovery }.mapTo(hashSetOf()) { it.photoId }
+            confirmed.filter { it.documentId in ids }
+        }
         is OrganizationPhotoScope.At -> inOrganization(scope.nodeId)
     }
     val recovering = confirmedWithRecoverySources.toHashSet()

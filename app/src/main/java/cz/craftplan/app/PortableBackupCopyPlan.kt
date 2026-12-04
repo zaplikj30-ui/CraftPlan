@@ -13,6 +13,8 @@ internal fun planPortableBackupCopy(
     source: BackupCut,
     nextIdentity: () -> UUID = UUID::randomUUID,
 ): PortableBackupCopyPlan {
+    // A copy must not silently convert a whole-workspace trash record into an active photo.
+    require(source.trashEntries.isEmpty())
     val sourcePhotos = PortableBackupArchive.verifyManifest(source)
     val existingIds = hashSetOf(source.backupId, source.snapshotCutId)
     source.nodes.forEach { existingIds += it.id }

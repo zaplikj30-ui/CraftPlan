@@ -219,7 +219,7 @@ class StorageRuntimeQaTest {
             db.useWriterConnection { writer ->
                 writer.usePrepared("PRAGMA user_version") {
                     assertTrue(it.step())
-                    assertEquals(4L, it.getLong(0))
+                    assertEquals(5L, it.getLong(0))
                 }
             }
         }
@@ -437,7 +437,7 @@ class StorageRuntimeQaTest {
             db.useWriterConnection { writer ->
                 writer.usePrepared("PRAGMA user_version") {
                     assertTrue(it.step())
-                    assertEquals(4L, it.getLong(0))
+                    assertEquals(5L, it.getLong(0))
                 }
                 writer.usePrepared("PRAGMA foreign_key_check") { assertFalse(it.step()) }
             }
@@ -629,6 +629,84 @@ class StorageRuntimeQaTest {
                 }
             } finally {
                 check(archive.delete())
+            }
+        }
+    }
+
+    @Test
+    fun m2TrashRestoresExactPhotosAndMissingFolderAfterPortableBackup() = isolated(allowIsolatedM2Tablet = true) {
+        val first = PhotoId(UUID.randomUUID().toString())
+        val original = seedV2Photo(first, schemaVersion = 4)
+        lateinit var second: OpenDocument
+        lateinit var job: OrganizationNode
+        lateinit var rows: List<PhotoTrashEntry>
+        withDatabase { db ->
+            val (organization, imports) = organizedImports(db)
+            assertTrue(db.photoTrash().all().isEmpty())
+            val (_, placed) = organization.createJobWithCustomer(
+                UUID.randomUUID().toString(), listOf("Cvičný koš", "", ""),
+                UUID.randomUUID().toString(), "Cvičná zakázka", "", "",
+            )
+            job = placed
+            val folder = organization.create(UUID.randomUUID().toString(), OrganizationKind.FOLDER,
+                job.id, "Složka, která později chybí", "", "")
+            organization.moveConfirmedPhotos(mapOf(first to null), job.id)
+            val staged = imports.receiveInto(photoBytes.inputStream(), null, PhotoQuality.FULL, folder.id)
+            second = imports.confirm(staged, StoredPhoto.synthetic.copy(id = staged.photoId, mediaId = UUID.randomUUID()))
+            val id2 = second.snapshot.photo.id
+            val store = trashStore(db)
+            val request = mapOf(first to PhotoTrashLocation(job.id), id2 to PhotoTrashLocation(folder.id))
+            val token = UUID.randomUUID()
+            assertTrue(runCatching { store.trash(request + (id2 to PhotoTrashLocation(null)), token, 123) }
+                .exceptionOrNull() is PhotoTrashConflict)
+            assertTrue(db.photoTrash().all().isEmpty())
+            assertEquals(job.id, organization.placement(first))
+            assertEquals(folder.id, organization.placement(id2))
+            rows = store.trash(request, token, 123)
+            assertEquals(rows, store.trash(request, token, 123))
+            assertTrue(imports.list().confirmed.isEmpty())
+            assertTrue(runCatching { imports.open(first) }.exceptionOrNull() is PhotoTrashConflict)
+            assertTrue(runCatching { copyStore(db).pin(UUID.randomUUID(), mapOf(first to null), job.id) }
+                .exceptionOrNull() is PhotoCopyConflict)
+            assertTrue(runCatching { organization.moveConfirmedPhotos(mapOf(first to null), job.id) }
+                .exceptionOrNull() is PhotoTrashConflict)
+            // Delete only the now-empty invented folder, in the test fixture.
+            db.command("DELETE FROM organization_node WHERE id = '${folder.id}'")
+        }
+        withDatabase { db ->
+            val (_, imports) = organizedImports(db)
+            assertEquals(rows.toSet(), imports.list().trashEntries.toSet())
+            val zip = backupStore(db, imports).exportToPrivateStage()
+            try {
+                val restored = newBackupTarget()
+                restored.withDatabase { db2 ->
+                    val (targetOrg, targetImports) = restored.organizedImports(db2)
+                    val cut = zip.inputStream().use { restored.backupStore(db2, targetImports).restoreClean(it) }
+                    assertEquals(rows.toSet(), cut.trashEntries.toSet())
+                    assertEquals(2, cut.documents.size)
+                    assertTrue(targetImports.list().confirmed.isEmpty())
+                    val store = restored.trashStore(db2)
+                    assertEquals(1, store.restore(rows))
+                    assertEquals(1, store.restore(rows))
+                    val id2 = second.snapshot.photo.id
+                    val visible = targetImports.list()
+                    assertEquals(listOf(first), visible.inOrganization(job.id))
+                    assertTrue(visible.inOrganization(null).isEmpty())
+                    assertEquals(listOf(id2), visible.projectOrganizationPhotos(OrganizationPhotoScope.Recovered).visible)
+                    val reopened = targetImports.open(first)
+                    assertEquals(original.snapshot, reopened.snapshot)
+                    assertEquals(original.version, reopened.version)
+                    assertArrayEquals(photoBytes, reopened.photoBytes)
+                    assertEquals(second.snapshot, targetImports.open(id2).snapshot)
+                    assertEquals(second.version, targetImports.open(id2).version)
+                    assertArrayEquals(photoBytes, targetImports.open(id2).photoBytes)
+                    assertTrue(db2.photoTrash().all().single().restoredToRecovery)
+                    targetOrg.moveConfirmedPhotos(mapOf(id2 to null), job.id)
+                    assertTrue(db2.photoTrash().all().isEmpty())
+                    assertEquals(setOf(first, id2), targetImports.list().inOrganization(job.id).toSet())
+                }
+            } finally {
+                check(zip.delete())
             }
         }
     }
@@ -1079,7 +1157,7 @@ class StorageRuntimeQaTest {
         ): PortableBackupStore {
             val sync = ::syncPrivateDirectory
             return PortableBackupStore(directory, sync, { stage, final -> Os.rename(stage.path, final.path) },
-                RoomDocumentTransactions(db), db.organization(), db.photoImports(), db.backupCatalog(), db.photoCopies(),
+                RoomDocumentTransactions(db), db.organization(), db.photoImports(), db.backupCatalog(), db.photoCopies(), db.photoTrash(),
                 { !imports.hasBackupDrafts() },
                 availableBytes = available,
                 verifyPhoto = verify)
@@ -1089,14 +1167,17 @@ class StorageRuntimeQaTest {
             val transactions = RoomDocumentTransactions(db)
             val sync = ::syncPrivateDirectory
             val rename: (File, File) -> Unit = { stage, final -> Os.rename(stage.path, final.path) }
-            val organization = OrganizationStore(db.organization(), transactions) { sync(directory) }
+            val organization = OrganizationStore(db.organization(), transactions, db.photoTrash()) { sync(directory) }
             return organization to PhotoImports(directory, sync, ImportStaging(directory, sync, rename),
-                transactions, db.photoImports(), organization) { photo, source ->
-                DocumentRepository(transactions, PrivatePhotoStore(directory, sync, rename, photo, source)) {
-                    sync(directory)
-                }
+                transactions, db.photoImports(), organization, db.photoTrash()) { photo, source ->
+                DocumentRepository(transactions, PrivatePhotoStore(directory, sync, rename, photo, source),
+                    isTrashed = { db.photoTrash().isTrashed(photo.id.documentId) },
+                ) { sync(directory) }
             }
         }
+
+        fun trashStore(db: DocumentDatabase) = PhotoTrashStore(RoomDocumentTransactions(db), db.organization(),
+            db.photoTrash(), db.photoCopies()) { syncPrivateDirectory(directory) }
 
         fun mediaFile(photo: StoredPhoto): File = File(directory, photo.mediaFileName())
 
@@ -1110,14 +1191,14 @@ class StorageRuntimeQaTest {
                 Os.rename(stage.path, final.path)
             }
             return RoomPhotoCopyStore(RoomDocumentTransactions(db), db.organization(), db.photoImports(), db.photoCopies(),
-                { source, target -> beforeMedia(); media.prepare(source, target) },
+                db.photoTrash(), { source, target -> beforeMedia(); media.prepare(source, target) },
                 { syncPrivateDirectory(directory); afterDirectorySync() },
                 { target -> media.discardUnpublished(target); afterDiscard() },
             )
         }
 
         fun seedV2Photo(id: PhotoId, schemaVersion: Int = 2): DocumentSave {
-            require(schemaVersion == 2 || schemaVersion == 3)
+            require(schemaVersion in 2..4)
             val document = StoredPhoto.synthetic.copy(id = id, mediaId = UUID.randomUUID())
             PrivatePhotoStore(directory, ::syncPrivateDirectory, photo = document) { photoBytes }.prepareForNewRevision()
             val oldSnapshot = snapshot("1/3 in").let {

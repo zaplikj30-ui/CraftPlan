@@ -165,19 +165,38 @@ internal val PHOTO_COPY_SCHEMA = listOf(
     "CREATE INDEX `index_photo_copy_origin_operationId` ON `photo_copy_origin` (`operationId`)",
 )
 
+internal val PHOTO_TRASH_MIGRATION = object : Migration(4, 5) {
+    override suspend fun migrate(connection: SQLiteConnection) {
+        storagePhase(StoragePhase.DB_JOURNAL_MODE) {
+            check(connection.prepare("PRAGMA journal_mode").use { it.step() && it.getText(0) == "truncate" })
+        }
+        storagePhase(StoragePhase.DB_SYNC_MODE) {
+            check(connection.prepare("PRAGMA synchronous").use { it.step() && it.getLong(0) == 2L })
+        }
+        connection.executeSQL(PHOTO_TRASH_SCHEMA)
+    }
+}
+
+internal const val PHOTO_TRASH_SCHEMA = """CREATE TABLE `photo_trash` (
+    `photoId` TEXT NOT NULL, `originalNodeId` TEXT, `token` TEXT NOT NULL,
+    `trashedAt` INTEGER NOT NULL, `restoredToRecovery` INTEGER NOT NULL, PRIMARY KEY(`photoId`),
+    FOREIGN KEY(`photoId`) REFERENCES `document_head`(`documentId`) ON UPDATE NO ACTION ON DELETE NO ACTION)"""
+
 @Dao
 internal interface BackupCatalogDao {
     @Query("""SELECT EXISTS(SELECT 1 FROM document_head WHERE documentId != '$SYNTHETIC_DOCUMENT_ID'
         UNION ALL SELECT 1 FROM document_revision WHERE documentId != '$SYNTHETIC_DOCUMENT_ID'
         UNION ALL SELECT 1 FROM photo_import UNION ALL SELECT 1 FROM organization_node
-        UNION ALL SELECT 1 FROM photo_placement UNION ALL SELECT 1 FROM photo_copy_operation)""")
+        UNION ALL SELECT 1 FROM photo_placement UNION ALL SELECT 1 FROM photo_copy_operation
+        UNION ALL SELECT 1 FROM photo_trash)""")
     suspend fun hasNonSyntheticWork(): Boolean
 }
 
 @Database(
     entities = [DocumentHead::class, DocumentRevision::class, PhotoImportRow::class,
-        OrganizationNode::class, PhotoPlacement::class, PhotoCopyOperationRow::class, PhotoCopyOriginRow::class],
-    version = 4,
+        OrganizationNode::class, PhotoPlacement::class, PhotoCopyOperationRow::class, PhotoCopyOriginRow::class,
+        PhotoTrashEntry::class],
+    version = 5,
 )
 internal abstract class DocumentDatabase : RoomDatabase() {
     abstract fun documents(): DocumentDao
@@ -185,4 +204,5 @@ internal abstract class DocumentDatabase : RoomDatabase() {
     abstract fun organization(): OrganizationDao
     abstract fun backupCatalog(): BackupCatalogDao
     abstract fun photoCopies(): PhotoCopyDao
+    abstract fun photoTrash(): PhotoTrashDao
 }

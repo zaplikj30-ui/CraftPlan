@@ -349,6 +349,83 @@ internal class PhotoEditorState(
         }
     }
 
+    var organizationTrashFailed by mutableStateOf(false)
+        private set
+    var organizationTrashRestoredToRecovery by mutableStateOf<Int?>(null)
+        private set
+
+    private data class TrashBatch(val expected: Map<PhotoId, PhotoTrashLocation>, val token: UUID, val time: Long)
+    private var lastTrashBatch: TrashBatch? = null
+
+    fun clearOrganizationTrashMessage() {
+        organizationTrashFailed = false
+        organizationTrashRestoredToRecovery = null
+    }
+
+    fun trashOrganizationPhotos(ids: Set<PhotoId>, completed: (Boolean) -> Unit) {
+        if (photoListStatus != PhotoListStatus.READY || ids.isEmpty()) return
+        val list = importedPhotos
+        val hidden = list.trashEntries.associateBy { it.photoId }
+        if (!list.confirmed.toHashSet().containsAll(ids) || ids.any { it in list.confirmedWithRecoverySources }) {
+            organizationTrashFailed = true
+            completed(false)
+            return
+        }
+        val expected = ids.associateWith {
+            PhotoTrashLocation(list.placements[it.documentId], hidden[it.documentId]?.takeIf { row -> row.restoredToRecovery })
+        }
+        val batch = lastTrashBatch?.takeIf { it.expected == expected } ?: TrashBatch(
+            expected, UUID.randomUUID(), System.currentTimeMillis(),
+        )
+        lastTrashBatch = batch
+        runOrganizationTrashAction(completed) {
+            val store = checkNotNull(storage.trash)
+            val fresh = storage.imports.list()
+            val active = fresh.confirmed.toHashSet()
+            val blocked = fresh.confirmedWithRecoverySources.toHashSet()
+            val markers = fresh.trashEntries.associateBy { it.photoId }
+            if (expected.keys.any { id ->
+                val row = markers[id.documentId]
+                id in blocked || (id !in active && !(row?.token == batch.token.toString() && !row.restoredToRecovery))
+            }) throw PhotoTrashConflict()
+            store.trash(batch.expected, batch.token, batch.time)
+            null
+        }
+    }
+
+    fun restoreOrganizationPhotos(entries: List<PhotoTrashEntry>) {
+        if (entries.isEmpty()) return
+        runOrganizationTrashAction {
+            checkNotNull(storage.trash).restore(entries)
+        }
+    }
+
+    private fun runOrganizationTrashAction(
+        completed: (Boolean) -> Unit = {},
+        action: suspend () -> Int?,
+    ) {
+        if (!canInteractWithOrganizationCopies()) return
+        organizationBusy = true
+        clearOrganizationTrashMessage()
+        viewModelScope.launch {
+            var success = false
+            try {
+                importRefresh?.join()
+                organizationTrashRestoredToRecovery = withContext(Dispatchers.IO) { action() }
+                lastTrashBatch = null
+                success = true
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                organizationTrashFailed = true
+            } finally {
+                organizationBusy = false
+            }
+            refreshImports()
+            completed(success)
+        }
+    }
+
     private var importRefresh: Job? = null
     private var cameraRecoveryScanned = false
     private var confirmationAttempts by mutableStateOf(emptySet<ImportCandidate>())
