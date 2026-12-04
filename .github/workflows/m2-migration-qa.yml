@@ -1,0 +1,81 @@
+name: CraftPlan M2 - migration QA
+on:
+  push:
+    branches: [m2/organization]
+    paths: ['.github/workflows/m2-migration-qa.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  migration:
+    if: github.run_attempt == 1 && github.event.head_commit.message == '[test m2 migration]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          mkdir -p emulator-report
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          printf '%s\n' "$GITHUB_SHA" > emulator-report/revision.txt
+          test -c /dev/kvm
+          sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+          test -r /dev/kvm && test -w /dev/kvm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: platform-tools
+      - name: Install Android SDK and emulator
+        shell: bash
+        run: |
+          sdkmanager --install "platforms;android-37.1" "build-tools;36.0.0" emulator 'system-images;android-35;google_apis;x86_64' 2>&1 | tee emulator-report/sdk.log
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libpulse0 libasound2t64 libgl1 libegl1 libvulkan1 libnss3 libdbus-1-3 libx11-6 libxext6 libxi6 libxrender1 libxrandr2 libxcb1 libxcb-cursor0 libxkbcommon0 libxkbcommon-x11-0
+          "$ANDROID_HOME/emulator/emulator" -accel-check | tee emulator-report/kvm.txt
+      - name: Build disposable debug and test packages
+        shell: bash
+        run: |
+          ./gradlew --no-daemon --dependency-verification strict --no-build-cache --max-workers=2 -Dorg.gradle.jvmargs='-Xmx4g -XX:MaxMetaspaceSize=1g' -PcraftplanAndroidQa=true :app:assembleDebug :app:assembleDebugAndroidTest 2>&1 | tee emulator-report/build.log
+          sha256sum app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk > emulator-report/apk-sha256.txt
+      - name: Verify the one migration and photo reopen test
+        shell: bash
+        run: |
+          avdmanager create avd --name craftplan-m2-migration --package 'system-images;android-35;google_apis;x86_64' <<<no
+          adb start-server
+          "$ANDROID_HOME/emulator/emulator" -avd craftplan-m2-migration -port 5554 -accel on -gpu swiftshader -no-window -no-audio -no-snapshot -no-boot-anim -memory 4096 > emulator-report/emulator.log 2>&1 &
+          emulator_pid=$!
+          trap 'kill "$emulator_pid" 2>/dev/null || true' EXIT
+          deadline=$((SECONDS + 360))
+          until [[ $(timeout 10 adb -s emulator-5554 shell getprop sys.boot_completed | tr -d '\r') == 1 ]]; do
+            kill -0 "$emulator_pid"
+            if (( SECONDS >= deadline )); then echo 'Android boot timed out'; exit 1; fi
+            sleep 3
+          done
+          adb devices -l | tee emulator-report/adb.txt
+          test "$(adb devices | awk 'NR > 1 && NF {print $1, $2}')" = "emulator-5554 device"
+          guest() { adb -s emulator-5554 "$@"; }
+          [[ $(guest shell getprop ro.kernel.qemu | tr -d '\r') == 1 ]]
+          [[ $(guest shell getprop ro.build.version.sdk | tr -d '\r') == 35 ]]
+          guest shell getenforce | tr -d '\r' | grep -Fx Enforcing
+          guest install app/build/outputs/apk/debug/app-debug.apk
+          guest install -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          test_case='cz.craftplan.app.StorageRuntimeQaTest#m2KeepsV2PhotoAndExactRevisionWhileRecoveredImportStaysInItsFolder'
+          timeout 150 adb -s emulator-5554 shell am instrument -w -r -e craftplanDisposableQa true -e class "$test_case" cz.craftplan.app.test/androidx.test.runner.AndroidJUnitRunner | tee emulator-report/instrumentation.txt
+          grep -Fx 'INSTRUMENTATION_STATUS: test=m2KeepsV2PhotoAndExactRevisionWhileRecoveredImportStaysInItsFolder' emulator-report/instrumentation.txt
+          grep -Fx 'INSTRUMENTATION_STATUS_CODE: 0' emulator-report/instrumentation.txt
+          grep -Fx 'INSTRUMENTATION_CODE: -1' emulator-report/instrumentation.txt
+          grep -Fx 'OK (1 test)' emulator-report/instrumentation.txt
+          if grep -Eq '^INSTRUMENTATION_STATUS_CODE: -[0-9]+|^FAILURES!!!' emulator-report/instrumentation.txt; then exit 1; fi
+      - name: Retain evidence only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: CraftPlan-M2-migration-evidence
+          path: emulator-report/
+          if-no-files-found: error
+          retention-days: 7
