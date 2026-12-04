@@ -2,6 +2,12 @@
 
 ## Aktuální stav a další krok
 
+### M1 – zbytečné kreslení skryté mřížky při zoomu (4. 12. 2026)
+
+- Editor už neposílá k vykreslení mřížku zakrytou neprůhlednou fotografií. Při částečném zakrytí vynechá jen celé tečky bezpečně uvnitř obrázku; poloprůhledné obrázky, okraje, kreslení kót, jejich přesnost ani vzhled popisků se nemění. Jde o snížení průběžné práce v pozadí s libovolným počtem kót, ne o prokázanou příčinu většího propadu při 200–500.
+- **PASS 462/462 JVM testů**, 0 chyb a přeskočení, včetně dvou regresí viditelnosti mřížky; kompilace release a Android QA, strict/offline. **NOT RUN** vizuální Android kontrola a výkonové A/B. Před závěrem o zrychlení porovnat APK 252 a nový kandidát stejně: shodný syntetický podklad, zoom/posun, lehký případ 5 a zátěž 200/500, zachované okraje a průhlednost. Bez nového APK, Actions či veřejného vydání v této změně.
+
+
 ### M1 – fyzická kontrola editoru a zátěže, APK 252 (4. 12. 2026)
 
 - **Pomalejší a menší zoom, navazující fyzické měření:** stejný telefon, APK i nahraditelný podklad. Jedno přiblížení rozpětím dvou dotyků přibližně 370 → 570 px, 25 kroků po 24 ms; návrat mimo měření. Po třech bězích se 24 platnými snímky v každém vychází p95: **50 kót 27,10 ms** (26,60 / 27,10 / 27,26), **200 kót 40,94 ms** (40,49 / 40,94 / 43,14). Rozdíl přetrval i při pomalejším gestu; protokol není subjektivní posouzení plynulosti ani počet záseků. Proti rychlému gestu se současně změnilo rozpětí, nejde o izolovaný test vlivu rychlosti. Měření bez změny vykreslovače či uložených fotografií, dočasná zátěž ukončena zavřením testovacího editoru. Následuje cílené ověření, kde při běžné práci vzniká prodleva, bez předčasných změn rendereru.

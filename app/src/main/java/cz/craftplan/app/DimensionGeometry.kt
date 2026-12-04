@@ -494,6 +494,25 @@ internal fun workspaceGridOffset(workspaceOffset: Float, spacing: Float): Float 
     return ((workspaceOffset % spacing) + spacing) % spacing
 }
 
+/** Inset the opaque bitmap footprint so edge filtering and partly visible dots stay unchanged. */
+internal class WorkspaceGridOcclusion(
+    left: Float, top: Float, right: Float, bottom: Float, inset: Float, opaque: Boolean,
+) {
+    private val innerLeft = left + inset
+    private val innerTop = top + inset
+    private val innerRight = right - inset
+    private val innerBottom = bottom - inset
+    private val enabled = opaque && inset.isFinite() && inset >= 0f &&
+        innerLeft.isFinite() && innerTop.isFinite() && innerRight.isFinite() && innerBottom.isFinite() &&
+        innerLeft <= innerRight && innerTop <= innerBottom
+
+    fun covers(x: Float, y: Float): Boolean = enabled &&
+        x >= innerLeft && x <= innerRight && y >= innerTop && y <= innerBottom
+
+    fun coversViewport(width: Int, height: Int): Boolean = width > 0 && height > 0 &&
+        covers(0f, 0f) && covers(width.toFloat(), height.toFloat())
+}
+
 /** Same narrow edge zone for drawing and editing, in either orientation. */
 internal fun verticalAutoPanEdgeSize(height: Int, density: Float): Float {
     if (height <= 0 || !density.isFinite() || density <= 0f) return 0f

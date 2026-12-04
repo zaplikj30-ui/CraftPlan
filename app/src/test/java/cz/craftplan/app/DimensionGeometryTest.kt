@@ -774,6 +774,28 @@ class DimensionGeometryTest {
     }
 
     @Test
+    fun workspaceGridSkipsOnlyDotsEntirelyCoveredByOpaquePhoto() {
+        val opaque = WorkspaceGridOcclusion(10f, 20f, 100f, 120f, 4f, true)
+        assertTrue(opaque.covers(50f, 60f))
+        assertTrue(opaque.covers(14f, 24f))
+        assertFalse(opaque.covers(13.99f, 60f))
+        assertFalse(opaque.covers(12f, 21f))
+        assertFalse(opaque.covers(98f, 60f))
+        assertFalse(opaque.covers(50f, 118f))
+        assertFalse(opaque.covers(300f, 300f))
+        assertFalse(WorkspaceGridOcclusion(10f, 20f, 100f, 120f, 4f, false).covers(50f, 60f))
+        assertFalse(WorkspaceGridOcclusion(0f, 0f, Float.NaN, 120f, 4f, true).covers(50f, 60f))
+        assertFalse(WorkspaceGridOcclusion(10f, 20f, 12f, 120f, 4f, true).covers(11f, 60f))
+    }
+
+    @Test
+    fun workspaceGridCanSkipEntirePassOnlyWhenEveryDotCenterIsCovered() {
+        assertTrue(WorkspaceGridOcclusion(-10f, -10f, 110f, 210f, 4f, true).coversViewport(100, 200))
+        assertFalse(WorkspaceGridOcclusion(-10f, -10f, 102f, 210f, 4f, true).coversViewport(100, 200))
+        assertFalse(WorkspaceGridOcclusion(-10f, -10f, 110f, 210f, 4f, false).coversViewport(100, 200))
+    }
+
+    @Test
     fun drawingAndEndpointEditingShareNarrowVerticalEdgeInBothOrientations() {
         for (height in listOf(400, 800)) {
             val edge = verticalAutoPanEdgeSize(height, 1f)
