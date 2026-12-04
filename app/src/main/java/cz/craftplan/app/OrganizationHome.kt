@@ -73,6 +73,47 @@ internal fun OrganizationHome(
     var customerForNewJob by rememberSaveable { mutableStateOf(false) }
     var customerDraft by rememberSaveable { mutableStateOf<ArrayList<String>?>(null) }
 
+    val candidates = when {
+        gallery == "all" -> state.importedPhotos.confirmed
+        gallery == "loose" -> state.importedPhotos.inOrganization(null)
+        navigating && current == null -> emptyList()
+        else -> state.importedPhotos.inOrganization(current?.id)
+    }
+
+    val eligible = remember(candidates, state.importedPhotos.confirmedWithRecoverySources) {
+        val recovering = state.importedPhotos.confirmedWithRecoverySources.toHashSet()
+        candidates.filterNot { it in recovering }.toSet()
+    }
+    var selectedIds by remember(gallery, navigating, state.organizationNodeId) { mutableStateOf(emptySet<PhotoId>()) }
+    val selected = remember(selectedIds, eligible) { selectedIds.intersect(eligible) }
+    val inSelection = selected.isNotEmpty()
+    var moveDialog by remember(gallery, navigating, state.organizationNodeId) { mutableStateOf(false) }
+    var moveFailed by remember(gallery, navigating, state.organizationNodeId) { mutableStateOf(false) }
+
+    LaunchedEffect(inSelection) {
+        if (!inSelection) {
+            moveDialog = false
+            moveFailed = false
+        }
+    }
+
+    fun toggle(photo: PhotoId) {
+        selectedIds = toggleVisiblePhotoSelection(selected, photo, eligible)
+        moveFailed = false
+    }
+
+    if (moveDialog && inSelection) {
+        OrganizationMoveDialog(nodes.orEmpty(), selected.size, state.organizationBusy, moveFailed,
+            onDismiss = { if (!state.organizationBusy) { moveDialog = false; moveFailed = false } },
+            onMove = { destination ->
+                state.moveOrganizationPhotos(selected, destination) { succeeded ->
+                    if (succeeded) { moveDialog = false; selectedIds = emptySet() }
+                    moveFailed = !succeeded
+                }
+            },
+        )
+    }
+
     fun create(kind: OrganizationKind, parentId: String?) {
         formParent = parentId
         formId = UUID.randomUUID().toString()
@@ -82,7 +123,9 @@ internal fun OrganizationHome(
         if (gallery != null) gallery = null else state.backFromOrganization()
     }
 
-    BackHandler(enabled = (navigating || gallery != null) && canNavigate) { back() }
+    BackHandler(enabled = (navigating || gallery != null || inSelection) && canNavigate) {
+        if (inSelection) selectedIds = emptySet() else back()
+    }
     if (settings) EditorSettingsDialog(state, onOpenBackup = if (BuildConfig.ENABLE_STRESS_TOOLS) {
         { settings = false; backupSettings = true }
     } else null) { settings = false }
@@ -137,7 +180,13 @@ internal fun OrganizationHome(
         }
     }
     Column(screen.padding(horizontal = 16.dp, vertical = 8.dp)) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        if (inSelection) {
+            OrganizationSelectionBar(selected.size, eligible.size, canNavigate,
+                onClose = { selectedIds = emptySet() },
+                onSelectAll = { selectedIds = eligible },
+                onMove = { moveFailed = false; moveDialog = true },
+            )
+        } else Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             if (root && gallery == null) {
                 Box {
                     IconButton(onClick = { menu = true }, enabled = canNavigate) {
@@ -187,7 +236,7 @@ internal fun OrganizationHome(
             }
         }
         if (BuildConfig.ENABLE_STRESS_TOOLS) DiagnosticsOverlay(state)
-        if (tools && root && gallery == null && BuildConfig.ENABLE_STRESS_TOOLS) {
+        if (tools && root && gallery == null && !inSelection && BuildConfig.ENABLE_STRESS_TOOLS) {
             Button(onClick = { state.openPhoto() }, enabled = canNavigate) {
                 Text(stringResource(R.string.open_sample))
             }
@@ -196,12 +245,6 @@ internal fun OrganizationHome(
         state.storageDiagnostic?.let { code ->
             Text(stringResource(R.string.document_open_failed))
             Text(stringResource(R.string.document_storage_diagnostic, code))
-        }
-        val candidates = when {
-            gallery == "all" -> state.importedPhotos.confirmed
-            gallery == "loose" -> state.importedPhotos.inOrganization(null)
-            navigating && current == null -> emptyList()
-            else -> state.importedPhotos.inOrganization(current?.id)
         }
         val children = if (!navigating || gallery != null) emptyList()
             else if (!locationReady) emptyList() else nodes.orEmpty().filter { it.parentId == current?.id }
@@ -219,7 +262,7 @@ internal fun OrganizationHome(
         ) {
             if (root && gallery == null) {
                 item(span = { GridItemSpan(maxLineSpan) }) {
-                    Button(onClick = state::showCustomers, enabled = canNavigate) {
+                    Button(onClick = state::showCustomers, enabled = canNavigate && !inSelection) {
                         Text(stringResource(R.string.organization_jobs))
                     }
                 }
@@ -228,7 +271,7 @@ internal fun OrganizationHome(
                 }
             } else if (navigating && current == null && locationReady) {
                 item(span = { GridItemSpan(maxLineSpan) }) {
-                    Button(onClick = { create(OrganizationKind.CUSTOMER, null) }, enabled = canNavigate && nodes != null) {
+                    Button(onClick = { create(OrganizationKind.CUSTOMER, null) }, enabled = canNavigate && !inSelection && nodes != null) {
                         Text(stringResource(R.string.organization_new_customer))
                     }
                 }
@@ -241,7 +284,7 @@ internal fun OrganizationHome(
                 }
             }
             itemsIndexed(children, key = { _, node -> "node:${node.id}" }) { _, child ->
-                OrganizationPreviewTile(nodeLabel(child), viewMode, canNavigate, { state.showOrganizationNode(child.id) },
+                OrganizationPreviewTile(nodeLabel(child), viewMode, canNavigate && !inSelection, { state.showOrganizationNode(child.id) },
                     icon = R.drawable.ic_organization_folder)
             }
             val listReady = state.photoListStatus == PhotoListStatus.READY
@@ -254,8 +297,12 @@ internal fun OrganizationHome(
                 }
                 itemsIndexed(candidates, key = { _, photo -> "photo:${photo.name}" }) { index, photo ->
                     OrganizationPreviewTile(stringResource(R.string.import_open_confirmed, index + 1),
-                        viewMode, canNavigate, { state.openPhoto(photo) },
-                        icon = R.drawable.ic_home_gallery, photo = photo, thumbnails = state.organizationThumbnails)
+                        viewMode, canNavigate && (!inSelection || photo in eligible),
+                        { if (inSelection) toggle(photo) else state.openPhoto(photo) },
+                        icon = R.drawable.ic_home_gallery, photo = photo, thumbnails = state.organizationThumbnails,
+                        checked = (photo in selected).takeIf { inSelection && photo in eligible },
+                        onSelect = { toggle(photo) }.takeIf { !inSelection && photo in eligible },
+                    )
                 }
             }
             if (root && gallery == null) {
@@ -266,7 +313,7 @@ internal fun OrganizationHome(
         }
         PhotoImportControls(
             state, onCapture, onBuiltInCapture, onCameraSeries, onStopCameraWait, current,
-            contextReady = gallery == null && !backupSettings && (root || current != null),
+            contextReady = gallery == null && !backupSettings && !inSelection && (root || current != null),
             onNewNode = { action ->
                 when {
                     action == OrganizationAction.FOLDER && current != null -> create(OrganizationKind.FOLDER, current.id)
@@ -277,13 +324,13 @@ internal fun OrganizationHome(
             },
             onPhotoSettings = { photoSettings = true },
             modifier = Modifier.fillMaxWidth(),
-            allowAutomaticRecovery = !backupSettings,
+            allowAutomaticRecovery = !backupSettings && !inSelection,
         )
     }
 }
 
 @Composable
-private fun nodeLabel(node: OrganizationNode): String = node.name ?: stringResource(
+internal fun nodeLabel(node: OrganizationNode): String = node.name ?: stringResource(
     when (node.kind) {
         OrganizationKind.CUSTOMER -> R.string.organization_customer_at
         OrganizationKind.JOB -> R.string.organization_job_at

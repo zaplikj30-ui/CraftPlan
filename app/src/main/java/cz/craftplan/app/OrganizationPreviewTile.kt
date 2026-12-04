@@ -3,6 +3,8 @@ package cz.craftplan.app
 import android.graphics.Bitmap
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,6 +19,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.Surface
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -30,6 +33,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -65,27 +69,50 @@ internal fun OrganizationViewMenu(mode: OrganizationViewMode, enabled: Boolean, 
 internal fun OrganizationPreviewTile(
     label: String, mode: OrganizationViewMode, enabled: Boolean, open: () -> Unit,
     @DrawableRes icon: Int, photo: PhotoId? = null, thumbnails: OrganizationThumbnails? = null,
+    checked: Boolean? = null, onSelect: (() -> Unit)? = null,
 ) {
-    if (!mode.showsThumbnail) {
-        TextButton(onClick = open, enabled = enabled) { Text(label) }
-        return
-    }
-    val bitmap by produceState<Bitmap?>(null, photo, thumbnails) {
-        value = photo?.let { thumbnails?.get(it) }
-    }
-    TextButton(onClick = open, enabled = enabled, modifier = Modifier.fillMaxWidth()) {
-        if (mode == OrganizationViewMode.LIST) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                OrganizationPreviewImage(bitmap, icon, Modifier.size(56.dp, 44.dp))
-                Text(label, Modifier.weight(1f), maxLines = 2)
-            }
+    val content: @Composable () -> Unit = {
+        val title = if (checked == true) "✓  $label" else label
+        if (!mode.showsThumbnail) {
+            Text(title)
         } else {
-            Column(Modifier.fillMaxWidth().padding(2.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                val height = if (mode == OrganizationViewMode.LARGE) 112.dp else 68.dp
-                OrganizationPreviewImage(bitmap, icon, Modifier.fillMaxWidth().height(height))
-                Text(label, maxLines = 2, style = MaterialTheme.typography.labelLarge)
+            val bitmap by produceState<Bitmap?>(null, photo, thumbnails) {
+                value = photo?.let { thumbnails?.get(it) }
             }
+            if (mode == OrganizationViewMode.LIST) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    OrganizationPreviewImage(bitmap, icon, Modifier.size(56.dp, 44.dp))
+                    Text(title, Modifier.weight(1f), maxLines = 2)
+                }
+            } else {
+                Column(Modifier.fillMaxWidth().padding(2.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    val height = if (mode == OrganizationViewMode.LARGE) 112.dp else 68.dp
+                    OrganizationPreviewImage(bitmap, icon, Modifier.fillMaxWidth().height(height))
+                    Text(title, maxLines = 2, style = MaterialTheme.typography.labelLarge)
+                }
+            }
+        }
+    }
+    if (photo == null) {
+        TextButton(onClick = open, enabled = enabled,
+            modifier = if (mode.showsThumbnail) Modifier.fillMaxWidth() else Modifier) { content() }
+    } else {
+        val longClickLabel = stringResource(R.string.organization_select_photo)
+        Surface(
+            color = if (checked == true) MaterialTheme.colorScheme.secondaryContainer
+                else MaterialTheme.colorScheme.surface,
+            shape = MaterialTheme.shapes.small,
+        ) {
+            val accessible = if (checked == null) Modifier else Modifier.semantics { selected = checked }
+            Box(
+                Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp)
+                    .then(accessible)
+                    .combinedClickable(enabled = enabled, role = Role.Button, onClick = open,
+                        onLongClick = onSelect, onLongClickLabel = longClickLabel.takeIf { onSelect != null })
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                contentAlignment = Alignment.CenterStart,
+            ) { content() }
         }
     }
 }

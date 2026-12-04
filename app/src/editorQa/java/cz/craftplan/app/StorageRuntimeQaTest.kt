@@ -290,6 +290,60 @@ class StorageRuntimeQaTest {
     }
 
     @Test
+    fun m2BatchMovePreservesMediaAndExactRevisionAcrossReopen() = isolated {
+        val loose = PhotoId(UUID.randomUUID().toString())
+        val original = seedV2Photo(loose)
+        lateinit var placed: OpenDocument
+        lateinit var source: OrganizationNode
+        lateinit var destination: OrganizationNode
+        withDatabase { db ->
+            val (organization, imports) = organizedImports(db)
+            val (customer, job) = organization.createJobWithCustomer(
+                UUID.randomUUID().toString(), listOf("Cvičný zákazník", "", ""),
+                UUID.randomUUID().toString(), "Cvičná zakázka", "", "",
+            )
+            source = job
+            destination = organization.create(UUID.randomUUID().toString(), OrganizationKind.FOLDER,
+                job.id, "Cvičná složka", "", "")
+            val staged = imports.receiveInto(photoBytes.inputStream(), null, PhotoQuality.FULL, source.id)
+            placed = imports.confirm(staged, StoredPhoto.synthetic.copy(id = staged.photoId, mediaId = UUID.randomUUID()))
+            val placedId = placed.snapshot.photo.id
+            val pending = imports.receiveInto(photoBytes.inputStream(), null, PhotoQuality.FULL, null)
+            assertTrue(runCatching { organization.moveConfirmedPhotos(
+                mapOf(loose to null, pending.photoId to null), destination.id,
+            ) }.isFailure)
+            assertTrue(runCatching { organization.moveConfirmedPhotos(
+                mapOf(loose to null), customer.id,
+            ) }.isFailure)
+            assertTrue(runCatching { organization.moveConfirmedPhotos(
+                mapOf(loose to null, placedId to "stale"), destination.id,
+            ) }.exceptionOrNull() is DocumentConflict)
+            assertEquals(listOf(loose), imports.list().inOrganization(null))
+            assertEquals(listOf(placedId), imports.list().inOrganization(source.id))
+            val selection = mapOf(loose to null, placedId to source.id)
+            organization.moveConfirmedPhotos(selection, destination.id)
+            organization.moveConfirmedPhotos(selection, destination.id)
+        }
+        withDatabase { db ->
+            val (_, imports) = organizedImports(db)
+            val list = imports.list()
+            val placedId = placed.snapshot.photo.id
+            assertEquals(setOf(loose, placedId), list.inOrganization(destination.id).toSet())
+            assertTrue(list.inOrganization(null).isEmpty())
+            assertTrue(list.inOrganization(source.id).isEmpty())
+            val before = listOf(Triple(loose, original.snapshot, original.version),
+                Triple(placedId, placed.snapshot, placed.version))
+            for ((id, snapshot, version) in before) {
+                val reopened = imports.open(id)
+                assertFalse(reopened.recovered)
+                assertEquals(snapshot, reopened.snapshot)
+                assertEquals(version, reopened.version)
+                assertArrayEquals(photoBytes, reopened.photoBytes)
+            }
+        }
+    }
+
+    @Test
     fun m2ThumbnailIsSmallReadOnlyAndNeverPublishesAnImport() = isolated {
         val oldId = PhotoId(UUID.randomUUID().toString())
         val old = seedV2Photo(oldId)

@@ -7,6 +7,7 @@ import androidx.room3.Index
 import androidx.room3.Insert
 import androidx.room3.PrimaryKey
 import androidx.room3.Query
+import androidx.room3.Upsert
 import java.util.UUID
 
 internal enum class OrganizationKind(val code: Int) {
@@ -58,6 +59,9 @@ internal interface OrganizationDao {
 
     @Insert
     suspend fun insertPlacement(placement: PhotoPlacement)
+
+    @Upsert
+    suspend fun upsertPlacement(placement: PhotoPlacement)
 
     @Query("SELECT nodeId FROM photo_placement WHERE photoId = :photoId")
     suspend fun placement(photoId: String): String?
@@ -113,6 +117,24 @@ internal class OrganizationStore(
             checkNotNull(dao.node(nodeId))
             dao.insertPlacement(PhotoPlacement(id.name, nodeId))
         }
+    }
+
+    /** Change only confirmed photos' placement, in one transaction. Never touches media or revisions. */
+    suspend fun moveConfirmedPhotos(expectedSources: Map<PhotoId, String?>, destination: String) {
+        require(expectedSources.isNotEmpty())
+        transactions.write {
+            val node = checkNotNull(dao.node(destination))
+            require(node.kind == OrganizationKind.JOB || node.kind == OrganizationKind.FOLDER)
+            val actual = expectedSources.keys.associateWith { id ->
+                check(id != PhotoId.SYNTHETIC_WORKBENCH && head(id.documentId)?.revisionId != null)
+                dao.placement(id.name)
+            }
+            planPhotoMove(expectedSources, actual, destination).forEach { id ->
+                dao.upsertPlacement(PhotoPlacement(id.name, destination))
+            }
+        }
+        // Repeat the barrier even for an idempotent retry after an uncertain ACK.
+        syncOrganization()
     }
 
     suspend fun placement(id: PhotoId): String? = dao.placement(id.name)

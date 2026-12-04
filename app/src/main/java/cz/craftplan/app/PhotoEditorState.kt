@@ -180,6 +180,40 @@ internal class PhotoEditorState(
         }
     }
 
+    fun moveOrganizationPhotos(ids: Set<PhotoId>, destination: String, completed: (Boolean) -> Unit) {
+        if (portableBackup.busy || organizationBusy || importBusy || openingPhoto || photo != null ||
+            photoListStatus != PhotoListStatus.READY || captureInFlight != null || cameraPreviewId != null ||
+            importCandidate != null || cameraSeriesType != null || ids.isEmpty()
+        ) return
+        val list = importedPhotos
+        if (!list.confirmed.toHashSet().containsAll(ids) || ids.any { it in list.confirmedWithRecoverySources }) {
+            completed(false)
+            return
+        }
+        val expected = ids.associateWith { list.placements[it.name] }
+        organizationBusy = true
+        viewModelScope.launch {
+            var committed = false
+            try {
+                importRefresh?.join()
+                withContext(Dispatchers.IO) {
+                    checkNotNull(storage.organization).moveConfirmedPhotos(expected, destination)
+                }
+                importedPhotos = importedPhotos.copy(placements = importedPhotos.placements +
+                    ids.associate { it.name to destination })
+                committed = true
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                // A failed post-commit barrier may leave the outcome uncertain; refresh rather than assume rollback.
+                refreshImports()
+            } finally {
+                organizationBusy = false
+            }
+            completed(committed)
+        }
+    }
+
     private var importRefresh: Job? = null
     private var cameraRecoveryScanned = false
     private var confirmationAttempts by mutableStateOf(emptySet<ImportCandidate>())

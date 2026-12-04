@@ -1,0 +1,111 @@
+package cz.craftplan.app
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+
+@Composable
+internal fun OrganizationSelectionBar(
+    count: Int, available: Int, enabled: Boolean, onClose: () -> Unit,
+    onSelectAll: () -> Unit, onMove: () -> Unit,
+) {
+    var actions by remember { mutableStateOf(false) }
+    val actionLabel = stringResource(R.string.organization_selection_actions)
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        TextButton(onClick = onClose, enabled = enabled) { Text(stringResource(R.string.cancel_value)) }
+        Text(stringResource(R.string.organization_selection_count, count), Modifier.weight(1f))
+        Box {
+            TextButton(onClick = { actions = true }, enabled = enabled,
+                modifier = Modifier.semantics { contentDescription = actionLabel }) { Text("⋮", style = MaterialTheme.typography.titleLarge) }
+            DropdownMenu(expanded = actions, onDismissRequest = { actions = false }) {
+                DropdownMenuItem(text = { Text(stringResource(R.string.organization_select_all)) },
+                    enabled = count < available,
+                    onClick = { actions = false; onSelectAll() })
+                DropdownMenuItem(text = { Text(stringResource(R.string.organization_move_photos)) },
+                    onClick = { actions = false; onMove() })
+            }
+        }
+    }
+}
+
+@Composable
+internal fun OrganizationMoveDialog(
+    nodes: List<OrganizationNode>, count: Int, busy: Boolean, failed: Boolean,
+    onDismiss: () -> Unit, onMove: (String) -> Unit,
+) {
+    val paths = remember(nodes) { moveDestinationPaths(nodes) }
+    val rawLabels = paths.map { path ->
+        val id = path.last().id
+        id to movePathLabel(path)
+    }
+    val duplicates = remember(rawLabels) {
+        rawLabels.groupingBy { it.second }.eachCount().filterValues { it > 1 }.keys
+    }
+    val labels = rawLabels.associate { (id, label) ->
+        id to if (label in duplicates) "$label · $id" else label
+    }
+    var destination by remember { mutableStateOf<String?>(null) }
+    val current = paths.firstOrNull { it.last().id == destination }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.organization_move_photos)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(stringResource(R.string.organization_selection_count, count))
+                if (paths.isEmpty()) Text(stringResource(R.string.organization_move_no_destinations))
+                else LazyColumn(Modifier.heightIn(max = 220.dp)) {
+                    items(paths, key = { it.last().id }) { path ->
+                        val id = path.last().id
+                        TextButton(onClick = { destination = id }, enabled = !busy,
+                            modifier = Modifier.fillMaxWidth().semantics { selected = destination == id }) {
+                            Text(labels.getValue(id))
+                        }
+                    }
+                }
+                if (current != null) {
+                    Text(stringResource(R.string.organization_move_destination, labels.getValue(current.last().id)))
+                }
+                if (failed) Text(stringResource(R.string.organization_move_failed), color = MaterialTheme.colorScheme.error)
+            }
+        },
+        confirmButton = {
+            Button(onClick = { current?.last()?.id?.let(onMove) }, enabled = !busy && current != null) {
+                Text(stringResource(R.string.organization_move_confirm))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, enabled = !busy) { Text(stringResource(R.string.cancel_value)) }
+        },
+    )
+}
+
+@Composable
+private fun movePathLabel(path: List<OrganizationNode>): String {
+    val parts = ArrayList<String>(path.size)
+    for (node in path) parts += nodeLabel(node)
+    return parts.joinToString(" / ")
+}

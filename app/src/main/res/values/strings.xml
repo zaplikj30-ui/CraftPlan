@@ -222,6 +222,15 @@
     <string name="dimension_approximate_display">Zobrazení je zaokrouhlené, uložený rozměr zůstává přesný.</string>
     <string name="cancel_value">Zrušit</string>
     <string name="confirm_value">Uložit</string>
+    <string name="organization_select_photo">Označit fotografii</string>
+    <string name="organization_selection_count">Označeno: %1$d</string>
+    <string name="organization_select_all">Označit vše</string>
+    <string name="organization_selection_actions">Akce výběru</string>
+    <string name="organization_move_photos">Přesunout do zakázky nebo složky</string>
+    <string name="organization_move_confirm">Přesunout</string>
+    <string name="organization_move_destination">Cíl: %1$s</string>
+    <string name="organization_move_no_destinations">Nejdřív založ zakázku, do které můžeš fotky přesunout.</string>
+    <string name="organization_move_failed">Přesun se nepodařilo potvrdit. Zkontroluj, kde fotky jsou, a zkus to znovu.</string>
     <string name="organization_view_mode">Zobrazení: %1$s</string>
     <string name="organization_view_large">Velké miniatury</string>
     <string name="organization_view_small">Malé miniatury</string>
