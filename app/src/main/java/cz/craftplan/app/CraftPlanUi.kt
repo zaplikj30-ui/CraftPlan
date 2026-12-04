@@ -8,8 +8,6 @@ import android.view.WindowInsetsController
 import android.view.ViewTreeObserver
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -40,10 +38,8 @@ import androidx.compose.material3.Text
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import kotlin.math.roundToInt
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.ui.res.painterResource
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -143,6 +139,7 @@ internal fun CraftPlan(
 ) {
     val photo = editorState.photo
     val photoOpen = photo != null
+    val homeState = rememberSaveableStateHolder()
     var productPanelOpen by rememberSaveable { mutableStateOf(false) }
     val productEditorVisible = photoOpen && editorState.scene.photoId != PhotoId.SYNTHETIC_WORKBENCH
     val productFrameSampler = rememberProductFrameJankSampler(
@@ -288,55 +285,14 @@ internal fun CraftPlan(
                     )
                 }
             } else {
-                var homeSettingsOpen by rememberSaveable { mutableStateOf(false) }
-                var toolsExpanded by rememberSaveable { mutableStateOf(false) }
-                if (homeSettingsOpen) EditorSettingsDialog(editorState) { homeSettingsOpen = false }
-                var homeLayoutRecorded by remember(editorState.diagnosticsRecording) { mutableStateOf(false) }
-                Column(
-                    modifier = screen.onGloballyPositioned {
+                homeState.SaveableStateProvider("organization-home") {
+                    var homeLayoutRecorded by remember(editorState.diagnosticsRecording) { mutableStateOf(false) }
+                    OrganizationHome(editorState, screen.onGloballyPositioned {
                         if (editorState.diagnosticsRecording && !homeLayoutRecorded) {
                             homeLayoutRecorded = true
                             editorState.diagnostics.photoListStage(PhotoListDiagnosticStage.HOME_LAYOUT)
                         }
-                    }.verticalScroll(rememberScrollState()).padding(24.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.Top),
-                ) {
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(stringResource(R.string.app_name), Modifier.weight(1f),
-                            style = MaterialTheme.typography.headlineLarge)
-                        IconButton(onClick = { homeSettingsOpen = true },
-                            enabled = !editorState.importBusy && editorState.captureInFlight == null) {
-                            Icon(painterResource(R.drawable.ic_toolbar_settings),
-                                stringResource(R.string.editor_settings))
-                        }
-                    }
-                    if (BuildConfig.ENABLE_STRESS_TOOLS) DiagnosticsOverlay(editorState)
-                    PhotoImportControls(editorState, onCapture, onBuiltInCapture, onCameraSeries, onStopCameraWait)
-                    TextButton(onClick = { toolsExpanded = !toolsExpanded }) {
-                        Text(stringResource(if (toolsExpanded) R.string.home_tools_close else R.string.home_tools_open))
-                    }
-                    if (toolsExpanded) {
-                        Button(onClick = { editorState.openPhoto() },
-                            enabled = !editorState.openingPhoto && !editorState.importBusy) {
-                            Text(stringResource(if (editorState.openingPhoto) R.string.document_opening else R.string.open_sample))
-                        }
-                        if (BuildConfig.ENABLE_STRESS_TOOLS) HomeDiagnosticMenu(editorState)
-                    }
-                    editorState.storageDiagnostic?.let { code ->
-                        Text(stringResource(R.string.document_open_failed))
-                        Text(stringResource(R.string.document_storage_diagnostic, code))
-                    }
-                    val number = BuildConfig.M1_BUILD_NUMBER
-                    Text(
-                        if (number > 0) stringResource(R.string.installed_version, BuildConfig.VERSION_NAME, number)
-                        else stringResource(R.string.installed_local_version, BuildConfig.VERSION_NAME),
-                        style = MaterialTheme.typography.bodySmall,
-                    )
+                    }, onCapture, onBuiltInCapture, onCameraSeries, onStopCameraWait)
                 }
             }
         }

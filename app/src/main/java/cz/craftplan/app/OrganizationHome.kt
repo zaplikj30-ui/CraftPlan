@@ -1,0 +1,340 @@
+package cz.craftplan.app
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import java.text.DateFormat
+import java.util.Date
+import java.util.UUID
+
+@Composable
+internal fun OrganizationHome(
+    state: PhotoEditorState, screen: Modifier,
+    onCapture: () -> Unit, onBuiltInCapture: () -> Unit, onCameraSeries: (PhotoCamera) -> Unit,
+    onStopCameraWait: () -> Unit,
+) {
+    LaunchedEffect(state) { state.refreshOrganization() }
+    val nodes = state.organizationNodes
+    val current = nodes?.firstOrNull { it.id == state.organizationNodeId }
+    val navigating = state.browsingCustomers
+    val root = !navigating
+    val canNavigate = !state.organizationBusy && !state.importBusy && !state.openingPhoto &&
+        state.captureInFlight == null && state.cameraPreviewId == null && state.importCandidate == null &&
+        state.cameraSeriesType == null
+    val locationReady = state.organizationNodeId == null || current != null
+    var menu by rememberSaveable { mutableStateOf(false) }
+    var galleryMenu by rememberSaveable { mutableStateOf(false) }
+    var gallery by rememberSaveable { mutableStateOf<String?>(null) }
+    var tools by rememberSaveable { mutableStateOf(false) }
+    var settings by rememberSaveable { mutableStateOf(false) }
+    var photoSettings by rememberSaveable { mutableStateOf(false) }
+    var selectCustomer by rememberSaveable { mutableStateOf(false) }
+    var formKind by rememberSaveable { mutableStateOf<OrganizationKind?>(null) }
+    var formParent by rememberSaveable { mutableStateOf<String?>(null) }
+    var formId by rememberSaveable { mutableStateOf<String?>(null) }
+    var customerForNewJob by rememberSaveable { mutableStateOf(false) }
+    var customerDraft by rememberSaveable { mutableStateOf<ArrayList<String>?>(null) }
+
+    fun create(kind: OrganizationKind, parentId: String?) {
+        formParent = parentId
+        formId = UUID.randomUUID().toString()
+        formKind = kind
+    }
+    fun back() {
+        if (gallery != null) gallery = null else state.backFromOrganization()
+    }
+
+    BackHandler(enabled = (navigating || gallery != null) && canNavigate) { back() }
+    if (settings) EditorSettingsDialog(state) { settings = false }
+    if (photoSettings) OrganizationPhotoSettings(state) { photoSettings = false }
+    if (selectCustomer) {
+        AlertDialog(
+            onDismissRequest = { selectCustomer = false },
+            title = { Text(stringResource(R.string.organization_choose_customer)) },
+            text = {
+                LazyColumn {
+                    itemsIndexed(nodes.orEmpty().filter { it.kind == OrganizationKind.CUSTOMER }, key = { _, node -> node.id }) { _, customer ->
+                        TextButton(onClick = {
+                            selectCustomer = false
+                            create(OrganizationKind.JOB, customer.id)
+                        }) { Text(nodeLabel(customer)) }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    selectCustomer = false
+                    customerForNewJob = true
+                    create(OrganizationKind.CUSTOMER, null)
+                }) { Text(stringResource(R.string.organization_new_customer)) }
+            },
+            dismissButton = { TextButton(onClick = { selectCustomer = false }) { Text(stringResource(R.string.cancel_value)) } },
+        )
+    }
+    formKind?.let { kind ->
+        val id = checkNotNull(formId)
+        fun dismissForm() {
+            formKind = null
+            customerForNewJob = false
+            customerDraft = null
+        }
+        key(id) {
+            OrganizationForm(
+                kind, state.organizationBusy, state.organizationFailed,
+                onDismiss = { if (!state.organizationBusy) dismissForm() },
+                onSave = { name, address, note ->
+                    if (customerForNewJob && kind == OrganizationKind.CUSTOMER) {
+                        customerDraft = arrayListOf(name, address, note)
+                        create(OrganizationKind.JOB, id)
+                    } else {
+                        state.createOrganizationNode(id, kind, formParent, name, address, note, customerDraft, ::dismissForm)
+                    }
+                },
+            )
+        }
+    }
+    Column(screen.padding(horizontal = 16.dp, vertical = 8.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            if (root && gallery == null) {
+                Box {
+                    IconButton(onClick = { menu = true }, enabled = canNavigate) {
+                        Icon(painterResource(R.drawable.ic_home_menu), stringResource(R.string.organization_menu))
+                    }
+                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        DropdownMenuItem(text = { Text(stringResource(R.string.editor_settings)) },
+                            onClick = { menu = false; settings = true })
+                        DropdownMenuItem(text = { Text(stringResource(R.string.photo_settings_section)) },
+                            onClick = { menu = false; photoSettings = true })
+                        if (BuildConfig.ENABLE_STRESS_TOOLS) {
+                            DropdownMenuItem(text = { Text(stringResource(R.string.home_tools_open)) },
+                                onClick = { menu = false; tools = !tools })
+                        }
+                    }
+                }
+            } else {
+                TextButton(onClick = ::back, enabled = canNavigate) {
+                    Text(stringResource(R.string.organization_back))
+                }
+            }
+            Text(
+                when {
+                    gallery == "all" -> stringResource(R.string.organization_all_photos)
+                    gallery == "loose" -> stringResource(R.string.organization_drafts)
+                    current != null -> nodeLabel(current)
+                    navigating -> stringResource(R.string.organization_jobs)
+                    else -> stringResource(R.string.app_name)
+                }, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge,
+                maxLines = 2,
+            )
+            if (root && gallery == null) {
+                Box {
+                    IconButton(onClick = { galleryMenu = true }, enabled = canNavigate) {
+                        Icon(painterResource(R.drawable.ic_home_gallery), stringResource(R.string.organization_gallery))
+                    }
+                    DropdownMenu(expanded = galleryMenu, onDismissRequest = { galleryMenu = false }) {
+                        DropdownMenuItem(text = { Text(stringResource(R.string.organization_drafts)) },
+                            onClick = { galleryMenu = false; gallery = "loose" })
+                        DropdownMenuItem(text = { Text(stringResource(R.string.organization_jobs_folders)) },
+                            onClick = { galleryMenu = false; state.showCustomers() })
+                        DropdownMenuItem(text = { Text(stringResource(R.string.organization_all_photos)) },
+                            onClick = { galleryMenu = false; gallery = "all" })
+                    }
+                }
+            }
+        }
+        if (BuildConfig.ENABLE_STRESS_TOOLS) DiagnosticsOverlay(state)
+        if (tools && root && gallery == null && BuildConfig.ENABLE_STRESS_TOOLS) {
+            Button(onClick = { state.openPhoto() }, enabled = canNavigate) {
+                Text(stringResource(R.string.open_sample))
+            }
+            HomeDiagnosticMenu(state)
+        }
+        state.storageDiagnostic?.let { code ->
+            Text(stringResource(R.string.document_open_failed))
+            Text(stringResource(R.string.document_storage_diagnostic, code))
+        }
+        val candidates = when {
+            gallery == "all" -> state.importedPhotos.confirmed
+            navigating && current == null -> emptyList()
+            else -> state.importedPhotos.inOrganization(current?.id)
+        }
+        val children = if (!navigating || gallery != null) emptyList()
+            else if (!locationReady) emptyList() else nodes.orEmpty().filter { it.parentId == current?.id }
+        var listLayoutRecorded by remember(state.photoListStatus, state.diagnosticsRecording) { mutableStateOf(false) }
+        LazyColumn(Modifier.fillMaxWidth().weight(1f).onGloballyPositioned {
+            if (state.diagnosticsRecording && state.photoListStatus == PhotoListStatus.READY && !listLayoutRecorded) {
+                listLayoutRecorded = true
+                state.diagnostics.photoListStage(PhotoListDiagnosticStage.LIST_LAYOUT)
+            }
+        }, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            if (root && gallery == null) {
+                item {
+                    Button(onClick = state::showCustomers, enabled = canNavigate) {
+                        Text(stringResource(R.string.organization_jobs))
+                    }
+                }
+                item {
+                    Text(stringResource(R.string.organization_drafts), style = MaterialTheme.typography.titleMedium)
+                }
+            } else if (navigating && current == null && locationReady) {
+                item {
+                    Button(onClick = { create(OrganizationKind.CUSTOMER, null) }, enabled = canNavigate && nodes != null) {
+                        Text(stringResource(R.string.organization_new_customer))
+                    }
+                }
+            }
+            if (state.organizationFailed) {
+                item {
+                    TextButton(onClick = state::refreshOrganization, enabled = canNavigate) {
+                        Text(stringResource(R.string.organization_load_failed))
+                    }
+                }
+            }
+            itemsIndexed(children, key = { _, node -> node.id }) { _, child ->
+                TextButton(onClick = { state.showOrganizationNode(child.id) }, enabled = canNavigate) {
+                    Text(nodeLabel(child))
+                }
+            }
+            val listReady = state.photoListStatus == PhotoListStatus.READY
+            if (listReady && (root || current != null || gallery != null)) {
+                if (current?.kind == OrganizationKind.CUSTOMER && candidates.isNotEmpty()) item {
+                    Text(stringResource(R.string.organization_unassigned), style = MaterialTheme.typography.titleMedium)
+                }
+                if (candidates.isEmpty() && (root || current?.kind != OrganizationKind.CUSTOMER)) {
+                    item { Text(stringResource(R.string.photo_list_empty)) }
+                }
+                itemsIndexed(candidates, key = { _, photo -> photo.name }) { index, photo ->
+                    TextButton(onClick = { state.openPhoto(photo) }, enabled = canNavigate) {
+                        Text(stringResource(R.string.import_open_confirmed, index + 1))
+                    }
+                }
+            }
+            if (root && gallery == null) {
+                item {
+                    val number = BuildConfig.M1_BUILD_NUMBER
+                    Text(if (number > 0) stringResource(R.string.installed_version, BuildConfig.VERSION_NAME, number)
+                        else stringResource(R.string.installed_local_version, BuildConfig.VERSION_NAME),
+                        style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
+        PhotoImportControls(
+            state, onCapture, onBuiltInCapture, onCameraSeries, onStopCameraWait, current,
+            contextReady = gallery == null && (root || current != null),
+            onNewNode = { action ->
+                when {
+                    action == OrganizationAction.FOLDER && current != null -> create(OrganizationKind.FOLDER, current.id)
+                    action == OrganizationAction.JOB && current?.kind == OrganizationKind.CUSTOMER ->
+                        create(OrganizationKind.JOB, current.id)
+                    action == OrganizationAction.JOB -> selectCustomer = true
+                }
+            },
+            onPhotoSettings = { photoSettings = true },
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+}
+
+@Composable
+private fun nodeLabel(node: OrganizationNode): String = node.name ?: stringResource(
+    when (node.kind) {
+        OrganizationKind.CUSTOMER -> R.string.organization_customer_at
+        OrganizationKind.JOB -> R.string.organization_job_at
+        OrganizationKind.FOLDER -> R.string.organization_folder_at
+    },
+    DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.MEDIUM).format(Date(node.createdAt)),
+)
+
+@Composable
+private fun OrganizationForm(
+    kind: OrganizationKind, busy: Boolean, failed: Boolean,
+    onDismiss: () -> Unit, onSave: (String, String, String) -> Unit,
+) {
+    var name by rememberSaveable { mutableStateOf("") }
+    var address by rememberSaveable { mutableStateOf("") }
+    var note by rememberSaveable { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(when (kind) {
+            OrganizationKind.CUSTOMER -> R.string.organization_new_customer
+            OrganizationKind.JOB -> R.string.organization_new_job
+            OrganizationKind.FOLDER -> R.string.organization_new_folder
+        })) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(name, { if (it.length <= 200) name = it }, singleLine = true,
+                    enabled = !busy, label = { Text(stringResource(R.string.organization_name)) })
+                if (kind != OrganizationKind.FOLDER) {
+                    OutlinedTextField(address, { if (it.length <= 500) address = it }, singleLine = true,
+                        enabled = !busy, label = { Text(stringResource(R.string.organization_address)) })
+                    OutlinedTextField(note, { if (it.length <= 4_000) note = it }, maxLines = 3,
+                        enabled = !busy, label = { Text(stringResource(R.string.organization_note)) })
+                }
+                if (failed) Text(stringResource(R.string.organization_save_failed))
+            }
+        },
+        confirmButton = {
+            Button(onClick = { onSave(name, address, note) }, enabled = !busy) {
+                Text(stringResource(android.R.string.ok))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, enabled = !busy) { Text(stringResource(R.string.cancel_value)) }
+        },
+    )
+}
+
+@Composable
+private fun OrganizationPhotoSettings(state: PhotoEditorState, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.photo_settings_section)) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                CameraOptions(state.photoCamera, state::choosePhotoCamera)
+                for (forCamera in listOf(true, false)) {
+                    val label = stringResource(if (forCamera) R.string.photo_quality_camera_default
+                        else R.string.photo_quality_import_default)
+                    Text(label)
+                    PhotoQualityPicker(
+                        if (forCamera) state.photoQualityPreferences.camera else state.photoQualityPreferences.imported,
+                        true, { state.setDefaultPhotoQuality(forCamera, it) }, label = label,
+                    )
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(android.R.string.ok)) } },
+    )
+}

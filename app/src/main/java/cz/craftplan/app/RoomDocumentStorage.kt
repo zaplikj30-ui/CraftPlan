@@ -21,7 +21,9 @@ internal object AppDocumentStorage {
         storage ?: openDocumentStorage(context.applicationContext).also { storage = it }
 }
 
-internal data class DocumentStorage(val synthetic: DocumentRepository, val imports: PhotoImports)
+internal data class DocumentStorage(
+    val synthetic: DocumentRepository, val imports: PhotoImports, val organization: OrganizationStore? = null,
+)
 
 private fun openDocumentStorage(context: Context): DocumentStorage {
     val privateDirectory = context.filesDir
@@ -43,15 +45,16 @@ private fun openDocumentStorage(context: Context): DocumentStorage {
             it.readNBytes(StoredPhoto.synthetic.size + 1)
         }
     }
+    val organization = OrganizationStore(database.organization(), transactions) { sync(privateDirectory) }
     val imports = PhotoImports(privateDirectory, sync, ImportStaging(privateDirectory, sync, rename),
-        transactions, database.photoImports(), ::repository)
-    return DocumentStorage(synthetic, imports)
+        transactions, database.photoImports(), organization, ::repository)
+    return DocumentStorage(synthetic, imports, organization)
 }
 
 internal fun openDocumentDatabase(context: Context, file: File): DocumentDatabase =
     Room.databaseBuilder<DocumentDatabase>(context, file.absolutePath)
         .setDriver(BundledSQLiteDriver())
-        .addMigrations(PHOTO_CATALOG_MIGRATION)
+        .addMigrations(PHOTO_CATALOG_MIGRATION, ORGANIZATION_MIGRATION)
         .setJournalMode(RoomDatabase.JournalMode.TRUNCATE)
         .setQueryCoroutineContext(Dispatchers.IO)
         .build()

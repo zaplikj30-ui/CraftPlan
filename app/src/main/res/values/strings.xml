@@ -340,4 +340,26 @@
     <string name="photo_png_reduced_white">Při zmenšení do JPEG se průhlednost nahradí bílou. Kvalita Plná ji zachová.</string>
     <string name="photo_add_unsupported_image">Tento obrazový formát nebo jeho varianta zatím není podporovaná.</string>
     <string name="photo_add_unknown_geometry">Nepodařilo se bezpečně ověřit orientaci fotografie. Originál se nezměnil; rozpracovaný import zůstává v nabídce Obnova.</string>
+    <string name="organization_add">Přidat</string>
+    <string name="organization_repeat">Opakovat</string>
+    <string name="organization_jobs">Zakázky</string>
+    <string name="organization_drafts">Rozpracované zaměření</string>
+    <string name="organization_unassigned">Nezařazené</string>
+    <string name="organization_gallery">Galerie</string>
+    <string name="organization_jobs_folders">Zakázky a složky</string>
+    <string name="organization_all_photos">Všechny fotografie</string>
+    <string name="organization_menu">Menu</string>
+    <string name="organization_back">Zpět</string>
+    <string name="organization_new_customer">Nový zákazník</string>
+    <string name="organization_new_job">Nová zakázka</string>
+    <string name="organization_new_folder">Nová složka</string>
+    <string name="organization_choose_customer">Vyber zákazníka pro zakázku</string>
+    <string name="organization_customer_at">Zákazník · %1$s</string>
+    <string name="organization_job_at">Zakázka · %1$s</string>
+    <string name="organization_folder_at">Složka · %1$s</string>
+    <string name="organization_name">Název (nepovinný)</string>
+    <string name="organization_address">Adresa (nepovinná)</string>
+    <string name="organization_note">Poznámka (nepovinná)</string>
+    <string name="organization_load_failed">Zakázky se nepodařilo načíst. Zkusit znovu</string>
+    <string name="organization_save_failed">Uložení se nepodařilo ověřit. Zadané údaje zůstaly ve formuláři.</string>
 </resources>

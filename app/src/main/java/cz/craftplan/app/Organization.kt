@@ -1,0 +1,126 @@
+package cz.craftplan.app
+
+import androidx.room3.Dao
+import androidx.room3.Entity
+import androidx.room3.ForeignKey
+import androidx.room3.Index
+import androidx.room3.Insert
+import androidx.room3.PrimaryKey
+import androidx.room3.Query
+import java.util.UUID
+
+internal enum class OrganizationKind(val code: Int) {
+    CUSTOMER(1), JOB(2), FOLDER(3);
+
+    fun allowsParent(parent: OrganizationKind?): Boolean = when (this) {
+        CUSTOMER -> parent == null
+        JOB -> parent == CUSTOMER
+        FOLDER -> parent == JOB || parent == FOLDER
+    }
+}
+
+@Entity(
+    tableName = "organization_node",
+    foreignKeys = [ForeignKey(entity = OrganizationNode::class, parentColumns = ["id"], childColumns = ["parentId"])],
+    indices = [Index("parentId")],
+)
+internal data class OrganizationNode(
+    @PrimaryKey val id: String,
+    val parentId: String?,
+    val kindCode: Int,
+    val name: String?,
+    val address: String?,
+    val note: String?,
+    val createdAt: Long,
+) {
+    val kind get() = OrganizationKind.entries.single { it.code == kindCode }
+}
+
+// Written before the source is handed to another app or staged. The first
+// durable document publication makes it visible, not this reservation.
+@Entity(
+    tableName = "photo_placement",
+    foreignKeys = [ForeignKey(entity = OrganizationNode::class, parentColumns = ["id"], childColumns = ["nodeId"])],
+    indices = [Index("nodeId")],
+)
+internal data class PhotoPlacement(@PrimaryKey val photoId: String, val nodeId: String)
+
+@Dao
+internal interface OrganizationDao {
+    @Query("SELECT * FROM organization_node ORDER BY createdAt, id")
+    suspend fun nodes(): List<OrganizationNode>
+
+    @Query("SELECT * FROM organization_node WHERE id = :id")
+    suspend fun node(id: String): OrganizationNode?
+
+    @Insert
+    suspend fun insertNode(node: OrganizationNode)
+
+    @Insert
+    suspend fun insertPlacement(placement: PhotoPlacement)
+
+    @Query("SELECT nodeId FROM photo_placement WHERE photoId = :photoId")
+    suspend fun placement(photoId: String): String?
+
+    @Query("""SELECT p.* FROM photo_placement p
+        INNER JOIN document_head d ON d.documentId = p.photoId AND d.revisionId IS NOT NULL""")
+    suspend fun publishedPlacements(): List<PhotoPlacement>
+}
+
+internal class OrganizationStore(
+    private val dao: OrganizationDao,
+    private val transactions: DocumentTransactions,
+    private val confirmDirectory: () -> Unit = {},
+) {
+    suspend fun nodes(): List<OrganizationNode> = dao.nodes()
+
+    suspend fun create(
+        id: String, kind: OrganizationKind, parentId: String?,
+        name: String, address: String, note: String,
+    ): OrganizationNode = transactions.write {
+        insertNode(id, kind, parentId, name, address, note)
+    }.also { syncOrganization() }
+
+    suspend fun createJobWithCustomer(
+        customerId: String, customer: List<String>, jobId: String, name: String, address: String, note: String,
+    ): Pair<OrganizationNode, OrganizationNode> = transactions.write {
+        require(customer.size == 3)
+        val owner = insertNode(customerId, OrganizationKind.CUSTOMER, null, customer[0], customer[1], customer[2])
+        owner to insertNode(jobId, OrganizationKind.JOB, owner.id, name, address, note)
+    }.also { syncOrganization() }
+
+    private suspend fun insertNode(
+        id: String, kind: OrganizationKind, parentId: String?, name: String, address: String, note: String,
+    ): OrganizationNode {
+        require(UUID.fromString(id).toString() == id && id != parentId)
+        require(name.length <= 200 && address.length <= 500 && note.length <= 4_000)
+        val parent = parentId?.let { checkNotNull(dao.node(it)) }
+        require(kind.allowsParent(parent?.kind))
+        val existing = dao.node(id)
+        val node = OrganizationNode(id, parentId, kind.code,
+            name.trim().takeIf(String::isNotEmpty), address.trim().takeIf(String::isNotEmpty),
+            note.trim().takeIf(String::isNotEmpty), existing?.createdAt ?: System.currentTimeMillis())
+        if (existing == null) dao.insertNode(node) else check(existing == node)
+        return node
+    }
+
+    private fun syncOrganization() = storagePhase(StoragePhase.DB_DIRECTORY_SYNC) { confirmDirectory() }
+
+    suspend fun reserve(id: PhotoId, nodeId: String) {
+        check(id != PhotoId.SYNTHETIC_WORKBENCH)
+        transactions.write {
+            check(head(id.documentId) == null && !hasRevisions(id.documentId))
+            checkNotNull(dao.node(nodeId))
+            dao.insertPlacement(PhotoPlacement(id.name, nodeId))
+        }
+    }
+
+    suspend fun placement(id: PhotoId): String? = dao.placement(id.name)
+
+    // Called with the same reader transaction as the confirmed ID query.
+    suspend fun publishedPlacements(): Map<String, String> =
+        dao.publishedPlacements().associate { it.photoId to it.nodeId }
+}
+
+internal fun PhotoList.inOrganization(nodeId: String?): List<PhotoId> =
+    confirmed.filter { placements[it.name] == nodeId }

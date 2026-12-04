@@ -80,6 +80,88 @@ internal class PhotoEditorState(
 
     private val storage get() = documentStorageOverride ?: AppDocumentStorage.get(getApplication())
     private val syntheticRepository get() = syntheticRepositoryOverride ?: storage.synthetic
+    var lastOrganizationAction by mutableStateOf<OrganizationAction?>(null)
+    var organizationNodes by mutableStateOf<List<OrganizationNode>?>(null)
+        private set
+    var organizationFailed by mutableStateOf(false)
+        private set
+    var organizationBusy by mutableStateOf(false)
+        private set
+    var organizationNodeId by mutableStateOf<String?>(null)
+        private set
+    var browsingCustomers by mutableStateOf(false)
+        private set
+    private var organizationRefresh: Job? = null
+
+    fun restoreOrganizationLocation(browsing: Boolean, nodeId: String?) {
+        browsingCustomers = browsing
+        organizationNodeId = nodeId.takeIf { browsing }
+    }
+
+    fun showCustomers() {
+        organizationNodeId = null
+        browsingCustomers = true
+    }
+
+    fun showOrganizationNode(id: String) {
+        if (organizationNodes?.none { it.id == id } != false) return
+        browsingCustomers = true
+        organizationNodeId = id
+    }
+
+    fun backFromOrganization() {
+        val id = organizationNodeId
+        if (id == null) browsingCustomers = false
+        else organizationNodeId = organizationNodes?.firstOrNull { it.id == id }?.parentId
+    }
+
+    fun refreshOrganization() {
+        if (organizationBusy || organizationRefresh?.isActive == true) return
+        organizationRefresh = viewModelScope.launch {
+            try {
+                organizationNodes = withContext(Dispatchers.IO) { storage.organization?.nodes().orEmpty() }
+                organizationFailed = false
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                organizationFailed = true
+            }
+        }
+    }
+
+    fun createOrganizationNode(
+        id: String, kind: OrganizationKind, parentId: String?, name: String, address: String, note: String,
+        newCustomer: List<String>?, completed: () -> Unit,
+    ) {
+        if (organizationBusy || importBusy || openingPhoto || photo != null) return
+        organizationBusy = true
+        val refresh = organizationRefresh
+        viewModelScope.launch {
+            try {
+                refresh?.join()
+                val saved = withContext(Dispatchers.IO) {
+                    val store = checkNotNull(storage.organization)
+                    if (newCustomer == null) listOf(store.create(id, kind, parentId, name, address, note))
+                    else {
+                        check(kind == OrganizationKind.JOB)
+                        store.createJobWithCustomer(checkNotNull(parentId), newCustomer, id, name, address, note).toList()
+                    }
+                }
+                val ids = saved.mapTo(hashSetOf()) { it.id }
+                organizationNodes = organizationNodes.orEmpty().filterNot { it.id in ids } + saved
+                showOrganizationNode(id)
+                organizationFailed = false
+                completed()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                organizationFailed = true
+            } finally {
+                organizationBusy = false
+            }
+        }
+    }
+
     private var importRefresh: Job? = null
     private var cameraRecoveryScanned = false
     private var confirmationAttempts by mutableStateOf(emptySet<ImportCandidate>())
@@ -245,7 +327,7 @@ internal class PhotoEditorState(
         }
     }
 
-    fun receivePhoto(uri: Uri) {
+    fun receivePhoto(uri: Uri, nodeId: String? = null) {
         if (importCandidate != null || cameraPreviewId != null || importBusy || openingPhoto || photo != null) return
         val timing = diagnostics.beginPhotoImportTiming()
         val quality = photoQualityPreferences.imported
@@ -259,7 +341,7 @@ internal class PhotoEditorState(
                         resolver.openInputStream(uri) ?: throw IOException("Photo is unavailable")
                     }
                     timing.measure(PhotoImportDiagnosticStage.RECEIVE_TOTAL) {
-                        input.use { storage.imports.receive(it, timing, quality) }
+                        input.use { storage.imports.receiveInto(it, timing, quality, nodeId) }
                     }
                 }
                 timing.measure(PhotoImportDiagnosticStage.PREVIEW_TOTAL) {
@@ -340,12 +422,12 @@ internal class PhotoEditorState(
     val pendingSeriesCamera get() = readySeries?.camera
     val seriesCameraReview get() = cameraPreviewId?.let { cameraSeries?.matches(it) } == true && ordinaryCameraReview
 
-    fun startCameraSeries(camera: PhotoCamera): Boolean {
+    fun startCameraSeries(camera: PhotoCamera, nodeId: String? = null): Boolean {
         if (cameraSeries != null || importBusy || openingPhoto || photo != null ||
             captureInFlight != null || cameraPreviewId != null || importCandidate != null
         ) return false
         suppressAutomaticRecovery()
-        cameraSeries = CameraSeriesSession(camera)
+        cameraSeries = CameraSeriesSession(camera, nodeId)
         return true
     }
 
@@ -364,7 +446,7 @@ internal class PhotoEditorState(
         return true
     }
 
-    fun requestCapture(quality: PhotoQuality, launch: (PhotoId) -> Unit) {
+    fun requestCapture(quality: PhotoQuality, nodeId: String? = null, launch: (PhotoId) -> Unit) {
         if (captureInFlight != null) return
         val previous = cameraPreviewId
         val preview = importPreview
@@ -385,6 +467,11 @@ internal class PhotoEditorState(
                 launch(prepared)
             }
         }) {
+            val destination = when {
+                series != null -> series.nodeId
+                previous != null -> withContext(Dispatchers.IO) { storage.imports.destination(previous) }
+                else -> nodeId
+            }
             if (previous != null) {
                 if (!ordinary || preview?.candidate?.photoId != previous) {
                     throw ImportValidationFailure(ImportRejection.CAMERA_SOURCE_PROTECTED)
@@ -395,7 +482,7 @@ internal class PhotoEditorState(
                 }
                 clearImportPreview()
             }
-            id = withContext(Dispatchers.IO) { storage.imports.beginCapture(quality) }
+            id = withContext(Dispatchers.IO) { storage.imports.beginCaptureIn(quality, destination) }
         }
     }
 

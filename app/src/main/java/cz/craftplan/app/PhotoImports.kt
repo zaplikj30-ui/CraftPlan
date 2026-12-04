@@ -35,6 +35,7 @@ internal data class PhotoList(
     // Presentation hint only: never permission to delete or hide a protected source.
     val emptyCaptureOnly: Set<PhotoId> = emptySet(),
     val unconfirmedPublications: List<PhotoId> = emptyList(),
+    val placements: Map<String, String> = emptyMap(),
 )
 
 internal sealed interface CaptureSource {
@@ -117,8 +118,15 @@ internal class PhotoImports(
     private val staging: ImportStaging,
     private val transactions: DocumentTransactions,
     private val catalog: PhotoImportDao,
+    private val organization: OrganizationStore?,
     private val repository: (StoredPhoto, () -> ByteArray) -> DocumentRepository,
 ) {
+    constructor(
+        directory: File, syncDirectory: (File) -> Unit, staging: ImportStaging,
+        transactions: DocumentTransactions, catalog: PhotoImportDao,
+        repository: (StoredPhoto, () -> ByteArray) -> DocumentRepository,
+    ) : this(directory, syncDirectory, staging, transactions, catalog, null, repository)
+
     private val captureLock = Mutex()
     private val recoveryPreviewLock = Mutex()
     private val captures = CameraCaptureStore(File(directory, CameraCaptureStore.DIRECTORY), syncDirectory)
@@ -126,7 +134,10 @@ internal class PhotoImports(
     suspend fun list(): PhotoList {
         // Repair only proven completed receives; partial streams never become candidates.
         staging.recoverCompletedExternalReceives()
-        val published = transactions.read { confirmedPhotoIds() }.mapNotNull { id ->
+        val (confirmedIds, placements) = transactions.read {
+            confirmedPhotoIds() to organization?.publishedPlacements().orEmpty()
+        }
+        val published = confirmedIds.mapNotNull { id ->
             try {
                 PhotoId(id).takeIf { it.documentId == id }
             } catch (_: IllegalArgumentException) {
@@ -154,7 +165,7 @@ internal class PhotoImports(
         val withRecoverySources = published.filter { it in recoveryIds }
         val uncertain = withRecoverySources.filterNot { hasDurableFirstPublication(it) }
         return PhotoList(published - uncertain.toSet(), staged.filterNot { it.photoId in represented },
-            pendingCaptures, withRecoverySources, emptyCaptureOnly, uncertain)
+            pendingCaptures, withRecoverySources, emptyCaptureOnly, uncertain, placements)
     }
 
     private suspend fun hasDurableFirstPublication(id: PhotoId): Boolean = try {
@@ -184,8 +195,18 @@ internal class PhotoImports(
 
     fun receive(
         input: InputStream, timing: PhotoImportTiming? = null, quality: PhotoQuality = PhotoQuality.FULL,
+    ): ImportCandidate = receiveWithId(input, timing, quality, PhotoId(UUID.randomUUID().toString()))
+
+    suspend fun receiveInto(
+        input: InputStream, timing: PhotoImportTiming?, quality: PhotoQuality, nodeId: String?,
+    ): ImportCandidate {
+        val id = reserveDestination(nodeId)
+        return receiveWithId(input, timing, quality, id)
+    }
+
+    private fun receiveWithId(
+        input: InputStream, timing: PhotoImportTiming?, quality: PhotoQuality, id: PhotoId,
     ): ImportCandidate = storagePhase(StoragePhase.IMPORT_STAGE) {
-        val id = PhotoId(UUID.randomUUID().toString())
         if (quality != PhotoQuality.FULL) staging.recordQuality(id, quality)
         try {
             staging.receive(input, id, timing = timing, recoverCompletedExternalReceive = true)
@@ -200,6 +221,20 @@ internal class PhotoImports(
 
     fun beginCapture(quality: PhotoQuality = PhotoQuality.FULL): PhotoId = storagePhase(StoragePhase.CAMERA_CAPTURE) {
         captures.begin().also { if (quality != PhotoQuality.FULL) staging.recordQuality(it, quality) }
+    }
+
+    suspend fun beginCaptureIn(quality: PhotoQuality, nodeId: String?): PhotoId = storagePhase(StoragePhase.CAMERA_CAPTURE) {
+        val id = reserveDestination(nodeId)
+        captures.begin(id).also { if (quality != PhotoQuality.FULL) staging.recordQuality(it, quality) }
+    }
+
+    suspend fun destination(id: PhotoId): String? = organization?.placement(id)
+
+    private suspend fun reserveDestination(nodeId: String?): PhotoId = PhotoId(UUID.randomUUID().toString()).also {
+        if (nodeId != null) {
+            checkNotNull(organization).reserve(it, nodeId)
+            storagePhase(StoragePhase.DB_DIRECTORY_SYNC) { syncDirectory(directory) }
+        }
     }
 
     fun captureQuality(id: PhotoId): PhotoQuality = staging.quality(id)

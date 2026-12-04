@@ -567,6 +567,7 @@ class EditorRuntimeQaTest {
             state.closePhoto()
         }
         try {
+            tapText(R.string.organization_add)
             tapText(R.string.photo_camera_shoot)
             val both = listOf(R.string.photo_camera_craftplan, R.string.photo_camera_phone).map(app::getString)
             val nodes = waitForAppUi("both visible camera options") { visible ->

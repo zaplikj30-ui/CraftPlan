@@ -219,11 +219,74 @@ class StorageRuntimeQaTest {
             db.useWriterConnection { writer ->
                 writer.usePrepared("PRAGMA user_version") {
                     assertTrue(it.step())
-                    assertEquals(2L, it.getLong(0))
+                    assertEquals(3L, it.getLong(0))
                 }
             }
         }
         withDatabase { db -> assertRevision(db, b, 2) }
+    }
+
+    @Test
+    fun m2KeepsV2PhotoAndExactRevisionWhileRecoveredImportStaysInItsFolder() = isolated {
+        val oldId = PhotoId(UUID.randomUUID().toString())
+        val old = seedV2Photo(oldId)
+        lateinit var staged: ImportCandidate
+        lateinit var destination: String
+        withDatabase { db ->
+            val (organization, imports) = organizedImports(db)
+            val (customer, job) = organization.createJobWithCustomer(
+                UUID.randomUUID().toString(), listOf("Cvičný zákazník", "", ""),
+                UUID.randomUUID().toString(), "Cvičná zakázka", "", "",
+            )
+            val folder = organization.create(UUID.randomUUID().toString(), OrganizationKind.FOLDER,
+                job.id, "Cvičná složka", "", "")
+            destination = folder.id
+            assertEquals(listOf(oldId), imports.list().inOrganization(null))
+            val opened = imports.open(oldId)
+            assertFalse(opened.recovered)
+            assertEquals(old.snapshot, opened.snapshot)
+            assertEquals(old.version, opened.version)
+            assertArrayEquals(photoBytes, opened.photoBytes)
+
+            staged = imports.receiveInto(photoBytes.inputStream(), null, PhotoQuality.FULL, destination)
+            assertTrue(imports.list().inOrganization(destination).isEmpty())
+            assertEquals(destination, imports.destination(staged.photoId))
+            val reserved = imports.beginCaptureIn(PhotoQuality.FULL, customer.id)
+            assertEquals(customer.id, imports.destination(reserved))
+            assertTrue(imports.list().inOrganization(customer.id).isEmpty())
+            assertTrue(runCatching {
+                organization.create(UUID.randomUUID().toString(), OrganizationKind.FOLDER, customer.id, "", "", "")
+            }.isFailure)
+            assertTrue(runCatching {
+                organization.createJobWithCustomer(UUID.randomUUID().toString(), listOf("Nevznikne", "", ""),
+                    "invalid-id", "", "", "")
+            }.isFailure)
+            assertEquals(3, organization.nodes().size)
+        }
+        lateinit var changed: DocumentSave
+        withDatabase { db ->
+            val (_, imports) = organizedImports(db)
+            assertEquals(destination, imports.destination(staged.photoId))
+            assertTrue(staged in imports.list().pending)
+            val photo = StoredPhoto.synthetic.copy(id = staged.photoId, mediaId = UUID.randomUUID())
+            val opened = imports.confirm(staged, photo)
+            val dimension = snapshot("1/3 in").dimensions.single().copy(photoId = photo.id)
+            changed = DocumentSave(opened.version, 2, opened.snapshot.copy(dimensions = listOf(dimension)))
+            assertEquals(changed.ack, imports.save(changed))
+            assertEquals(listOf(staged.photoId), imports.list().inOrganization(destination))
+            assertEquals(listOf(oldId), imports.list().inOrganization(null))
+        }
+        withDatabase { db ->
+            val (_, imports) = organizedImports(db)
+            assertEquals(listOf(staged.photoId), imports.list().inOrganization(destination))
+            for ((id, saved) in listOf(oldId to old, staged.photoId to changed)) {
+                val reopened = imports.open(id)
+                assertFalse(reopened.recovered)
+                assertEquals(saved.snapshot, reopened.snapshot)
+                assertEquals(saved.version, reopened.version)
+                assertArrayEquals(photoBytes, reopened.photoBytes)
+            }
+        }
     }
 
     @Test
@@ -438,6 +501,80 @@ class StorageRuntimeQaTest {
         suspend fun assertAbsent(db: DocumentDatabase, attempted: DocumentSave) {
             assertNull(db.documents().operation(attempted.operationId))
             assertNull(db.documents().revision(attempted.targetId))
+        }
+
+        fun organizedImports(db: DocumentDatabase): Pair<OrganizationStore, PhotoImports> {
+            val transactions = RoomDocumentTransactions(db)
+            val sync = ::syncPrivateDirectory
+            val rename: (File, File) -> Unit = { stage, final -> Os.rename(stage.path, final.path) }
+            val organization = OrganizationStore(db.organization(), transactions) { sync(directory) }
+            return organization to PhotoImports(directory, sync, ImportStaging(directory, sync, rename),
+                transactions, db.photoImports(), organization) { photo, source ->
+                DocumentRepository(transactions, PrivatePhotoStore(directory, sync, rename, photo, source)) {
+                    sync(directory)
+                }
+            }
+        }
+
+        fun seedV2Photo(id: PhotoId): DocumentSave {
+            val document = StoredPhoto.synthetic.copy(id = id, mediaId = UUID.randomUUID())
+            PrivatePhotoStore(directory, ::syncPrivateDirectory, photo = document) { photoBytes }.prepareForNewRevision()
+            val oldSnapshot = snapshot("1/3 in").let {
+                it.copy(photo = document, dimensions = it.dimensions.map { d -> d.copy(photoId = id) })
+            }
+            val old = DocumentSave(DocumentVersion(UUID.randomUUID().toString(), null), 1, oldSnapshot)
+            val bytes = SnapshotCodec.encode(oldSnapshot)
+            val catalog = SnapshotCodec.encode(DocumentSnapshot(emptyList(), true, document))
+            val schema = testContext.assets.open("2.json").bufferedReader().use {
+                JSONObject(it.readText()).getJSONObject("database")
+            }
+            BundledSQLiteDriver().open(dbFile.absolutePath).use { db ->
+                assertEquals("truncate", db.scalar("PRAGMA journal_mode = TRUNCATE"))
+                db.execute("PRAGMA synchronous = FULL")
+                db.execute("BEGIN IMMEDIATE")
+                val entities = schema.getJSONArray("entities")
+                for (i in 0 until entities.length()) {
+                    val table = entities.getJSONObject(i)
+                    val name = table.getString("tableName")
+                    db.execute(table.getString("createSql").replace("\${TABLE_NAME}", name))
+                    val indices = table.optJSONArray("indices")
+                    for (j in 0 until (indices?.length() ?: 0)) {
+                        db.execute(checkNotNull(indices).getJSONObject(j).getString("createSql").replace("\${TABLE_NAME}", name))
+                    }
+                }
+                val setup = schema.getJSONArray("setupQueries")
+                for (i in 0 until setup.length()) db.execute(setup.getString(i))
+                db.execute("PRAGMA user_version = 2")
+                db.prepare("INSERT INTO photo_import VALUES (?, ?)").use {
+                    it.bindText(1, id.name)
+                    it.bindBlob(2, catalog)
+                    assertFalse(it.step())
+                }
+                db.prepare("INSERT INTO document_head VALUES (?, ?, ?, ?)").use {
+                    it.bindText(1, id.name)
+                    it.bindText(2, old.base.storageGeneration)
+                    it.bindText(3, old.targetId)
+                    it.bindNull(4)
+                    assertFalse(it.step())
+                }
+                db.prepare("""INSERT INTO document_revision
+                    (revisionId, documentId, storageGeneration, previousRevisionId,
+                     saveOperationId, editGeneration, snapshotDigest, snapshot)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?)""").use {
+                    it.bindText(1, old.targetId)
+                    it.bindText(2, id.name)
+                    it.bindText(3, old.base.storageGeneration)
+                    it.bindNull(4)
+                    it.bindText(5, old.operationId)
+                    it.bindLong(6, old.editGeneration)
+                    it.bindText(7, sha256(bytes))
+                    it.bindBlob(8, bytes)
+                    assertFalse(it.step())
+                }
+                db.execute("COMMIT")
+            }
+            syncPrivateDirectory(directory)
+            return old
         }
 
         fun seedV1(): Pair<DocumentSave, DocumentSave> {

@@ -119,8 +119,36 @@ internal val PHOTO_CATALOG_MIGRATION = object : Migration(1, 2) {
 internal const val PHOTO_CATALOG_SCHEMA =
     "CREATE TABLE IF NOT EXISTS `photo_import` (`photoId` TEXT NOT NULL, `metadata` BLOB NOT NULL, PRIMARY KEY(`photoId`))"
 
-@Database(entities = [DocumentHead::class, DocumentRevision::class, PhotoImportRow::class], version = 2)
+internal val ORGANIZATION_MIGRATION = object : Migration(2, 3) {
+    override suspend fun migrate(connection: SQLiteConnection) {
+        storagePhase(StoragePhase.DB_JOURNAL_MODE) {
+            check(connection.prepare("PRAGMA journal_mode").use { it.step() && it.getText(0) == "truncate" })
+        }
+        storagePhase(StoragePhase.DB_SYNC_MODE) {
+            check(connection.prepare("PRAGMA synchronous").use { it.step() && it.getLong(0) == 2L })
+        }
+        for (statement in ORGANIZATION_SCHEMA) connection.executeSQL(statement)
+    }
+}
+
+internal val ORGANIZATION_SCHEMA = listOf(
+    """CREATE TABLE `organization_node` (
+        `id` TEXT NOT NULL, `parentId` TEXT, `kindCode` INTEGER NOT NULL,
+        `name` TEXT, `address` TEXT, `note` TEXT, `createdAt` INTEGER NOT NULL, PRIMARY KEY(`id`),
+        FOREIGN KEY(`parentId`) REFERENCES `organization_node`(`id`) ON UPDATE NO ACTION ON DELETE NO ACTION)""",
+    "CREATE INDEX `index_organization_node_parentId` ON `organization_node` (`parentId`)",
+    """CREATE TABLE `photo_placement` (`photoId` TEXT NOT NULL, `nodeId` TEXT NOT NULL, PRIMARY KEY(`photoId`),
+        FOREIGN KEY(`nodeId`) REFERENCES `organization_node`(`id`) ON UPDATE NO ACTION ON DELETE NO ACTION)""",
+    "CREATE INDEX `index_photo_placement_nodeId` ON `photo_placement` (`nodeId`)",
+)
+
+@Database(
+    entities = [DocumentHead::class, DocumentRevision::class, PhotoImportRow::class,
+        OrganizationNode::class, PhotoPlacement::class],
+    version = 3,
+)
 internal abstract class DocumentDatabase : RoomDatabase() {
     abstract fun documents(): DocumentDao
     abstract fun photoImports(): PhotoImportDao
+    abstract fun organization(): OrganizationDao
 }

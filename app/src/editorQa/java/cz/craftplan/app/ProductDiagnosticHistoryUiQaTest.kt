@@ -51,6 +51,7 @@ class ProductDiagnosticHistoryUiQaTest {
             fun label(res: Int) = app.getString(res)
             fun click(res: Int) = await("click ${label(res)}") { clickNode(label(res)) }
 
+            click(R.string.organization_menu)
             click(R.string.editor_settings)
             click(R.string.product_diagnostics_history)
             await("OFF visible") { nodes().any { it.text?.toString() == label(R.string.product_diagnostics_off) } }
@@ -111,6 +112,7 @@ class ProductDiagnosticHistoryUiQaTest {
         )
         var geometry = "settings quality nodes not located"
         try {
+            await("open CraftPlan menu") { clickNode(app.getString(R.string.organization_menu)) }
             await("open CraftPlan settings") { clickNode(app.getString(R.string.editor_settings)) }
             var lastScroll = SystemClock.uptimeMillis()
             var scrolls = 0

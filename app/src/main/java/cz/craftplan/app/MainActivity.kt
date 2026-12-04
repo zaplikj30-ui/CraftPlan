@@ -24,7 +24,7 @@ class MainActivity : ComponentActivity() {
     private val editorState by viewModels<PhotoEditorState>()
     private val systemCamera by lazy { SystemPhotoCamera(this, editorState) }
     // RAM-only: after Activity recreation do not automatically repeat an old destructive retake.
-    private data class CameraPermissionRequest(val capture: SystemCameraRequest, val series: CameraSeriesSession?)
+    private data class CameraPermissionRequest(val capture: SystemCameraRequest, val series: CameraSeriesSession?, val nodeId: String?)
     private var pendingCameraPermission: CameraPermissionRequest? = null
     private val systemCameraPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         val request = pendingCameraPermission
@@ -33,7 +33,7 @@ class MainActivity : ComponentActivity() {
             lifecycleScope.launch {
                 lifecycle.withResumed {
                     if (request.series !== editorState.cameraSeriesSession) return@withResumed
-                    if (!launchSystemPhoto(request.capture)) {
+                    if (!launchSystemPhoto(request.capture, request.nodeId)) {
                         if (request.series != null) editorState.stopCameraSeries()
                         Toast.makeText(this@MainActivity, R.string.camera_permission_retry, Toast.LENGTH_SHORT).show()
                     }
@@ -47,6 +47,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun requestSystemPhoto() {
+        val nodeId = editorState.organizationNodeId
         // Declaring CAMERA for CameraX also makes ACTION_IMAGE_CAPTURE require it.
         // Do not allocate an attempt or reject a retake before permission is granted.
         if (pendingCameraPermission != null) return
@@ -59,9 +60,9 @@ class MainActivity : ComponentActivity() {
             return
         }
         if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
-            if (!launchSystemPhoto(request)) editorState.stopCameraSeries()
+            if (!launchSystemPhoto(request, nodeId)) editorState.stopCameraSeries()
         } else {
-            pendingCameraPermission = CameraPermissionRequest(request, editorState.cameraSeriesSession)
+            pendingCameraPermission = CameraPermissionRequest(request, editorState.cameraSeriesSession, nodeId)
             try {
                 systemCameraPermission.launch(Manifest.permission.CAMERA)
             } catch (_: Exception) {
@@ -80,7 +81,7 @@ class MainActivity : ComponentActivity() {
                 editorState.ordinaryCameraReview, editorState.retryingPhotoConfirmation,
             )
 
-    private fun launchSystemPhoto(request: SystemCameraRequest): Boolean {
+    private fun launchSystemPhoto(request: SystemCameraRequest, nodeId: String?): Boolean {
         if (!matchesSystemPhotoRequest(request)) return false
         if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
             Toast.makeText(this, R.string.camera_permission_denied, Toast.LENGTH_SHORT).show()
@@ -89,7 +90,7 @@ class MainActivity : ComponentActivity() {
         val mode = if (editorState.cameraSeriesType == PhotoCamera.PHONE || editorState.cameraPreviewEnabled)
             CameraResultMode.CRAFTPLAN_PREVIEW
             else CameraResultMode.DIRECT_AFTER_SUCCESS
-        editorState.requestCapture(request.quality) { id -> systemCamera.launch(id, mode) }
+        editorState.requestCapture(request.quality, nodeId) { id -> systemCamera.launch(id, mode) }
         return true
     }
 
@@ -110,13 +111,13 @@ class MainActivity : ComponentActivity() {
             return
         }
         val continuation = continuingSeries || request.expectedRetake != null
-        editorState.requestCapture(request.quality) { id ->
+        editorState.requestCapture(request.quality, editorState.organizationNodeId) { id ->
             systemCamera.launch(id, builtIn = true, continuation = continuation)
         }
     }
 
     private fun startCameraSeries(camera: PhotoCamera) {
-        if (pendingCameraPermission == null && editorState.startCameraSeries(camera)) requestSeriesCapture(camera)
+        if (pendingCameraPermission == null && editorState.startCameraSeries(camera, editorState.organizationNodeId)) requestSeriesCapture(camera)
     }
 
     private fun requestSeriesCapture(camera: PhotoCamera, continuing: Boolean = false) {
@@ -135,6 +136,9 @@ class MainActivity : ComponentActivity() {
         editorState.diagnosticGripBounds = null
         editorState.diagnosticSharedGripBounds = null
         systemCamera.restore(savedInstanceState)
+        savedInstanceState?.let {
+            editorState.restoreOrganizationLocation(it.getBoolean("organization.browsing"), it.getString("organization.node"))
+        }
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.RESUMED) {
                 snapshotFlow { editorState.pendingSeriesCamera }.collect { camera ->
@@ -174,6 +178,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         systemCamera.save(outState)
+        outState.putBoolean("organization.browsing", editorState.browsingCustomers)
+        outState.putString("organization.node", editorState.organizationNodeId)
         super.onSaveInstanceState(outState)
     }
 

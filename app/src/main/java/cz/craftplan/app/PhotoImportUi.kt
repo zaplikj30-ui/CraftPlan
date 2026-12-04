@@ -35,7 +35,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -46,6 +45,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -79,8 +79,8 @@ import androidx.compose.ui.semantics.testTag
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 
 @Composable
@@ -147,7 +147,7 @@ internal fun PhotoQualityPicker(
 }
 
 @Composable
-private fun CameraOptions(selected: PhotoCamera, select: (PhotoCamera) -> Unit) {
+internal fun CameraOptions(selected: PhotoCamera?, select: (PhotoCamera) -> Unit) {
     for (camera in PhotoCamera.entries) {
         Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).selectable(
             selected = selected == camera, role = Role.RadioButton, onClick = { select(camera) },
@@ -158,26 +158,40 @@ private fun CameraOptions(selected: PhotoCamera, select: (PhotoCamera) -> Unit) 
     }
 }
 
+internal enum class OrganizationAction(val label: Int) {
+    SHOOT(R.string.photo_camera_shoot), SERIES(R.string.photo_camera_series_start),
+    IMPORT(R.string.import_photo), JOB(R.string.organization_new_job),
+    FOLDER(R.string.organization_new_folder),
+}
+
+internal fun organizationActions(kind: OrganizationKind?): List<OrganizationAction> =
+    listOf(OrganizationAction.SHOOT, OrganizationAction.SERIES, OrganizationAction.IMPORT,
+        if (kind == OrganizationKind.JOB || kind == OrganizationKind.FOLDER)
+            OrganizationAction.FOLDER else OrganizationAction.JOB)
+
 @Composable
 internal fun PhotoImportControls(
     state: PhotoEditorState, onCapture: () -> Unit, onBuiltInCapture: () -> Unit,
     onCameraSeries: (PhotoCamera) -> Unit, onStopCameraWait: () -> Unit,
+    node: OrganizationNode?, contextReady: Boolean,
+    onNewNode: (OrganizationAction) -> Unit,
+    onPhotoSettings: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val pickerContext = LocalContext.current
+    var pickerNodeId by rememberSaveable { mutableStateOf<String?>(null) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         state.diagnostics.finishExternalImportPicker()
         if (state.diagnostics.expired()) state.stopDiagnostics()
-        if (uri != null) state.receivePhoto(uri)
+        val selectedDestination = pickerNodeId
+        pickerNodeId = null
+        if (uri != null) state.receivePhoto(uri, selectedDestination)
     }
     val enabled = !state.importBusy && !state.openingPhoto
     BackHandler(enabled = state.cameraReviewHidden && !enabled) { }
-    Text(stringResource(R.string.home_photo_add), Modifier.fillMaxWidth(),
-        style = MaterialTheme.typography.titleMedium)
     val seriesActive = state.cameraSeriesType != null
     val canTakePhoto = enabled && !seriesActive && state.captureInFlight == null &&
         state.cameraPreviewId == null && state.importCandidate == null
-    val currentQuality = state.oneShotCameraQuality ?: state.photoQualityPreferences.camera
-    var cameraMenu by remember { mutableStateOf(false) }
     var firstChoice by rememberSaveable { mutableStateOf<PhotoCamera?>(null) }
     var chooseForSeries by rememberSaveable { mutableStateOf(false) }
     fun launch(camera: PhotoCamera, series: Boolean) {
@@ -191,56 +205,32 @@ internal fun PhotoImportControls(
             firstChoice = PhotoCamera.CRAFTPLAN
         } else launch(camera, series)
     }
-    Button(onClick = { chooseOrLaunch(series = false) }, enabled = canTakePhoto,
-        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-        Text(stringResource(R.string.photo_camera_shoot))
-    }
-    if (seriesActive) {
-        Text(stringResource(R.string.photo_camera_series_active))
-        TextButton(onClick = state::stopCameraSeries, enabled = enabled && state.captureInFlight == null) {
-            Text(stringResource(R.string.photo_camera_series_finish))
-        }
-    } else {
-        TextButton(onClick = { chooseOrLaunch(series = true) }, enabled = canTakePhoto) {
-            Text(stringResource(R.string.photo_camera_series_start))
-        }
-    }
-    FlowRow(
-        Modifier.fillMaxWidth(), maxItemsInEachRow = 2,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Column {
-            val cameraLabel = stringResource(R.string.photo_camera_type)
-            val cameraSelection = stringResource(when (state.photoCamera) {
-                PhotoCamera.CRAFTPLAN -> R.string.photo_camera_craftplan_short
-                PhotoCamera.PHONE -> R.string.photo_camera_phone_short
-                null -> R.string.photo_camera_first_choice
-            })
-            Text(cameraLabel, style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Box {
-                FilledTonalButton(onClick = { cameraMenu = true }, enabled = canTakePhoto,
-                    modifier = Modifier.heightIn(min = 48.dp).semantics {
-                        contentDescription = cameraLabel
-                        stateDescription = cameraSelection
-                    }) {
-                    Text("$cameraSelection ▾")
-                }
-                DropdownMenu(expanded = cameraMenu && canTakePhoto, onDismissRequest = { cameraMenu = false }) {
-                    for (camera in PhotoCamera.entries) {
-                        DropdownMenuItem(text = { Text(stringResource(camera.longLabel)) },
-                            trailingIcon = { RadioButton(selected = state.photoCamera == camera, onClick = null) },
-                            onClick = { cameraMenu = false; state.choosePhotoCamera(camera) })
-                    }
-                }
+    fun pickPhoto() {
+        pickerNodeId = node?.id
+        state.diagnostics.beginExternalImportPicker()
+        var launched = false
+        try {
+            picker.launch(PhotoMediaFormat.pickerMimeTypes)
+            launched = true
+        } catch (_: ActivityNotFoundException) {
+            Toast.makeText(pickerContext.applicationContext, R.string.photo_add_failed, Toast.LENGTH_SHORT).show()
+        } catch (_: SecurityException) {
+            Toast.makeText(pickerContext.applicationContext, R.string.photo_add_failed, Toast.LENGTH_SHORT).show()
+        } finally {
+            if (!launched) {
+                pickerNodeId = null
+                state.diagnostics.finishExternalImportPicker()
             }
         }
-        Column {
-            Text(stringResource(R.string.photo_quality), style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
-            PhotoQualityPicker(currentQuality, canTakePhoto, { state.oneShotCameraQuality = it },
-                showDropdownIndicator = true)
+    }
+    val actions = organizationActions(node?.kind)
+    fun runAction(action: OrganizationAction) {
+        state.lastOrganizationAction = action
+        when (action) {
+            OrganizationAction.SHOOT -> chooseOrLaunch(series = false)
+            OrganizationAction.SERIES -> chooseOrLaunch(series = true)
+            OrganizationAction.IMPORT -> pickPhoto()
+            OrganizationAction.JOB, OrganizationAction.FOLDER -> onNewNode(action)
         }
     }
     firstChoice?.let { selected ->
@@ -267,24 +257,6 @@ internal fun PhotoImportControls(
             Text(stringResource(R.string.camera_stop_waiting))
         }
     }
-    Button(onClick = {
-        state.diagnostics.beginExternalImportPicker()
-        var launched = false
-        try {
-            picker.launch(PhotoMediaFormat.pickerMimeTypes)
-            launched = true
-        } catch (_: ActivityNotFoundException) {
-            Toast.makeText(pickerContext.applicationContext, R.string.photo_add_failed, Toast.LENGTH_SHORT).show()
-        } catch (_: SecurityException) {
-            Toast.makeText(pickerContext.applicationContext, R.string.photo_add_failed, Toast.LENGTH_SHORT).show()
-        } finally {
-            if (!launched) state.diagnostics.finishExternalImportPicker()
-        }
-    }, enabled = enabled && !seriesActive) {
-        Text(stringResource(R.string.import_photo))
-    }
-    Text(stringResource(R.string.home_photo_saved), Modifier.fillMaxWidth(),
-        style = MaterialTheme.typography.titleMedium)
     val cases = state.importedPhotos.recoveryCases(state.captureInFlight, state.failedPhotoRecovery)
     val technicalCaptures = if (BuildConfig.ENABLE_STRESS_TOOLS && state.diagnosticsEnabled)
         state.importedPhotos.emptyTechnicalCaptures(state.captureInFlight, state.failedPhotoRecovery) else emptyList()
@@ -292,49 +264,70 @@ internal fun PhotoImportControls(
     var recoveryIndex by rememberSaveable { mutableStateOf(0) }
     var listPage by rememberSaveable { mutableStateOf<String?>(null) }
     val listStatus = state.photoListStatus
-    var listLayoutRecorded by remember(listStatus, state.diagnosticsRecording) { mutableStateOf(false) }
     val listEnabled = enabled && !seriesActive && listStatus != PhotoListStatus.LOADING
 
-    Button(
-        onClick = { listPage = "saved" },
-        enabled = listEnabled,
-        modifier = Modifier.fillMaxWidth().onGloballyPositioned {
-            if (state.diagnosticsRecording && listStatus == PhotoListStatus.READY && !listLayoutRecorded) {
-                listLayoutRecorded = true
-                state.diagnostics.photoListStage(PhotoListDiagnosticStage.LIST_LAYOUT)
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (seriesActive) {
+            TextButton(onClick = state::stopCameraSeries, enabled = enabled && state.captureInFlight == null) {
+                Text(stringResource(R.string.photo_camera_series_finish))
             }
-        },
-    ) {
-        Text(if (listStatus == PhotoListStatus.READY)
-            stringResource(R.string.photo_list_saved, state.importedPhotos.confirmed.size)
-            else stringResource(R.string.photo_list_saved_title))
-    }
-    if (state.importedPhotos.unconfirmedPublications.isNotEmpty() && listStatus == PhotoListStatus.READY) {
-        TextButton(onClick = state::refreshImports, enabled = listEnabled) {
-            Text(stringResource(R.string.photo_unconfirmed_publications, state.importedPhotos.unconfirmedPublications.size))
+        }
+        if (state.importedPhotos.unconfirmedPublications.isNotEmpty() && listStatus == PhotoListStatus.READY) {
+            TextButton(onClick = state::refreshImports, enabled = listEnabled) {
+                Text(stringResource(R.string.photo_unconfirmed_publications, state.importedPhotos.unconfirmedPublications.size))
+            }
+        }
+        if (cases.isNotEmpty() && listStatus == PhotoListStatus.READY) {
+            TextButton(onClick = {
+                state.suppressAutomaticRecovery()
+                recoveryIndex = 0
+                recoveryOpen = true
+            }, enabled = listEnabled) {
+                Text(stringResource(R.string.photo_recovery_continue, cases.size))
+            }
+        }
+        if (technicalCaptures.isNotEmpty() && listStatus == PhotoListStatus.READY) {
+            TextButton(onClick = { listPage = "technical" }, enabled = listEnabled) {
+                Text(stringResource(R.string.photo_technical_attempts, technicalCaptures.size))
+            }
+        }
+        when (listStatus) {
+            PhotoListStatus.LOADING -> Text(stringResource(R.string.photo_list_loading))
+            PhotoListStatus.FAILED -> TextButton(onClick = state::refreshImports, enabled = enabled) {
+                Text(stringResource(R.string.photo_list_retry))
+            }
+            PhotoListStatus.READY -> Unit
+        }
+        var addMenu by remember { mutableStateOf(false) }
+        val addEnabled = canTakePhoto && contextReady && !state.organizationBusy
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box {
+                Button(onClick = { addMenu = true }, enabled = addEnabled,
+                    modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text(stringResource(R.string.organization_add))
+                }
+                DropdownMenu(expanded = addMenu && addEnabled, onDismissRequest = { addMenu = false }) {
+                    for (action in actions) {
+                        DropdownMenuItem(text = { Text(stringResource(action.label)) },
+                            onClick = { addMenu = false; runAction(action) })
+                    }
+                    DropdownMenuItem(text = { Text(stringResource(R.string.photo_settings_section)) },
+                        leadingIcon = {
+                            Icon(painterResource(R.drawable.ic_photo_settings), contentDescription = null)
+                        },
+                        onClick = { addMenu = false; onPhotoSettings() })
+                }
+            }
+            val repeat = state.lastOrganizationAction?.takeIf { it in actions }
+            FilledTonalButton(onClick = { repeat?.let(::runAction) }, enabled = addEnabled && repeat != null,
+                modifier = Modifier.heightIn(min = 48.dp).semantics {
+                    if (repeat != null) stateDescription = pickerContext.getString(repeat.label)
+                }) {
+                Text(stringResource(R.string.organization_repeat))
+            }
         }
     }
-    if (cases.isNotEmpty() && listStatus == PhotoListStatus.READY) {
-        TextButton(onClick = {
-            state.suppressAutomaticRecovery()
-            recoveryIndex = 0
-            recoveryOpen = true
-        }, enabled = listEnabled) {
-            Text(stringResource(R.string.photo_recovery_continue, cases.size))
-        }
-    }
-    if (technicalCaptures.isNotEmpty() && listStatus == PhotoListStatus.READY) {
-        TextButton(onClick = { listPage = "technical" }, enabled = listEnabled) {
-            Text(stringResource(R.string.photo_technical_attempts, technicalCaptures.size))
-        }
-    }
-    when (listStatus) {
-        PhotoListStatus.LOADING -> Text(stringResource(R.string.photo_list_loading))
-        PhotoListStatus.FAILED -> TextButton(onClick = state::refreshImports, enabled = enabled) {
-            Text(stringResource(R.string.photo_list_retry))
-        }
-        PhotoListStatus.READY -> Unit
-    }
+
     val noReview = state.cameraPreviewId == null && state.importCandidate == null && !state.cameraReviewHidden
     val canOffer = noReview && !recoveryOpen && !state.newPhotoFailed &&
         listPage == null && listEnabled && listStatus == PhotoListStatus.READY
@@ -400,23 +393,7 @@ internal fun PhotoImportControls(
                     }
                 }
             }
-            "saved" -> PhotoListDialog(R.string.photo_list_saved_title, { listPage = null }) {
-                if (listStatus != PhotoListStatus.READY) {
-                    item { Text(stringResource(if (listStatus == PhotoListStatus.LOADING)
-                        R.string.photo_list_loading else R.string.photo_list_retry)) }
-                } else if (state.importedPhotos.confirmed.isEmpty()) {
-                    item { Text(stringResource(R.string.photo_list_empty)) }
-                }
-                itemsIndexed(state.importedPhotos.confirmed, key = { _, id -> "saved-${id.name}" }) { index, photo ->
-                    TextButton(onClick = {
-                        listPage = null
-                        state.openPhoto(photo)
-                    }, enabled = listEnabled, modifier = Modifier.fillMaxWidth()) {
-                        Text(stringResource(R.string.import_open_confirmed, index + 1))
-                    }
-                }
-            }
-            else -> Unit
+
         }
     }
     if (state.importBusy) Text(stringResource(R.string.import_working))

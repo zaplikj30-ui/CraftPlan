@@ -1325,7 +1325,7 @@ class PhotoImportTest {
     )
 }
 
-private class TestCatalog(private val db: TestDocumentTransactions) : PhotoImportDao {
+internal class TestCatalog(private val db: TestDocumentTransactions) : PhotoImportDao {
     val rows = linkedMapOf<String, PhotoImportRow>()
 
     override suspend fun find(id: String): PhotoImportRow? = rows[id]?.takeIf { it.metadata.size <= MAX_IMPORT_CATALOG_BYTES }

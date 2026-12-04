@@ -15,11 +15,11 @@ internal class CameraCaptureStore(
     private val directory: File,
     private val syncDirectory: (File) -> Unit,
 ) {
-    fun begin(): PhotoId {
+    fun begin(id: PhotoId = PhotoId(UUID.randomUUID().toString())): PhotoId {
+        require(id != PhotoId.SYNTHETIC_WORKBENCH)
         if (!directory.isDirectory) check(directory.mkdir() || directory.isDirectory)
         check(Files.isDirectory(directory.toPath(), NOFOLLOW_LINKS))
         syncDirectory(checkNotNull(directory.parentFile))
-        val id = PhotoId(UUID.randomUUID().toString())
         val output = file(id)
         Files.createFile(output.toPath())
         FileOutputStream(output).use { it.fd.sync() }

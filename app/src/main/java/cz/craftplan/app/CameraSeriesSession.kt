@@ -4,7 +4,7 @@ package cz.craftplan.app
  * One explicit Quick Measurement series, in memory only. Never infer membership
  * from a restored camera result, a preference, or a staged recovery candidate.
  */
-internal class CameraSeriesSession(val camera: PhotoCamera) {
+internal class CameraSeriesSession(val camera: PhotoCamera, val nodeId: String? = null) {
     private var attempt: PhotoId? = null
     private var ready = false
     private var continueAfterSave: Boolean? = null
