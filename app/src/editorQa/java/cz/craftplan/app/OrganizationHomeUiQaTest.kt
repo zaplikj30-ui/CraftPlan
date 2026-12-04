@@ -103,12 +103,33 @@ class OrganizationHomeUiQaTest {
             clickLabel(source(R.string.organization_all_photos))
             click(R.string.organization_drafts)
             awaitLabel(source(R.string.organization_drafts))
+
+            fun modeLabel(id: Int) = app.getString(R.string.organization_view_mode, app.getString(id))
+            val modes = listOf(R.string.organization_view_large, R.string.organization_view_small,
+                R.string.organization_view_list, R.string.organization_view_names)
+            var foundMode: Int? = null
+            waitFor("initial gallery display mode") {
+                foundMode = modes.firstOrNull { findLabel(modeLabel(it), byDescription = true) != null }
+                foundMode != null
+            }
+            val initialMode = checkNotNull(foundMode)
+            val chosenMode = modes.first { it != initialMode }
+            clickLabel(modeLabel(initialMode), byDescription = true)
+            click(chosenMode)
+            awaitLabel(modeLabel(chosenMode), byDescription = true)
+            awaitLabel(source(R.string.organization_drafts))
             clickLabel(source(R.string.organization_drafts))
             click(R.string.organization_jobs_folders)
             awaitLabel(source(R.string.organization_jobs_folders))
             await(R.string.organization_new_customer)
+            awaitLabel(modeLabel(chosenMode), byDescription = true)
             click(R.string.organization_back)
             await(R.string.organization_jobs)
+            // Application-wide mode is shared with the home screen. Restore
+            // the isolated app's prior preference at the end of the check.
+            clickLabel(modeLabel(chosenMode), byDescription = true)
+            click(initialMode)
+            awaitLabel(modeLabel(initialMode), byDescription = true)
         } finally {
             instrumentation.runOnMainSync { activity.finish() }
             instrumentation.waitForIdleSync()

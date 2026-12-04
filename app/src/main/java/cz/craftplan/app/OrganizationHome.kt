@@ -74,19 +74,24 @@ internal fun OrganizationHome(
     var customerForNewJob by rememberSaveable { mutableStateOf(false) }
     var customerDraft by rememberSaveable { mutableStateOf<ArrayList<String>?>(null) }
 
-    val candidates = when {
-        gallery == GallerySource.ALL -> state.importedPhotos.confirmed
-        gallery == GallerySource.DRAFTS -> state.importedPhotos.inOrganization(null)
-        navigating && current == null -> emptyList()
-        else -> state.importedPhotos.inOrganization(current?.id)
+    val photoScope = when {
+        gallery == GallerySource.ALL -> OrganizationPhotoScope.All
+        gallery == GallerySource.DRAFTS -> OrganizationPhotoScope.At(null)
+        navigating && current == null -> OrganizationPhotoScope.None
+        else -> OrganizationPhotoScope.At(current?.id)
     }
-
-    val eligible = remember(candidates, state.importedPhotos.confirmedWithRecoverySources) {
-        val recovering = state.importedPhotos.confirmedWithRecoverySources.toHashSet()
-        candidates.filterNot { it in recovering }.toSet()
-    }
+    val photos = state.importedPhotos
+    // Changing layout, opening a menu or tapping a checkbox must not rescan the gallery.
+    val projection = remember(photos, photoScope) { photos.projectOrganizationPhotos(photoScope) }
+    val candidates = projection.visible
+    val eligible = projection.eligible
     var selectedIds by remember(gallery, navigating, state.organizationNodeId) { mutableStateOf(emptySet<PhotoId>()) }
-    val selected = remember(selectedIds, eligible) { selectedIds.intersect(eligible) }
+    val selected = remember(selectedIds, projection) { projection.retainSelection(selectedIds) }
+    LaunchedEffect(projection) {
+        // If a refresh makes an item ineligible, it must not silently get
+        // selected again later when the underlying issue is resolved.
+        selectedIds = projection.retainSelection(selectedIds)
+    }
     val inSelection = selected.isNotEmpty()
     var moveDialog by remember(gallery, navigating, state.organizationNodeId) { mutableStateOf(false) }
     var moveFailed by remember(gallery, navigating, state.organizationNodeId) { mutableStateOf(false) }
