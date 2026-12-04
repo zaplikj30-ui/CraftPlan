@@ -673,7 +673,8 @@ internal class PhotoEditorState(
         val source = selectedCaptureSource
         val timing = diagnostics.beginPhotoImportTiming()
         val series = cameraSeries?.takeIf { seriesCameraReview && it.matches(displayed.photoId) }
-        val continueAfterSave = series?.saveIntent(displayed.photoId, continueSeries) ?: continueSeries
+        val continueAfterSave = series?.saveIntent(displayed.photoId, continueSeries, retryingPhotoConfirmation)
+            ?: continueSeries
         var savedForSeries = false
         runImport(StoragePhase.REVISION_CONFIRM, after = {
             if (savedForSeries && series != null && series === cameraSeries) {

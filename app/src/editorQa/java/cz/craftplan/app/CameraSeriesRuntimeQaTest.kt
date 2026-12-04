@@ -114,6 +114,36 @@ class CameraSeriesRuntimeQaTest {
     }
 
     @Test
+    fun definiteFailureBeforePublicationAllowsChangingToFinish() = isolated { fixture ->
+        val state = fixture.newState()
+        val camera = PhotoCamera.PHONE
+        assertTrue(main { state.startCameraSeries(camera) })
+        val id = startCapture(state, PhotoQuality.MEDIUM)
+        val bytes = jpeg(81)
+        deliverPhoto(fixture, state, id, camera, bytes)
+        val displayed = reviewedCandidate(state, id)
+        assertEquals(PhotoQuality.MEDIUM, main { state.importPreview?.quality })
+
+        fixture.failResultPreparation(id)
+        main { state.confirmImport(displayed, PhotoConfirmation.EXPLICIT) }
+        idle(state, "failure before publication")
+        assertNotNull(main { state.importDiagnostic })
+        assertEquals(displayed, main { state.importPreview?.candidate })
+        assertFalse(main { state.retryingPhotoConfirmation })
+        assertNull(main { state.pendingSeriesCamera })
+        fixture.assertAbsent(id)
+        fixture.assertRecoverable(id, displayed.digest)
+
+        main { state.confirmImport(displayed, PhotoConfirmation.EXPLICIT, continueSeries = false) }
+        idle(state, "new explicit finish after a failed continue")
+        assertNull(main { state.importDiagnostic })
+        fixture.assertReducedConfirmed(id, bytes)
+        assertNull(main { state.cameraSeriesType })
+        assertNull(main { state.pendingSeriesCamera })
+        assertFalse(main { state.takeSeriesContinuation(camera) })
+    }
+
+    @Test
     fun retakeFailureRetryAndInterruptionProtectConfirmedShots() = isolated { fixture ->
         val state = fixture.newState()
         val camera = PhotoCamera.PHONE
@@ -222,10 +252,10 @@ class CameraSeriesRuntimeQaTest {
         Log.i(TAG, "SQLite fault, retry, retake, discard, interruption, cancel, and single mode verified")
     }
 
-    private fun startCapture(state: PhotoEditorState): PhotoId {
+    private fun startCapture(state: PhotoEditorState, quality: PhotoQuality = PhotoQuality.FULL): PhotoId {
         val launched = AtomicReference<PhotoId?>()
         main {
-            state.requestCapture(PhotoQuality.FULL) { id ->
+            state.requestCapture(quality) { id ->
                 check(launched.compareAndSet(null, id))
                 state.updateCaptureInFlight(id)
             }
@@ -331,7 +361,29 @@ class CameraSeriesRuntimeQaTest {
             }
         }
 
-        private val rename: (File, File) -> Unit = { from, to -> Os.rename(from.absolutePath, to.absolutePath) }
+        private val failedResult = AtomicReference<String?>()
+        private val rename: (File, File) -> Unit = { from, to ->
+            val selected = failedResult.get()
+            if (selected == to.name && failedResult.compareAndSet(selected, null)) {
+                throw java.io.IOException("QA failed result preparation before publication")
+            }
+            Os.rename(from.absolutePath, to.absolutePath)
+        }
+
+        fun failResultPreparation(id: PhotoId) {
+            check(failedResult.compareAndSet(null, "import-result-${id.name}.jpg"))
+        }
+
+        fun assertReducedConfirmed(id: PhotoId, source: ByteArray) = read {
+            val document = observed.imports.open(id)
+            assertFalse(document.recovered)
+            val photo = document.snapshot.photo
+            assertEquals(id, photo.id)
+            assertEquals(PhotoQuality.MEDIUM.storedName, photo.quality)
+            assertEquals(sha256(source), photo.sourceSha256)
+            assertEquals(photo.sha256, sha256(document.photoBytes))
+            assertEquals(1L, reader.documents().revisionCount(id.documentId))
+        }
 
         private fun storage(db: DocumentDatabase, tx: DocumentTransactions): DocumentStorage {
             fun repository(photo: StoredPhoto, source: () -> ByteArray) =

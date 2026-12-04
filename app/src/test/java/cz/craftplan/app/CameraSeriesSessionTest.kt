@@ -45,16 +45,30 @@ class CameraSeriesSessionTest {
         val finishing = id()
         val replacement = id()
         series.bind(finishing)
-        assertNull(series.saveIntent(replacement, true))
-        assertEquals(false, series.saveIntent(finishing, false))
-        assertEquals(false, series.saveIntent(finishing, true))
+        assertNull(series.saveIntent(replacement, true, retryingConfirmation = false))
+        assertEquals(false, series.saveIntent(finishing, false, retryingConfirmation = false))
+        assertEquals(false, series.saveIntent(finishing, true, retryingConfirmation = true))
         series.bind(replacement)
-        assertNull(series.saveIntent(finishing, false))
-        assertEquals(true, series.saveIntent(replacement, true))
-        assertEquals(true, series.saveIntent(replacement, false))
+        assertNull(series.saveIntent(finishing, false, retryingConfirmation = false))
+        assertEquals(true, series.saveIntent(replacement, true, retryingConfirmation = false))
+        assertEquals(true, series.saveIntent(replacement, false, retryingConfirmation = true))
         assertTrue(series.confirm(replacement))
-        assertNull(series.saveIntent(replacement, true))
+        assertNull(series.saveIntent(replacement, true, retryingConfirmation = true))
         assertTrue(series.take(PhotoCamera.PHONE))
+    }
+
+    @Test
+    fun definiteFailureAllowsFreshChoiceButAnUncertainRetryKeepsIt() {
+        val series = CameraSeriesSession(PhotoCamera.PHONE)
+        val shot = id()
+        series.bind(shot)
+        assertEquals(true, series.saveIntent(shot, true, retryingConfirmation = false))
+
+        // No publication evidence: the UI once again offers two explicit actions.
+        assertEquals(false, series.saveIntent(shot, false, retryingConfirmation = false))
+
+        // Publication now uncertain: the generic retry must keep the new finish intent.
+        assertEquals(false, series.saveIntent(shot, true, retryingConfirmation = true))
     }
 
     private fun id() = PhotoId(UUID.randomUUID().toString())

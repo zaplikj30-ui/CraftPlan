@@ -17,10 +17,11 @@ internal class CameraSeriesSession(val camera: PhotoCamera) {
 
     fun matches(id: PhotoId) = attempt == id && !ready
 
-    /** First explicit save choice belongs to this attempt and survives a rejected write. */
-    fun saveIntent(id: PhotoId, requestedContinue: Boolean): Boolean? {
+    /** Only an unresolved confirmation retry keeps the last explicit choice for this attempt. */
+    fun saveIntent(id: PhotoId, requestedContinue: Boolean, retryingConfirmation: Boolean): Boolean? {
         if (!matches(id)) return null
-        return continueAfterSave ?: requestedContinue.also { continueAfterSave = it }
+        if (retryingConfirmation) continueAfterSave?.let { return it }
+        return requestedContinue.also { continueAfterSave = it }
     }
 
     fun confirm(id: PhotoId): Boolean {
