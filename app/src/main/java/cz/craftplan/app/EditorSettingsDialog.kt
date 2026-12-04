@@ -75,16 +75,18 @@ internal fun EditorSettingsDialog(state: PhotoEditorState, onDismiss: () -> Unit
                             Modifier.padding(top = 16.dp, bottom = 8.dp),
                             color = MaterialTheme.colorScheme.primary,
                             style = MaterialTheme.typography.titleSmall)
-                        for (forCamera in listOf(true, false)) {
-                            val label = stringResource(if (forCamera) R.string.photo_quality_camera_default
-                                else R.string.photo_quality_import_default)
-                            val current = if (forCamera) state.photoQualityPreferences.camera
-                                else state.photoQualityPreferences.imported
-                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
-                                PhotoQualityPicker(current, enabled = true,
-                                    select = { state.setDefaultPhotoQuality(forCamera, it) }, label = label)
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            for (forCamera in listOf(true, false)) {
+                                val label = stringResource(if (forCamera) R.string.photo_quality_camera_default
+                                    else R.string.photo_quality_import_default)
+                                val current = if (forCamera) state.photoQualityPreferences.camera
+                                    else state.photoQualityPreferences.imported
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+                                    PhotoQualityPicker(current, enabled = true,
+                                        select = { state.setDefaultPhotoQuality(forCamera, it) }, label = label)
+                                }
                             }
                         }
                         Text(stringResource(R.string.editor_settings_help_section),

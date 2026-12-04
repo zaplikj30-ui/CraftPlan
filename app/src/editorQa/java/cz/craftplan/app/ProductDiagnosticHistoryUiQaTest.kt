@@ -1,6 +1,7 @@
 package cz.craftplan.app
 
 import android.content.Intent
+import android.graphics.Rect
 import android.os.Build
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
@@ -33,6 +34,27 @@ class ProductDiagnosticHistoryUiQaTest {
             fun click(res: Int) = await("click ${label(res)}") { clickNode(label(res)) }
 
             click(R.string.editor_settings)
+            await("camera and import quality buttons have a vertical gap") {
+                val tree = nodes()
+                fun button(res: Int) = tree.firstOrNull {
+                    it.isVisibleToUser && it.isClickable && it.contentDescription?.toString() == label(res)
+                }
+                val top = button(R.string.photo_quality_camera_default)
+                val bottom = button(R.string.photo_quality_import_default)
+                if (top == null || bottom == null) {
+                    tree.firstOrNull { it.isVisibleToUser && it.isScrollable }?.performAction(
+                        AccessibilityNodeInfo.ACTION_SCROLL_FORWARD,
+                    )
+                    false
+                } else {
+                    val topBounds = Rect().also(top::getBoundsInScreen)
+                    val bottomBounds = Rect().also(bottom::getBoundsInScreen)
+                    val minGap = (6 * app.resources.displayMetrics.density).toInt()
+                    bottomBounds.top - topBounds.bottom >= minGap
+                }
+            }
+            nodes().firstOrNull { it.isVisibleToUser && it.isScrollable }
+                ?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)
             click(R.string.product_diagnostics_history)
             await("OFF visible") { nodes().any { it.text?.toString() == label(R.string.product_diagnostics_off) } }
             await("select one report") {
