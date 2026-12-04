@@ -2,6 +2,14 @@
 
 ## Aktuální stav a další krok
 
+### M1 – čtyři opravy po nezávislé kontrole ukládání (4. 12. 2026)
+
+- **Pravdivý seznam uložených a dokončený import po přerušení** ([zdroj](https://github.com/zaplikj30-ui/CraftPlan/commit/0c2b6c278d806a4c1074ec4392b6ee7b28f03d85)): řádek s viditelnou revizí a zbylými zdroji se započítá teprve po ověření identity první operace, aktuální revize, média a diskových bariér. Jinak je odděleně označen NEPOTVRZENO a lze kontrolu opakovat. Již běžně potvrzené řádky bez zbylých zdrojů zůstávají lehké. U nového externího importu se po dočtení zapíše dokončovací záznam s identitou, velikostí a otiskem. Pokud se přejmenování nedokončí, lze znovu ověřit přesné úplné bajty a nabídnout je k obnovení. Nedokončený, poškozený nebo nejednoznačný soubor se neotevře ani automaticky nesmaže; staré anonymní dočasné soubory se neprohlašují za úplné.
+- **Storno externí kamery** ([zdroj](https://github.com/zaplikj30-ui/CraftPlan/commit/6c28583bf4b319347309bb64169900e3149c7df4)): zrušený výsledek ani odebrání oprávnění nejsou důkaz konce zápisu. Prázdný výstup zůstává mimo běžnou nabídku obnovy, dostupný v technické kontrole; později dopsaný snímek se může objevit v obnově. Automatické odstranění prázdné rezervace zůstává pouze tam, kde je prokazatelné, že kamera nedostala možnost zápis zahájit. Bez plošného úklidu.
+- **Zkusit znovu po neúspěšném Uložit a skončit** ([zdroj](https://github.com/zaplikj30-ui/CraftPlan/commit/563352b01bdc07a1f0aa44ed5abff06dc1483f88)): první výslovná volba patří ke konkrétnímu pokusu série a přetrvá při opakování zápisu. Retry po volbě skončit už nemá spustit další focení; novému pokusu se volba nepřenáší.
+- **Ověření:** tři cílené JVM regrese před opravou selhaly z očekávaných důvodů. Na výsledném zdrojovém stromu `75c553a0244b56ac84aca8e43e098b50002cc0cc` prošlo **460/460 JVM testů**, bez chyb a přeskočení, včetně zachování první volby i odmítnutí poškozeného dočasného zdroje. Android Lint: 0 chyb, 74 varování, 12 doporučení. Kompilace release a Android QA včetně nového integračního scénáře **PASS**, offline se striktní verifikací; 37 kontrol testovacích reportů a actionlint PASS. **Android runtime nových regresí a test na telefonu NOT RUN.** Nová APK se nesestavovala. Nejde o uzavření M1 ani o ověření fyzického výpadku napájení.
+
+
 ### M1 – závěrečné ověření výsledné verze (4. 12. 2026)
 
 **Brána M1 zůstává OPEN.** Po GO vlastníka zahájena závěrečná regrese dle [PR #2 §4](https://github.com/zaplikj30-ui/CraftPlan/blob/2d15e26de532ca537b5a3ffec10bec016f1a5b87/docs/CRAFTPLAN_HLAVNI_PLAN_STAVBY.md#závěrečná-ověřovací-brána-m1-27-11-2026). Referenční [APK 250](https://github.com/zaplikj30-ui/CraftPlan/actions/runs/47295835075), zdroj `ab420588aca193daa27ce4eee7e1a5793452d6f1`. Zmrazená revize `617b0c92f98dabee9a318bd2e7b748842e1d4289` se od zdroje APK liší jen README. Žádné nové balení, vydání nebo změna produkčního kódu.
