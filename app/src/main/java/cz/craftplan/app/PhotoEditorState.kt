@@ -28,6 +28,7 @@ internal class PhotoEditorState(
     application: Application,
     private val syntheticRepositoryOverride: DocumentRepository?,
     private val documentStorageOverride: DocumentStorage? = null,
+    private val productDiagnostics: ProductEditorDiagnosticSession = ProductEditorDiagnosticSession(),
 ) : AndroidViewModel(application) {
     // The ordinary Android ViewModel factory still uses this constructor.
     constructor(application: Application) : this(application, null)
@@ -870,7 +871,6 @@ internal class PhotoEditorState(
         }
     var history by mutableStateOf(DimensionHistory())
         private set
-    private val productDiagnostics = ProductEditorDiagnosticSession()
     var productDiagnosticsEnabled by mutableStateOf(false)
         private set
     var productDiagnosticsRecording by mutableStateOf(false)

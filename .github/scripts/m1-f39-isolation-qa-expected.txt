@@ -1,0 +1,1 @@
+cz.craftplan.app.ProductDiagnosticsIsolationQaTest#undoAndRedoSaveAndReopenWithDiagnosticsOffOnAndFaulted

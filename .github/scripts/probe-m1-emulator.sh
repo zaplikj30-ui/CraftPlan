@@ -3,7 +3,7 @@ set -euo pipefail
 
 case "${1:-}" in
   '') ;;
-  --editor-qa|--editor-performance|--storage-qa|--save-ui-qa|--save-recovery-qa|--saving-safety-qa|--enospc-qa|--camera-series-qa) ;;
+  --editor-qa|--editor-performance|--storage-qa|--save-ui-qa|--save-recovery-qa|--saving-safety-qa|--enospc-qa|--camera-series-qa|--f39-isolation-qa) ;;
   *) echo 'Unknown emulator probe mode'; exit 2 ;;
 esac
 (( $# <= 1 )) || exit 2
@@ -128,6 +128,7 @@ if [[ -n ${1:-} ]]; then
     if [[ $1 == --camera-series-qa ]]; then expected=.github/scripts/m1-camera-series-qa-expected.txt; fi
     if [[ $1 == --save-ui-qa || $1 == --save-recovery-qa ]]; then expected=.github/scripts/m1-save-ui-qa-expected.txt; fi
     if [[ $1 == --saving-safety-qa ]]; then expected=.github/scripts/m1-saving-safety-qa-expected.txt; fi
+    if [[ $1 == --f39-isolation-qa ]]; then expected=.github/scripts/m1-f39-isolation-qa-expected.txt; fi
     classes=$(paste -sd, "$expected")
     test -n "$classes"
     save_ui_evidence=()
