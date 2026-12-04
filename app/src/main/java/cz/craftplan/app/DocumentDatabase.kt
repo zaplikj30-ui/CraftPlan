@@ -1,0 +1,126 @@
+package cz.craftplan.app
+
+import androidx.room3.Dao
+import androidx.room3.Database
+import androidx.room3.Entity
+import androidx.room3.Index
+import androidx.room3.Insert
+import androidx.room3.PrimaryKey
+import androidx.room3.Query
+import androidx.room3.RoomDatabase
+import androidx.room3.migration.Migration
+import androidx.sqlite.SQLiteConnection
+import androidx.sqlite.async.executeSQL
+import androidx.sqlite.async.prepare
+import androidx.sqlite.async.step
+
+internal const val SYNTHETIC_DOCUMENT_ID = "craftplan-synthetic-workbench"
+
+@Entity(tableName = "document_head")
+internal data class DocumentHead(
+    @PrimaryKey val documentId: String,
+    val storageGeneration: String,
+    val revisionId: String?,
+    val previousRevisionId: String?,
+)
+
+@Entity(tableName = "document_revision", indices = [Index(value = ["saveOperationId"], unique = true)])
+internal data class DocumentRevision(
+    @PrimaryKey val revisionId: String,
+    val documentId: String,
+    val storageGeneration: String,
+    val previousRevisionId: String?,
+    val saveOperationId: String,
+    val editGeneration: Long,
+    val snapshotDigest: String,
+    val snapshot: ByteArray,
+)
+
+// Keep recovery metadata readable without materializing an oversized, corrupt BLOB.
+private const val REVISION_COLUMNS = "revisionId, documentId, storageGeneration, previousRevisionId, " +
+    "saveOperationId, editGeneration, snapshotDigest, " +
+    "CASE WHEN length(snapshot) <= $MAX_SNAPSHOT_BYTES THEN snapshot ELSE X'' END AS snapshot"
+
+@Dao
+internal interface DocumentDao {
+    @Query("""SELECT documentId FROM document_head WHERE revisionId IS NOT NULL
+        AND documentId != '$SYNTHETIC_DOCUMENT_ID' ORDER BY rowid""")
+    suspend fun confirmedPhotoIds(): List<String>
+
+    @Query("SELECT * FROM document_head WHERE documentId = :documentId")
+    suspend fun head(documentId: String): DocumentHead?
+
+    @Query("SELECT $REVISION_COLUMNS FROM document_revision WHERE revisionId = :id")
+    suspend fun revision(id: String): DocumentRevision?
+
+    @Query("SELECT $REVISION_COLUMNS FROM document_revision WHERE saveOperationId = :id")
+    suspend fun operation(id: String): DocumentRevision?
+
+    @Query("SELECT EXISTS(SELECT 1 FROM document_revision WHERE documentId = :documentId)")
+    suspend fun hasRevisions(documentId: String): Boolean
+
+    @Query("SELECT COUNT(*) FROM document_revision WHERE documentId = :documentId")
+    suspend fun revisionCount(documentId: String): Long
+
+    @Insert
+    suspend fun insertHead(head: DocumentHead)
+
+    @Insert
+    suspend fun insertRevision(revision: DocumentRevision)
+
+    @Query(
+        """UPDATE document_head SET revisionId = :target, previousRevisionId = :expected
+           WHERE documentId = :documentId AND storageGeneration = :generation
+             AND revisionId IS :expected""",
+    )
+    suspend fun publish(documentId: String, generation: String, expected: String?, target: String): Int
+}
+
+@Entity(tableName = "photo_import")
+internal data class PhotoImportRow(
+    @PrimaryKey val photoId: String,
+    val metadata: ByteArray,
+)
+
+internal const val MAX_IMPORT_CATALOG_BYTES = 24 * 1024
+
+@Dao
+internal interface PhotoImportDao {
+    @Query("SELECT * FROM photo_import WHERE photoId = :id AND length(metadata) <= $MAX_IMPORT_CATALOG_BYTES")
+    suspend fun find(id: String): PhotoImportRow?
+
+    @Query("SELECT EXISTS(SELECT 1 FROM photo_import WHERE photoId = :id)")
+    suspend fun exists(id: String): Boolean
+
+    @Insert
+    suspend fun insert(row: PhotoImportRow)
+
+    @Query("DELETE FROM photo_import WHERE photoId = :id")
+    suspend fun delete(id: String)
+
+    @Query("DELETE FROM document_head WHERE documentId = :id AND revisionId IS NULL")
+    suspend fun deleteEmptyHead(id: String)
+}
+
+internal val PHOTO_CATALOG_MIGRATION = object : Migration(1, 2) {
+    override suspend fun migrate(connection: SQLiteConnection) {
+        // Room has already opened an EXCLUSIVE migration transaction. Read back the
+        // settings on its connection before executing any schema changes.
+        storagePhase(StoragePhase.DB_JOURNAL_MODE) {
+            check(connection.prepare("PRAGMA journal_mode").use { it.step() && it.getText(0) == "truncate" })
+        }
+        storagePhase(StoragePhase.DB_SYNC_MODE) {
+            check(connection.prepare("PRAGMA synchronous").use { it.step() && it.getLong(0) == 2L })
+        }
+        connection.executeSQL(PHOTO_CATALOG_SCHEMA)
+    }
+}
+
+internal const val PHOTO_CATALOG_SCHEMA =
+    "CREATE TABLE IF NOT EXISTS `photo_import` (`photoId` TEXT NOT NULL, `metadata` BLOB NOT NULL, PRIMARY KEY(`photoId`))"
+
+@Database(entities = [DocumentHead::class, DocumentRevision::class, PhotoImportRow::class], version = 2)
+internal abstract class DocumentDatabase : RoomDatabase() {
+    abstract fun documents(): DocumentDao
+    abstract fun photoImports(): PhotoImportDao
+}

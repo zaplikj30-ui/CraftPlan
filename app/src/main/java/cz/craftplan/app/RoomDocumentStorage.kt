@@ -1,0 +1,77 @@
+package cz.craftplan.app
+
+import android.content.Context
+import android.system.Os
+import androidx.room3.Room
+import androidx.room3.RoomDatabase
+import androidx.room3.Transactor.SQLiteTransactionType.DEFERRED
+import androidx.room3.Transactor.SQLiteTransactionType.IMMEDIATE
+import androidx.room3.useReaderConnection
+import androidx.room3.useWriterConnection
+import androidx.sqlite.async.step
+import androidx.sqlite.driver.bundled.BundledSQLiteDriver
+import java.io.File
+import kotlinx.coroutines.Dispatchers
+
+internal object AppDocumentStorage {
+    private var storage: DocumentStorage? = null
+
+    @Synchronized
+    fun get(context: Context): DocumentStorage =
+        storage ?: openDocumentStorage(context.applicationContext).also { storage = it }
+}
+
+internal data class DocumentStorage(val synthetic: DocumentRepository, val imports: PhotoImports)
+
+private fun openDocumentStorage(context: Context): DocumentStorage {
+    val privateDirectory = context.filesDir
+    // Persist the directory entry as well, should Android have just created filesDir.
+    syncPrivateDirectory(checkNotNull(privateDirectory.parentFile))
+    val database = openDocumentDatabase(context, File(privateDirectory, "m1-documents.db"))
+    val transactions = RoomDocumentTransactions(database)
+    val sync = ::syncPrivateDirectory
+    val rename: (File, File) -> Unit = { staged, final ->
+        // Same private directory. POSIX rename is atomic and is permitted by Android app policy.
+        Os.rename(staged.absolutePath, final.absolutePath)
+    }
+    fun repository(photo: StoredPhoto, source: () -> ByteArray) =
+        DocumentRepository(transactions, PrivatePhotoStore(privateDirectory, sync, rename, photo, source)) {
+            sync(privateDirectory)
+        }
+    val synthetic = repository(StoredPhoto.synthetic) {
+        context.resources.openRawResource(R.raw.synthetic_workbench).use {
+            it.readNBytes(StoredPhoto.synthetic.size + 1)
+        }
+    }
+    val imports = PhotoImports(privateDirectory, sync, ImportStaging(privateDirectory, sync, rename),
+        transactions, database.photoImports(), ::repository)
+    return DocumentStorage(synthetic, imports)
+}
+
+internal fun openDocumentDatabase(context: Context, file: File): DocumentDatabase =
+    Room.databaseBuilder<DocumentDatabase>(context, file.absolutePath)
+        .setDriver(BundledSQLiteDriver())
+        .addMigrations(PHOTO_CATALOG_MIGRATION)
+        .setJournalMode(RoomDatabase.JournalMode.TRUNCATE)
+        .setQueryCoroutineContext(Dispatchers.IO)
+        .build()
+
+internal class RoomDocumentTransactions(private val database: DocumentDatabase) : DocumentTransactions {
+    override suspend fun <T> read(block: suspend DocumentDao.() -> T): T =
+        database.useReaderConnection { connection ->
+            connection.withTransaction(DEFERRED) { block(database.documents()) }
+        }
+
+    override suspend fun <T> write(block: suspend DocumentDao.() -> T): T =
+        database.useWriterConnection { connection ->
+            // Room configures FULL in rollback journal mode. Verify it on
+            // the actual writer rather than assuming a SQLite or Room default.
+            storagePhase(StoragePhase.DB_JOURNAL_MODE) {
+                check(connection.usePrepared("PRAGMA journal_mode = TRUNCATE") { it.step() && it.getText(0) == "truncate" })
+            }
+            storagePhase(StoragePhase.DB_SYNC_MODE) {
+                check(connection.usePrepared("PRAGMA synchronous") { it.step() && it.getLong(0) == 2L })
+            }
+            connection.withTransaction(IMMEDIATE) { block(database.documents()) }
+        }
+}

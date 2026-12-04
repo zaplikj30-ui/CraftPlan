@@ -1,0 +1,2 @@
+cz.craftplan.app.EnospcRuntimeQaTest#cameraStagingSurvivesMediaEnospcAndRetriesExactlyOnce
+cz.craftplan.app.EnospcRuntimeQaTest#roomOnFullFilesystemKeepsPendingEditAndRetriesSameOperation
