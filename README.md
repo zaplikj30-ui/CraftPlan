@@ -2,6 +2,8 @@
 
 ## Aktuální stav a další krok
 
+- **Podepsané [APK 262](https://github.com/zaplikj30-ui/CraftPlan/actions/runs/47346841322) PASS:** čistý běh bez sdílené Gradle cache prošel JVM testy, lintem i podepsáním; kontrola SHA-256 zůstala striktní. Zdroj `b4487261f594cbda8f6ccd659dac66468295ade0`, aplikace `cz.craftplan.app` (1262), SHA-256 `34c4d3821086eca2fa77542aea014aa3275417f0feb86da0b36b67d3a910fd0c`, certifikát shodný s APK 258. **Telefon SM-S928B i tablet SM-X936B:** aktualizace 1258 → 1262 přes ADB na dílenské Wi-Fi, bez nového párování, odinstalace, mazání dat a uložení APK na Windows. Na obou zkontrolován SHA-256 přeneseného APK i kód nainstalované verze. Fyzický vzhled úchopu a stavů na 262 tímto nebyl ověřen.
+
 - **Podepsané sestavení:** [běh 261](https://github.com/zaplikj30-ui/CraftPlan/actions/runs/47346044509) skončil při hledání pluginu Compose 2.4.21 ještě před testy; APK nevzniklo. Ruční opakování přeskočilo úlohu podle pravidla `run_attempt == 1`. Nový běh použije existující režim čisté Gradle cache bez změny zdrojů, verzí, podpisu nebo přísné kontroly SHA-256. Jde o ověření hypotézy o cache, nikoliv potvrzenou příčinu. Instalace zatím NOT RUN.
 
 ### M1 – kontrast systémového úchopu na tmavé úvodní obrazovce (4. 12. 2026)
