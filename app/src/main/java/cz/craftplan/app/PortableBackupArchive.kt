@@ -27,6 +27,24 @@ private const val MANIFEST_DIGEST = "craftplan-backup.sha256"
 
 internal class InvalidPortableBackup(message: String, cause: Exception? = null) : IOException(message, cause)
 
+/** Transport limits only; the manifest, entries and measurement schemas do not change.
+ * The upper candidate bound is a QA ceiling for later multi-GiB testing, not a UI limit. */
+internal enum class PortableBackupArchivePolicy(val maxBytes: Long, val allowsZip64: Boolean) {
+    CLASSIC(MAX_BACKUP_FILE_BYTES, false),
+    ZIP64_CANDIDATE(5L * 1024 * 1024 * 1024, true);
+
+    /** Conservative upper bound for the fixed, STORED entry layout. */
+    fun checkedWriteUpperBound(mediaBytes: Long, manifestBytes: Int, mediaEntries: Int): Long {
+        if (mediaBytes < 0 || manifestBytes !in 1..MAX_MANIFEST_BYTES ||
+            mediaEntries !in 0..MAX_BACKUP_DOCUMENTS) throw InvalidPortableBackup("Archive size limit")
+        val overhead = manifestBytes.toLong() + 1024L * (mediaEntries + 2)
+        // Subtract before adding; even out-of-range callers cannot wrap the total.
+        if (overhead > maxBytes || mediaBytes > maxBytes - overhead)
+            throw InvalidPortableBackup("Archive size limit")
+        return mediaBytes + overhead
+    }
+}
+
 internal data class BackupDocument(
     val head: DocumentHead,
     val nodeId: String?,
@@ -58,12 +76,21 @@ internal object PortableBackupArchive {
     private const val MEASUREMENT_ENCODING = 1
 
     /** [output] must be a new app-private stage, never an existing user's ZIP. */
-    fun write(output: File, cut: BackupCut, media: (StoredPhoto) -> ByteArray) {
+    fun write(output: File, cut: BackupCut, media: (StoredPhoto) -> ByteArray) =
+        writeWithPolicy(output, cut, PortableBackupArchivePolicy.CLASSIC, media)
+
+    /** Isolated future large-archive QA; never called by the regular backup flow.
+     * The platform writer adds the ZIP64 records only when required. */
+    internal fun writeZip64Candidate(output: File, cut: BackupCut, media: (StoredPhoto) -> ByteArray) =
+        writeWithPolicy(output, cut, PortableBackupArchivePolicy.ZIP64_CANDIDATE, media)
+
+    private fun writeWithPolicy(
+        output: File, cut: BackupCut, policy: PortableBackupArchivePolicy, media: (StoredPhoto) -> ByteArray,
+    ) {
         val photos = verifyManifest(cut)
         val manifest = encode(cut)
         rejectUnless(output.isFile && output.length() == 0L, "Expected empty private stage")
-        rejectUnless(photos.sumOf { it.size.toLong() } + manifest.size +
-            1024L * (photos.size + 2) <= MAX_BACKUP_FILE_BYTES, "Archive size limit")
+        policy.checkedWriteUpperBound(photos.sumOf { it.size.toLong() }, manifest.size, photos.size)
         FileOutputStream(output).use { file ->
             ZipOutputStream(file.buffered()).use { zip ->
                 zip.entry(HEADER, manifest)
@@ -79,17 +106,17 @@ internal object PortableBackupArchive {
             }
         }
         // Verify the exact finalized file, not just the input records.
-        read(output)
+        readWithDirectoryPolicy(output, policy, { _, _ -> })
     }
 
     /** Reads and verifies the entire archive. The callback may only stage into a
      * disposable private area; it must not modify authoritative data. */
     fun read(file: File, stageMedia: (StoredPhoto, ByteArray) -> Unit = { _, _ -> }): BackupCut =
-        readWithDirectoryPolicy(file, allowZip64 = false, stageMedia)
+        readWithDirectoryPolicy(file, PortableBackupArchivePolicy.CLASSIC, stageMedia)
 
     /** Candidate path for isolated compatibility QA. Not called by backup/restore UI. */
     internal fun readZip64Candidate(file: File, stageMedia: (StoredPhoto, ByteArray) -> Unit = { _, _ -> }): BackupCut =
-        readWithDirectoryPolicy(file, allowZip64 = true, stageMedia)
+        readWithDirectoryPolicy(file, PortableBackupArchivePolicy.ZIP64_CANDIDATE, stageMedia)
 
     /** Bound workspace admission before loading the first photo. This lower
      * bound comes from the checked catalog and matching ZIP entry sizes, not a
@@ -98,14 +125,14 @@ internal object PortableBackupArchive {
         file: File,
         beforeStagingMedia: (Long) -> Unit,
         stageMedia: (StoredPhoto, ByteArray) -> Unit,
-    ): BackupCut = readWithDirectoryPolicy(file, allowZip64 = false, stageMedia, beforeStagingMedia)
+    ): BackupCut = readWithDirectoryPolicy(file, PortableBackupArchivePolicy.CLASSIC, stageMedia, beforeStagingMedia)
 
     private fun readWithDirectoryPolicy(
-        file: File, allowZip64: Boolean, stageMedia: (StoredPhoto, ByteArray) -> Unit,
+        file: File, policy: PortableBackupArchivePolicy, stageMedia: (StoredPhoto, ByteArray) -> Unit,
         beforeStagingMedia: (Long) -> Unit = {},
     ): BackupCut {
         try {
-            val entryCount = checkZipDirectoryBounds(file, allowZip64)
+            val entryCount = checkZipDirectoryBounds(file, policy)
             ZipFile(file).use { zip ->
                 rejectUnless(zip.size() == entryCount, "ZIP directory count differs")
                 val entries = zip.entries().asSequence().toList()
@@ -124,7 +151,7 @@ internal object PortableBackupArchive {
                 val photos = verifyManifest(cut)
                 rejectUnless(byName.keys == (photos.map(::path) + HEADER + MANIFEST_DIGEST).toSet(), "ZIP entries do not match manifest")
                 val mediaBytes = photos.sumOf { it.size.toLong() }
-                rejectUnless(mediaBytes <= MAX_BACKUP_FILE_BYTES, "Archive size limit")
+                rejectUnless(mediaBytes <= policy.maxBytes, "Archive size limit")
                 rejectUnless(photos.all { byName.getValue(path(it)).size == it.size.toLong() },
                     "Declared photo length differs")
                 beforeStagingMedia(mediaBytes)
@@ -390,11 +417,11 @@ internal object PortableBackupArchive {
     private const val CLASSIC_UINT32_MAX = 0xffffffffL
     private const val CENTRAL_DIRECTORY_MAX_BYTES = 1024L * 1024
 
-    private fun checkZipDirectoryBounds(file: File, allowZip64: Boolean): Int = RandomAccessFile(file, "r").use { input ->
+    private fun checkZipDirectoryBounds(file: File, policy: PortableBackupArchivePolicy): Int = RandomAccessFile(file, "r").use { input ->
         // Bound the directory before ZipFile opens it. This is intentionally
-        // still the small-archive path; ZIP64 does not lift any current limits.
+        // bounded even for the separate QA profile; regular limits stay unchanged.
         val size = input.length()
-        rejectUnless(size in CLASSIC_ZIP_END_BYTES..MAX_BACKUP_FILE_BYTES, "Archive size limit")
+        rejectUnless(size in CLASSIC_ZIP_END_BYTES..policy.maxBytes, "Archive size limit")
         val end = size - CLASSIC_ZIP_END_BYTES
         input.seek(end)
         rejectUnless(input.readInt() == 0x504b0506 && input.readInt() == 0, "Unsupported ZIP directory")
@@ -411,7 +438,7 @@ internal object PortableBackupArchive {
             return@use boundedZipDirectory(entries.toLong(), length, start, end)
         }
 
-        rejectUnless(allowZip64, "Unsupported ZIP directory")
+        rejectUnless(policy.allowsZip64, "Unsupported ZIP directory")
         // Permit the standard single-disk form without an extensible data
         // sector. Offsets must refer to the exact adjoining records; do not
         // follow an arbitrary file-controlled seek or trust unbounded counts.

@@ -68,6 +68,60 @@ class PortableBackupArchiveTest {
     }
 
     @Test
+    fun candidateSizeBudgetCrossesClassicAndZip64BoundariesWithoutIntegerOverflow() {
+        val classic = PortableBackupArchivePolicy.CLASSIC
+        val candidate = PortableBackupArchivePolicy.ZIP64_CANDIDATE
+        val manifest = 513
+        val photos = 180
+        val overhead = manifest + 1024L * (photos + 2)
+        val lastClassicPayload = classic.maxBytes - overhead
+        assertEquals(classic.maxBytes, classic.checkedWriteUpperBound(lastClassicPayload, manifest, photos))
+        assertThrows(InvalidPortableBackup::class.java) {
+            classic.checkedWriteUpperBound(lastClassicPayload + 1, manifest, photos)
+        }
+        assertEquals(classic.maxBytes + 1, candidate.checkedWriteUpperBound(lastClassicPayload + 1, manifest, photos))
+        val atFourGiB = 4L * 1024 * 1024 * 1024
+        for (total in listOf(atFourGiB - 1, atFourGiB, atFourGiB + 1, candidate.maxBytes)) {
+            assertEquals(total, candidate.checkedWriteUpperBound(total - overhead, manifest, photos))
+        }
+        for (payload in listOf(candidate.maxBytes - overhead + 1, Long.MAX_VALUE, -1)) {
+            assertThrows(InvalidPortableBackup::class.java) {
+                candidate.checkedWriteUpperBound(payload, manifest, photos)
+            }
+        }
+        assertThrows(InvalidPortableBackup::class.java) {
+            candidate.checkedWriteUpperBound(0, manifest, MAX_BACKUP_DOCUMENTS + 1)
+        }
+    }
+
+    @Test
+    fun candidateWriterVerifiesFinalFileAndKeepsSmallBackupCompatibleWithRegularReader() {
+        val source = cut()
+        val file = folder.newFile()
+        val oldPaths = source.documents.map { it.head.documentId }.toSet()
+        val visited = mutableListOf<String>()
+        PortableBackupArchive.writeZip64Candidate(file, source) {
+            visited += it.id.name
+            sample
+        }
+        assertEquals(oldPaths, visited.toSet())
+        assertEquals(oldPaths.size, visited.size)
+        val reopened = PortableBackupArchive.read(file)
+        val candidateRead = PortableBackupArchive.readZip64Candidate(file)
+        assertEquals(source.snapshotCutId, reopened.snapshotCutId)
+        assertEquals(source.snapshotCutId, candidateRead.snapshotCutId)
+        assertEquals(source.documents.map { it.head to it.nodeId }, reopened.documents.map { it.head to it.nodeId })
+        val originalBytes = file.readBytes()
+        assertThrows(InvalidPortableBackup::class.java) {
+            PortableBackupArchive.writeZip64Candidate(file, source) { error("Must not open an existing ZIP") }
+        }
+        assertArrayEquals(originalBytes, file.readBytes())
+        assertThrows(InvalidPortableBackup::class.java) {
+            PortableBackupArchive.writeZip64Candidate(folder.newFile(), source) { sample.reversedArray() }
+        }
+    }
+
+    @Test
     fun readsZip64DirectoryWithBothPlaceholderAndRepresentableClassicFields() {
         val source = cut()
         for (sentinels in listOf(true, false)) {
