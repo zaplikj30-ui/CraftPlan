@@ -2,6 +2,13 @@
 
 ## Aktuální stav a další krok
 
+### M1 – fyzický tablet: rozdělená obrazovka, otočení a opětovné otevření (4. 12. 2026)
+
+- **APK 257 (1257), tablet Samsung SM-X936B, Android 17:** čistá instalace podepsaného APK, ověřený SHA-256 na tabletu i výsledný kód verze; žádný soubor zapisovaný na Windows. Syntetický PNG 1200 × 900 px; vlastník nakreslil jednu testovací kótu mezi značkami při zkoušce perem. Editor následně potvrdil **ULOŽENO**.
+- **Fyzický PASS pro geometrii testované kóty ([UX-102](https://github.com/zaplikj30-ui/CraftPlan/blob/ce278f968b7895e0a3be75429c29afb35d747041/docs/CRAFTPLAN_UX_ROZHODNUTI.md#L129)):** systémový split-screen s Nastavením, změna šířky okna CraftPlanu z 917 na 1216 px na výšku, fyzické otočení a změna z 1956 na 1478 px na šířku, návrat na celou obrazovku (2960 px). Výřezy editoru potvrzují, že oba konce zůstaly ve stejné poloze vůči značkám. Po opuštění editoru zůstala v seznamu jediná testovací fotografie; znovuotevření na celé obrazovce na šířku obnovilo stejnou geometrii a stav **ULOŽENO**. Jde o geometrický test jedné kóty ve stavu NEZMĚŘENO, nikoli novou kontrolu exaktní délky ani všech ovladačů, zařízení, per či znovuotevření přímo z rozděleného okna.
+- **Otevřený UX nález pro pozdější úpravu:** stav `ROZPRACOVÁNO` a řádek kvality/rozměrů na skutečném tabletu překryly horní levou lupu. Návrh: lupu nechat bez překrytí, informativní `ULOŽENO` ukazovat krátce jen po skutečném potvrzení, detaily fotografie otevřít na vyžádání, rozpracovaný stav a chybu zachovat viditelně mimo lupu. Ověřit i úzké okno a čtečku; neměnit trvalé ukládání ani ochranu rozpracované práce. Zatím bez implementace a bez publikace soukromých snímků.
+- **Brána M1 formálně zůstává otevřená** do souhrnu důkazů a rozhodnutí vlastníka dle [PR #2](https://github.com/zaplikj30-ui/CraftPlan/pull/2). Fyzický výpadek napájení nebyl proveden; nepodporované transformace HEIF se tímto testem nemění. Pouze evidence v README, bez nového běhu Actions nebo vydání.
+
 ### M1 – fyzický import PNG a porovnání F39 OFF/ON/OFF (4. 12. 2026)
 
 - **Samsung Galaxy S24 Ultra, Android 17, APK 257:** přes standardní systémový výběr importován nahraditelný cvičný PNG 320 × 240, 9 908 B, kvalita Plná. Editor zobrazil **ULOŽENO**. Jediný potvrzený interní soubor s touto identitou má stejný SHA-256 `8ce3b7125c3b6fc30e86e5da5a1acf1ce551c7c6bfe872a130742e36603fca99` jako externí cvičný originál. Žádné osobní fotografie se neprohlížely. Jde o fyzický důkaz PNG, nikoli fyzický důkaz všech formátů a variant HEIF.
