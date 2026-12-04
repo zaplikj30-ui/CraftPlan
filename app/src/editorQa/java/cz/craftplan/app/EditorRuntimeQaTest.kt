@@ -22,6 +22,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.view.Window
+import android.view.accessibility.AccessibilityNodeInfo
 import androidx.compose.runtime.derivedStateOf
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.platform.app.InstrumentationRegistry
@@ -462,40 +463,62 @@ class EditorRuntimeQaTest {
         }
     }
 
+    private fun readAppUi(): List<AccessibilityNodeInfo>? {
+        val automation = instrumentation.uiAutomation
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) automation.clearCache()
+        val root = automation.rootInActiveWindow ?: return null
+        if (!root.refresh() || root.packageName?.toString() != instrumentation.targetContext.packageName) return null
+        // Compose exposes virtual descendants but does not support find-by-text.
+        val queue = ArrayDeque<AccessibilityNodeInfo>().apply { add(root) }
+        val visible = mutableListOf<AccessibilityNodeInfo>()
+        var visited = 0
+        while (queue.isNotEmpty() && visited++ < 1_000) {
+            val node = queue.removeFirst()
+            if (node !== root && !node.refresh()) return null
+            if (node.isVisibleToUser) visible.add(node)
+            for (index in 0 until node.childCount) {
+                queue.add(node.getChild(index, 0) ?: return null)
+            }
+        }
+        return visible.takeIf { queue.isEmpty() }
+    }
+
+    private fun uiText(node: AccessibilityNodeInfo, text: String): Boolean =
+        node.text?.toString() == text || node.contentDescription?.toString() == text
+
+    private fun <T : Any> waitForAppUi(description: String, find: (List<AccessibilityNodeInfo>) -> T?): T {
+        val deadline = SystemClock.uptimeMillis() + 30_000
+        do {
+            instrumentation.waitForIdleSync()
+            readAppUi()?.let(find)?.let { return it }
+            SystemClock.sleep(50)
+        } while (SystemClock.uptimeMillis() < deadline)
+        error("Missing visible app UI: $description")
+    }
+
     @Test
     fun saveStatusRemainsByToolbarWhenCollapsedAndExpanded() {
         val originalExtra = main { state.toolbarExtraExpanded }
         val app = instrumentation.targetContext
-        val automation = instrumentation.uiAutomation
-        fun bounds(id: Int, accepts: (Rect) -> Boolean): Rect {
-            val label = app.getString(id)
-            val deadline = SystemClock.uptimeMillis() + 10_000
-            do {
-                instrumentation.waitForIdleSync()
-                if (Build.VERSION.SDK_INT >= 34) automation.clearCache()
-                val node = automation.rootInActiveWindow?.findAccessibilityNodeInfosByText(label)
-                    ?.firstOrNull { it.isVisibleToUser && it.text?.toString() == label }
-                if (node != null) {
-                    val result = Rect()
-                    node.getBoundsInScreen(result)
-                    if (!result.isEmpty && accepts(result)) return result
-                }
-                SystemClock.sleep(50)
-            } while (SystemClock.uptimeMillis() < deadline)
-            error("Missing visible status: $label")
-        }
         val editorBounds = main {
             val view = editor()
             val location = IntArray(2)
             view.getLocationOnScreen(location)
             Rect(location[0], location[1], location[0] + view.width, location[1] + view.height)
         }
-        fun bottomStatus(id: Int, beforeY: Int = Int.MAX_VALUE): Rect = bounds(id, { it.bottom < beforeY }).also {
-            assertTrue("Save status must be outside either top magnifier corner: $it",
-                it.top > editorBounds.centerY())
-            assertTrue("Status should stay on the end side of the toolbar: $it",
-                it.centerX() > editorBounds.centerX())
-            assertTrue("Status must remain inside the editor: $it", editorBounds.contains(it))
+        fun bottomStatus(id: Int, beforeY: Int = Int.MAX_VALUE): Rect {
+            val label = app.getString(id)
+            val bounds = waitForAppUi(label) { nodes ->
+                nodes.firstOrNull { uiText(it, label) }?.let { node ->
+                    Rect().apply { node.getBoundsInScreen(this) }.takeIf { !it.isEmpty && it.bottom < beforeY }
+                }
+            }
+            assertTrue("Save status must be outside either top magnifier corner: $bounds",
+                bounds.top > editorBounds.centerY())
+            assertTrue("Status should stay on the end side of the toolbar: $bounds",
+                bounds.centerX() > editorBounds.centerX())
+            assertTrue("Status must remain inside the editor: $bounds", editorBounds.contains(bounds))
+            return bounds
         }
         try {
             main { state.setToolbarExtraExpansion(false) }
@@ -505,8 +528,7 @@ class EditorRuntimeQaTest {
             val collapsed = bottomStatus(R.string.document_editing)
             main { state.setToolbarExtraExpansion(true) }
             waitFor("extra toolbar open") { state.toolbarExtraExpanded }
-            val moved = bottomStatus(R.string.document_editing, beforeY = collapsed.bottom)
-            assertTrue("Status must clear the extra toolbar row: $collapsed -> $moved", moved.bottom < collapsed.bottom)
+            bottomStatus(R.string.document_editing, beforeY = collapsed.bottom)
             main { state.editGesture(false) }
             waitSaved()
             bottomStatus(R.string.document_saved)
@@ -518,42 +540,32 @@ class EditorRuntimeQaTest {
     @Test
     fun firstCameraChoiceListsBothCamerasWithoutRecommendation() {
         val app = instrumentation.targetContext
-        val automation = instrumentation.uiAutomation
-        fun root(): android.view.accessibility.AccessibilityNodeInfo? {
-            if (Build.VERSION.SDK_INT >= 34) automation.clearCache()
-            return automation.rootInActiveWindow
-        }
-        fun tapText(label: String) {
-            var node = checkNotNull(root()?.findAccessibilityNodeInfosByText(label)
-                ?.firstOrNull { it.isVisibleToUser && it.text?.toString() == label }) { "Missing $label" }
-            while (!node.isClickable) node = checkNotNull(node.parent) { "No clickable $label" }
-            assertTrue(node.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK))
-        }
-        fun awaitText(label: String) {
-            val deadline = SystemClock.uptimeMillis() + 10_000
-            do {
-                instrumentation.waitForIdleSync()
-                if (root()?.findAccessibilityNodeInfosByText(label)
-                        ?.any { it.isVisibleToUser && it.text?.toString() == label } == true) return
-                SystemClock.sleep(50)
-            } while (SystemClock.uptimeMillis() < deadline)
-            error("Missing visible chooser text: $label")
+        fun tapText(id: Int) {
+            val label = app.getString(id)
+            var node = waitForAppUi(label) { nodes -> nodes.firstOrNull { uiText(it, label) } }
+            while (!node.isClickable) {
+                node = checkNotNull(node.getParent(0)) { "No clickable $label" }
+                check(node.refresh()) { "Clickable $label became obsolete" }
+            }
+            assertTrue("Control is enabled and visible: $label", node.isEnabled && node.isVisibleToUser)
+            assertTrue(node.performAction(AccessibilityNodeInfo.ACTION_CLICK))
         }
         main {
             check(state.photoCamera == null) { "Expected fresh camera choice in the disposable fixture" }
             state.closePhoto()
         }
         try {
-            val shoot = app.getString(R.string.photo_camera_shoot)
-            awaitText(shoot)
-            tapText(shoot)
-            awaitText(app.getString(R.string.photo_camera_craftplan))
-            awaitText(app.getString(R.string.photo_camera_phone))
+            tapText(R.string.photo_camera_shoot)
+            val both = listOf(R.string.photo_camera_craftplan, R.string.photo_camera_phone).map(app::getString)
+            val nodes = waitForAppUi("both visible camera options") { visible ->
+                visible.takeIf { both.all { label -> visible.any { uiText(it, label) } } }
+            }
             val recommendation = "Doporučeno"
-            assertFalse("The first camera chooser must not recommend one option",
-                root()?.findAccessibilityNodeInfosByText(recommendation)
-                    ?.any { it.isVisibleToUser && it.text?.toString()?.contains(recommendation) == true } == true)
-            tapText(app.getString(R.string.cancel_value))
+            assertFalse("The first camera chooser must not recommend one option", nodes.any {
+                it.text?.toString()?.contains(recommendation) == true ||
+                    it.contentDescription?.toString()?.contains(recommendation) == true
+            })
+            tapText(R.string.cancel_value)
             main { assertNull("Dismiss must not choose a camera", state.photoCamera) }
         } finally {
             openSynthetic()

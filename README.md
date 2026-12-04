@@ -2,6 +2,14 @@
 
 ## Aktuální stav a další krok
 
+### M1 – kontrast systémového úchopu na tmavé úvodní obrazovce (4. 12. 2026)
+
+- Samsung kreslí horní úchop pro nabídku více oken. Vlastník pozoruje světlejší úchop v ChatGPT či X při stejně tmavém pozadí. Podle [Android dokumentace](https://developer.android.com/develop/adaptive-apps/guides/support-desktop-windowing#customize-the-header-bar) aplikace může u podporovaného okna volit kontrast prvků průhledné záhlavní lišty; [zdroj Androidu](https://android.googlesource.com/platform/frameworks/base/+/2d0b8f1d045351923326f480825ba2876890b07c/libs/WindowManager/Shell/src/com/android/wm/shell/windowdecor/viewholder/AppHandleViewHolder.kt#138) ukazuje, že konkrétní varianta úchopu může záviset i na vzhledu okna. Nejde o volbu libovolné barevné hodnoty ani potvrzení chování Samsungu.
+- **Testovací kandidát společný s přesunem stavů a štítkem fotoaparátu:** na úvodní obrazovce pro Android 15+ požadujeme průhledné systémové záhlaví, světlé ovladače na tmavém a tmavé na světlém pozadí. Při opuštění obnovujeme jen původní příznaky záhlaví. Žádná změna pozadí aplikace, hodin/baterie, navigační lišty, gest, popisků kót ani chování na starších verzích Androidu. Skutečná barva úchopu Samsungu zatím **NOT RUN**; pokud se nezmění, nejde o regresi funkce dělení obrazovky. Žádný veřejný release.
+- Vlastník nezávisle potvrdil běžný postup **import fotografie → kóta → uložení → opětovné otevření** na telefonu i tabletu. Jde o jeho zkoušku používané verze, ne o fyzický test tohoto nového kandidáta ani o ověření konkrétního čísla sestavení telefonu.
+
+- Lokálně **466/466 JVM**, kompilace debug, release a Android QA se striktním ověřením závislostí PASS. Předchozí [Android běh](https://github.com/zaplikj30-ui/CraftPlan/actions/runs/47342810786) měl 17/19 PASS; dvě nové zkoušky nedokázaly vyhledat Compose text metodou find-by-text. Ověřeno v archivovaném XML, neoznačeno jako PASS. Obě regrese nyní procházejí obnovený strom přístupnosti a stále vyžadují skutečné viditelné prvky. Opakování celého Android běhu je právě zadané.
+
 ### M1 – stavy ukládání u rozbalovací lišty (4. 12. 2026)
 
 - Na pokyn vlastníka se celý blok stavů a testovacích údajů o fotografii přesouvá nad **pravý okraj spodní lišty**. Drží se nad ní jak sbalenou, tak s vysunutým řádkem; při otevřeném dialogu hodnoty se neschovává zároveň s nástroji a záchranný snímek bez lišty má varování u spodního okraje. Horní lupu, výřez, kotvy, stavový automat, příznak potvrzení a akci Zkusit znovu neměníme.
