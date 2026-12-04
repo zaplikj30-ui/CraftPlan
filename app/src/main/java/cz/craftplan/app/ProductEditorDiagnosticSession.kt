@@ -29,6 +29,8 @@ internal class ProductEditorDiagnosticSession(
         reconcile()
     }
 
+    fun capture(): ProductDiagnosticCapture? = buffer.capture()
+
     fun record(event: ProductEditorDiagnosticBuffer.Event) {
         if (!recording) return
         buffer.record(event)

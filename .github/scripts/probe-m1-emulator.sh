@@ -174,6 +174,27 @@ if [[ -n ${1:-} ]]; then
     else
       (( status == 0 )) || exit "$status"
       python3 .github/scripts/check-m1-qa-results.py app/build/outputs/androidTest-results/connected "$expected"
+      if [[ $1 == --f39-isolation-qa ]]; then
+        # AGP may uninstall the disposable apps. Reinstall the same build once.
+        mapfile -t app_apks < <(find app/build/outputs/apk/debug -type f -name '*.apk' | sort)
+        mapfile -t test_apks < <(find app/build/outputs/apk/androidTest/debug -type f -name '*.apk' | sort)
+        [[ ${#app_apks[@]} == 1 && ${#test_apks[@]} == 1 ]]
+        timeout 90 "$adb" install -r -t "${app_apks[0]}"
+        timeout 90 "$adb" install -r -t "${test_apks[0]}"
+        f39_nonce=$(python3 -c 'import secrets; print(secrets.token_hex(12))')
+        for method in writeConfirmedReportsBeforeRestart readConfirmedReportsAndPositionAfterRestart; do
+          timeout 90 "$adb" shell am instrument -w -r -e craftplanDisposableQa true \
+            -e craftplanF39Nonce "$f39_nonce" -e class "cz.craftplan.app.ProductDiagnosticRestartQaTest#$method" \
+            cz.craftplan.app.test/androidx.test.runner.AndroidJUnitRunner \
+            | tr -d '\r' | tee "$report/f39-$method.txt"
+          grep -Fx "INSTRUMENTATION_STATUS: test=$method" "$report/f39-$method.txt"
+          grep -Fx 'OK (1 test)' "$report/f39-$method.txt"
+          grep -Fx 'INSTRUMENTATION_CODE: -1' "$report/f39-$method.txt"
+          if [[ $method == writeConfirmedReportsBeforeRestart ]]; then
+            timeout 20 "$adb" shell am force-stop cz.craftplan.app
+          fi
+        done
+      fi
     fi
   fi
 fi

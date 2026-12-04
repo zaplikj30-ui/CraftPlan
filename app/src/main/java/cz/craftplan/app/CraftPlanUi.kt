@@ -144,9 +144,11 @@ internal fun CraftPlan(
 ) {
     val photo = editorState.photo
     val photoOpen = photo != null
+    var productPanelOpen by rememberSaveable { mutableStateOf(false) }
     val productEditorVisible = photoOpen && editorState.scene.photoId != PhotoId.SYNTHETIC_WORKBENCH
     LaunchedEffect(editorState, productEditorVisible) {
         editorState.setProductDiagnosticsEditorVisible(productEditorVisible)
+        if (!productEditorVisible) productPanelOpen = false
     }
     LaunchedEffect(photoOpen) { if (!photoOpen) editorState.refreshImports() }
     var confirmLeave by remember { mutableStateOf(false) }
@@ -337,8 +339,12 @@ internal fun CraftPlan(
         }
         ProductEditorDiagnosticFlag(
             visible = productEditorVisible && editorState.productDiagnosticsRecording,
+            onClick = { productPanelOpen = true },
             modifier = Modifier.matchParentSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(8.dp),
         )
+    }
+    if (productEditorVisible && productPanelOpen) {
+        ProductDiagnosticHistoryDialog(editorState) { productPanelOpen = false }
     }
 }
 

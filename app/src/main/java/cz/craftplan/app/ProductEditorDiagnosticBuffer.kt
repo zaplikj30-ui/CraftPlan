@@ -7,7 +7,7 @@ package cz.craftplan.app
 internal class ProductEditorDiagnosticBuffer(
     private val nowNanos: () -> Long = System::nanoTime,
 ) {
-    enum class Event { EDITOR_OPENED, EDITOR_CLOSED, UNDO_APPLIED, REDO_APPLIED }
+    enum class Event { EDITOR_OPENED, EDITOR_CLOSED, UNDO_APPLIED, REDO_APPLIED, DIMENSION_CHANGED, SAVE_STARTED, SAVE_CONFIRMED, SAVE_FAILED }
 
     data class Sample(val event: Event, val elapsedNanos: Long)
 
@@ -16,6 +16,7 @@ internal class ProductEditorDiagnosticBuffer(
         val times = LongArray(CAPACITY)
         var next = 0
         var size = 0
+        var dropped = 0L
     }
 
     private var session: Session? = null
@@ -41,7 +42,7 @@ internal class ProductEditorDiagnosticBuffer(
             active.events[active.next] = event
             active.times[active.next] = elapsed
             active.next = (active.next + 1) % CAPACITY
-            if (active.size < CAPACITY) active.size++
+            if (active.size < CAPACITY) active.size++ else active.dropped++
         }
     }
 
@@ -52,6 +53,10 @@ internal class ProductEditorDiagnosticBuffer(
             val index = (active.next - active.size + offset + CAPACITY) % CAPACITY
             Sample(checkNotNull(active.events[index]), active.times[index])
         }
+    }
+
+    fun capture(): ProductDiagnosticCapture? = session?.let { active ->
+        ProductDiagnosticCapture(snapshot(), active.dropped)
     }
 
     private inline fun isolate(block: () -> Unit) {

@@ -19,6 +19,48 @@ import org.junit.Test
 
 class ProductDiagnosticsIsolationQaTest {
     private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
+    @Test
+    fun confirmedHistorySurvivesReopenAndRejectsFailedWritesWithoutDeletingPriorReports() {
+        check(InstrumentationRegistry.getArguments().getString("craftplanDisposableQa") == "true")
+        check(Build.HARDWARE in setOf("ranchu", "goldfish") && BuildConfig.DEBUG && BuildConfig.ENABLE_STRESS_TOOLS)
+        val app = instrumentation.targetContext.applicationContext
+        val directory = Files.createTempDirectory(app.cacheDir.toPath(), "f39-history-").toFile()
+        try {
+            val archive = File(directory, "history")
+            val unrelated = File(directory, "untouched-photo").apply { writeText("synthetic-content") }
+            val writer = ProductDiagnosticHistory(archive, syncDirectory = ::syncPrivateDirectory)
+            val session = ProductEditorDiagnosticSession()
+            session.setForeground(true)
+            session.setEditorVisible(true)
+            assertFalse(session.enabled)
+            assertNull(session.capture())
+            session.setEnabled(true)
+            session.record(ProductEditorDiagnosticBuffer.Event.UNDO_APPLIED)
+            val old = writer.save(checkNotNull(session.capture())).single()
+            session.setEnabled(false)
+            session.setEnabled(true)
+            session.record(ProductEditorDiagnosticBuffer.Event.REDO_APPLIED)
+            val second = writer.save(checkNotNull(session.capture())).first()
+            session.setEnabled(false)
+
+            val reopened = ProductDiagnosticHistory(archive, syncDirectory = ::syncPrivateDirectory)
+            assertEquals(listOf(second, old), reopened.list())
+            val faultedWriter = ProductDiagnosticHistory(archive, syncDirectory = ::syncPrivateDirectory,
+                replace = { _, _ -> throw java.io.IOException("Synthetic diagnostic write failure") })
+            assertThrows(java.io.IOException::class.java) { faultedWriter.save(old.capture) }
+            assertEquals(listOf(second, old), reopened.list())
+            repeat(ProductDiagnosticHistory.LIMIT - 2) { reopened.save(old.capture) }
+            val full = reopened.list()
+            assertThrows(ProductDiagnosticHistory.Full::class.java) { reopened.save(old.capture) }
+            assertEquals(full, writer.list())
+            assertEquals(full - second, reopened.delete(setOf(second.id)))
+            assertEquals("synthetic-content", unrelated.readText())
+            assertFalse(session.recording)
+        } finally {
+            check(directory.deleteRecursively())
+        }
+    }
+
     private enum class Mode { OFF, ON, FAULT }
 
     @Test

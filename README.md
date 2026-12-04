@@ -2,6 +2,12 @@
 
 ## Aktuální stav a další krok
 
+### M1 – F39: trvalá historie diagnostiky editoru
+
+- Nastavení nabízí historii i při OFF; klepnutí na vlaječku otevře panel. Přesunutá poloha se ukládá odděleně mimo UI vlákno. Nový proces nedědí zapnutý sběr. Souhrn ukládá jen výslovná akce po potvrzení. Vícenásobný výběr, náhled před sdílením prostřednictvím systému a potvrzené mazání se týkají jen zvolených souhrnů.
+- Souhrn obsahuje datum uložení, pevně pojmenované události a relativní časy, nikoli fotografie, kóty, souřadnice, texty ani ID dokumentů. Limit 128 událostí s přiznanými výpadky a 16 potvrzených souhrnů bez tichého mazání. Zápis oddělený do soukromé cesty mimo zálohy: ověřený formát, dočasný soubor, sync, atomická náhrada, synchronizace adresáře. UI a ukládání dokumentů na soubor historie nečekají. Žádné automatické odesílání.
+- Připravené cílené ověření Androidu: izolace při OFF/ON/FAULT nad skutečným Room, limit a porucha historie, dostupnost náhledu/mazání v Nastavení při OFF; trvanlivost historie a polohy ověřují dvě samostatné instrumentace s ukončením procesu a kontrolou rozdílného PID. Běh pouze na jednorázovém emulátoru, uchovává jen reporty. Ověření nové verze na Androidu a závěrečná fyzická regrese nejsou v této revizi zatím potvrzené; F39 a M1 neuzavírat.
+
 ### M1 – F39: ovládání paměťové diagnostiky v editoru
 
 - **Android izolace PASS (4. 12. 2026):** [Actions 47281221262](https://github.com/zaplikj30-ui/CraftPlan/actions/runs/47281221262), revize `39dae79279170708b2205dafb9632477e72f3437`, [report 15816163011](https://github.com/zaplikj30-ui/CraftPlan/actions/runs/47281221262/artifacts/15816163011). SHA-256 ZIP ověřen vůči GitHubu, JUnit 1/1 bez chyb a přeskočení. Stejná syntetická fotografie, Undo/Redo, potvrzení a znovuotevření v nové instanci Room a novém ViewModelu prošly v OFF, ON i FAULT. Ověřená izolace paměťové vrstvy dovoluje zapojit historii; čistý restart procesu, chyba disku historie a celý T22 tím nejsou ověřeny. Běh ponechal pouze reporty, ne APK.

@@ -1,5 +1,6 @@
 package cz.craftplan.app
 
+import android.content.Context
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -9,8 +10,15 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -28,10 +36,26 @@ import kotlin.math.roundToInt
 @Composable
 internal fun ProductEditorDiagnosticFlag(
     visible: Boolean,
+    onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var xFraction by rememberSaveable { mutableFloatStateOf(1f) }
     var yFraction by rememberSaveable { mutableFloatStateOf(0.2f) }
+    val context = LocalContext.current.applicationContext
+    val scope = rememberCoroutineScope()
+    var moved by rememberSaveable { mutableStateOf(false) }
+    fun fraction(value: Float, fallback: Float) = if (value.isFinite()) value.coerceIn(0f, 1f) else fallback
+    LaunchedEffect(visible) {
+        if (visible && !moved) {
+            val position = withContext(Dispatchers.IO) {
+                runCatching { readProductDiagnosticMarker(context) }.getOrNull()
+            }
+            if (!moved && position != null) {
+                xFraction = fraction(position.first, 1f)
+                yFraction = fraction(position.second, 0.2f)
+            }
+        }
+    }
     if (!visible) return
 
     val size = 48.dp
@@ -41,12 +65,22 @@ internal fun ProductEditorDiagnosticFlag(
         val travelX = with(density) { (maxWidth - size).coerceAtLeast(0.dp).toPx() }
         val travelY = with(density) { (maxHeight - size).coerceAtLeast(0.dp).toPx() }
         Surface(
+            onClick = onClick,
             modifier = Modifier.absoluteOffset {
                 IntOffset((xFraction * travelX).roundToInt(), (yFraction * travelY).roundToInt())
             }.size(size)
                 .semantics { contentDescription = description }
                 .pointerInput(travelX, travelY) {
-                    detectDragGestures { change, delta ->
+                    detectDragGestures(onDragEnd = {
+                        val x = xFraction
+                        val y = yFraction
+                        scope.launch(Dispatchers.IO) {
+                            runCatching {
+                                storeProductDiagnosticMarker(context, x, y)
+                            }
+                        }
+                    }) { change, delta ->
+                        moved = true
                         change.consume()
                         if (travelX > 0) xFraction = (xFraction + delta.x / travelX).coerceIn(0f, 1f)
                         if (travelY > 0) yFraction = (yFraction + delta.y / travelY).coerceIn(0f, 1f)
@@ -61,3 +95,13 @@ internal fun ProductEditorDiagnosticFlag(
         }
     }
 }
+
+// Only invoked on IO, never as part of saving a photograph or starting diagnostics.
+internal fun readProductDiagnosticMarker(context: Context): Pair<Float, Float> {
+    val preferences = context.getSharedPreferences("f39-marker", Context.MODE_PRIVATE)
+    return preferences.getFloat("x", 1f) to preferences.getFloat("y", 0.2f)
+}
+
+internal fun storeProductDiagnosticMarker(context: Context, x: Float, y: Float): Boolean =
+    context.getSharedPreferences("f39-marker", Context.MODE_PRIVATE).edit()
+        .putFloat("x", x).putFloat("y", y).commit()

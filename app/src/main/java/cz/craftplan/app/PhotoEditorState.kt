@@ -830,6 +830,7 @@ internal class PhotoEditorState(
         storageDiagnostic = null
         saveJob = viewModelScope.launch {
             try {
+                recordProductDiagnostic(ProductEditorDiagnosticBuffer.Event.SAVE_STARTED)
                 while (true) {
                     val request = session.nextRequest() ?: break
                     try {
@@ -847,11 +848,13 @@ internal class PhotoEditorState(
                     }
                 }
                 storageStatus = DocumentSaveStatus.SAVED
+                recordProductDiagnostic(ProductEditorDiagnosticBuffer.Event.SAVE_CONFIRMED)
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
                 storageDiagnostic = storageFailureCode(error, StoragePhase.ACK)
                 storageStatus = session.failureStatus ?: DocumentSaveStatus.FAILED
+                recordProductDiagnostic(ProductEditorDiagnosticBuffer.Event.SAVE_FAILED)
             }
         }
     }
@@ -893,6 +896,8 @@ internal class PhotoEditorState(
         productDiagnostics.setEditorVisible(visible)
         refreshProductDiagnosticStatus()
     }
+
+    internal fun captureProductDiagnostics() = productDiagnostics.capture()
 
     private fun recordProductDiagnostic(event: ProductEditorDiagnosticBuffer.Event) {
         if (!productDiagnosticsRecording) return
@@ -1057,7 +1062,10 @@ internal class PhotoEditorState(
         history = history.record(scene, next)
         scene = next
         val changed = history !== previousHistory
-        if (changed) queueCompletedChange()
+        if (changed) {
+            queueCompletedChange()
+            recordProductDiagnostic(ProductEditorDiagnosticBuffer.Event.DIMENSION_CHANGED)
+        }
         return changed
     }
 

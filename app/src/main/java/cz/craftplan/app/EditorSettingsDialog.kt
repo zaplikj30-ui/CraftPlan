@@ -17,6 +17,10 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -28,6 +32,7 @@ import androidx.compose.ui.window.DialogProperties
 // Keep the editor mounted while settings are open. Only app preferences change.
 @Composable
 internal fun EditorSettingsDialog(state: PhotoEditorState, onDismiss: () -> Unit) {
+    var diagnosticHistoryOpen by rememberSaveable { mutableStateOf(false) }
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
             Box(Modifier.fillMaxSize().safeDrawingPadding()) {
@@ -39,6 +44,28 @@ internal fun EditorSettingsDialog(state: PhotoEditorState, onDismiss: () -> Unit
                         TextButton(onClick = onDismiss) { Text(stringResource(R.string.dimension_move_done)) }
                     }
                     Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+                        Row(
+                            Modifier.fillMaxWidth().toggleable(
+                                value = state.productDiagnosticsEnabled,
+                                role = Role.Switch,
+                                onValueChange = state::updateProductDiagnosticsEnabled,
+                            ).padding(vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(16.dp),
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(stringResource(R.string.product_diagnostics_title),
+                                    style = MaterialTheme.typography.bodyLarge)
+                                Text(stringResource(if (state.productDiagnosticsFaulted)
+                                    R.string.product_diagnostics_fault else R.string.product_diagnostics_detail),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    style = MaterialTheme.typography.bodyMedium)
+                            }
+                            Switch(checked = state.productDiagnosticsEnabled, onCheckedChange = null)
+                        }
+                        TextButton(onClick = { diagnosticHistoryOpen = true }) {
+                            Text(stringResource(R.string.product_diagnostics_history))
+                        }
                         Text(stringResource(R.string.camera_settings_section),
                             Modifier.padding(top = 16.dp, bottom = 8.dp),
                             color = MaterialTheme.colorScheme.primary,
@@ -82,25 +109,6 @@ internal fun EditorSettingsDialog(state: PhotoEditorState, onDismiss: () -> Unit
                             }
                             Switch(checked = state.toolbarHintsEnabled, onCheckedChange = null)
                         }
-                        Row(
-                            Modifier.fillMaxWidth().toggleable(
-                                value = state.productDiagnosticsEnabled,
-                                role = Role.Switch,
-                                onValueChange = state::updateProductDiagnosticsEnabled,
-                            ).padding(vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(16.dp),
-                        ) {
-                            Column(Modifier.weight(1f)) {
-                                Text(stringResource(R.string.product_diagnostics_title),
-                                    style = MaterialTheme.typography.bodyLarge)
-                                Text(stringResource(if (state.productDiagnosticsFaulted)
-                                    R.string.product_diagnostics_fault else R.string.product_diagnostics_detail),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    style = MaterialTheme.typography.bodyMedium)
-                            }
-                            Switch(checked = state.productDiagnosticsEnabled, onCheckedChange = null)
-                        }
                         if (BuildConfig.ENABLE_STRESS_TOOLS) TestToolsSettings(state)
                         Text(
                             stringResource(R.string.editor_settings_toolbar_section),
@@ -118,5 +126,8 @@ internal fun EditorSettingsDialog(state: PhotoEditorState, onDismiss: () -> Unit
                 }
             }
         }
+    }
+    if (diagnosticHistoryOpen) {
+        ProductDiagnosticHistoryDialog(state) { diagnosticHistoryOpen = false }
     }
 }
