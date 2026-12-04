@@ -130,7 +130,10 @@ internal class PortableBackupStore(
                 }
                 output.fd.sync()
             }
-            val cut = PortableBackupArchive.read(file) { photo, bytes ->
+            val cut = PortableBackupArchive.readForRestore(file, beforeStagingMedia = {
+                context.ensureActive()
+                requireRestoreSpace(it)
+            }) { photo, bytes ->
                 context.ensureActive()
                 verifyPhoto(photo, bytes)
                 val privateFile = File(stage, photo.mediaId.toString())
@@ -140,14 +143,20 @@ internal class PortableBackupStore(
                     output.fd.sync()
                 }
             }
+            // The archive is closed and every byte required for publication
+            // was independently validated and synced in this private stage.
+            // Release only our own received ZIP before allocating final media;
+            // this neither edits the source document nor relaxes rollback.
+            context.ensureActive()
+            Files.delete(file.toPath())
+
             // Android's sandbox disallows the desktop NIO file-store query.
             // Query this app-private path using StatFs, as photo import does.
             // Actual writes and rollback still cover quota and concurrent allocations.
             val remaining = media.keys.sumOf { it.size.toLong() } +
                 cut.documents.sumOf { document -> document.revisions.sumOf { it.snapshot.size.toLong() } } +
                 cut.copyOperations.sumOf { OrganizationPhotoCopyIntentCodec.encode(it.intent).size.toLong() }
-            val available = availableBytes?.invoke() ?: StatFs(directory.absolutePath).availableBytes
-            if (remaining > available) throw PhotoSpaceUnavailable()
+            requireRestoreSpace(remaining)
 
             try {
                 transactions.write {
@@ -226,6 +235,13 @@ internal class PortableBackupStore(
             file.delete()
             stage.delete()
         }
+    }
+
+    // A lower bound, not a reservation: block allocation, quotas and
+    // concurrent writers are still covered by the existing write/rollback path.
+    private fun requireRestoreSpace(requiredPayload: Long) {
+        val available = availableBytes?.invoke() ?: StatFs(directory.absolutePath).availableBytes
+        if (requiredPayload > available) throw PhotoSpaceUnavailable()
     }
 
     private fun store(photo: StoredPhoto, load: () -> ByteArray = { error("Missing staged photo") }) =

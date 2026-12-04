@@ -923,11 +923,35 @@ class StorageRuntimeQaTest {
             val invalid = archive.readBytes().let { it.copyOf(it.size - 1) }
             assertTrue(runCatching { backup.restoreClean(invalid.inputStream()) }.exceptionOrNull() is InvalidPortableBackup)
             assertFalse(db.backupCatalog().hasNonSyntheticWork())
-            val noSpace = target.backupStore(db, imports, available = { 0L })
-            val full = archive.inputStream().use { runCatching { noSpace.restoreClean(it) } }.exceptionOrNull()
+            var earlyChecks = 0
+            val noSpace = target.backupStore(db, imports, available = {
+                earlyChecks++
+                assertEquals(listOf("incoming.zip"), target.restoreStageNames())
+                0L
+            })
+            val full = archive.inputStream().use { runCatching { noSpace.restoreClean(it) }.exceptionOrNull() }
             assertTrue(full.toString(), full is PhotoSpaceUnavailable)
+            assertEquals(1, earlyChecks)
             assertFalse(db.backupCatalog().hasNonSyntheticWork())
             assertFalse(target.hasRestoredMedia())
+            assertTrue(target.restoreStageNames().isEmpty())
+
+            val stageChecks = mutableListOf<List<String>>()
+            val outOfSpaceAtPublication = target.backupStore(db, imports, available = {
+                stageChecks += target.restoreStageNames()
+                if (stageChecks.size == 1) Long.MAX_VALUE else 0L
+            })
+            val laterFull = archive.inputStream().use {
+                runCatching { outOfSpaceAtPublication.restoreClean(it) }.exceptionOrNull()
+            }
+            assertTrue(laterFull.toString(), laterFull is PhotoSpaceUnavailable)
+            assertEquals(2, stageChecks.size)
+            assertEquals(listOf("incoming.zip"), stageChecks.first())
+            assertEquals(2, stageChecks.last().size)
+            assertFalse("incoming.zip" in stageChecks.last())
+            assertFalse(db.backupCatalog().hasNonSyntheticWork())
+            assertFalse(target.hasRestoredMedia())
+            assertTrue(target.restoreStageNames().isEmpty())
             db.command("""CREATE TRIGGER reject_backup_placement BEFORE INSERT ON photo_placement
                 BEGIN SELECT RAISE(ABORT, 'qa rejects restored placement'); END""")
             val failure = archive.inputStream().use { runCatching { backup.restoreClean(it) } }.exceptionOrNull()
@@ -1180,6 +1204,10 @@ class StorageRuntimeQaTest {
             assertNull(db.documents().operation(attempted.operationId))
             assertNull(db.documents().revision(attempted.targetId))
         }
+
+        fun restoreStageNames(): List<String> = directory.listFiles().orEmpty()
+            .filter { it.isDirectory && it.name.startsWith(".craftplan-restore-") }
+            .flatMap { it.list().orEmpty().toList() }.sorted()
 
         fun hasRestoredMedia(): Boolean = checkNotNull(directory.list()).any { it.startsWith("photo-") }
 

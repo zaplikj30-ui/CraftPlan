@@ -91,8 +91,18 @@ internal object PortableBackupArchive {
     internal fun readZip64Candidate(file: File, stageMedia: (StoredPhoto, ByteArray) -> Unit = { _, _ -> }): BackupCut =
         readWithDirectoryPolicy(file, allowZip64 = true, stageMedia)
 
+    /** Bound workspace admission before loading the first photo. This lower
+     * bound comes from the checked catalog and matching ZIP entry sizes, not a
+     * provider's reported file length. Media still need full validation. */
+    internal fun readForRestore(
+        file: File,
+        beforeStagingMedia: (Long) -> Unit,
+        stageMedia: (StoredPhoto, ByteArray) -> Unit,
+    ): BackupCut = readWithDirectoryPolicy(file, allowZip64 = false, stageMedia, beforeStagingMedia)
+
     private fun readWithDirectoryPolicy(
         file: File, allowZip64: Boolean, stageMedia: (StoredPhoto, ByteArray) -> Unit,
+        beforeStagingMedia: (Long) -> Unit = {},
     ): BackupCut {
         try {
             val entryCount = checkZipDirectoryBounds(file, allowZip64)
@@ -113,11 +123,13 @@ internal object PortableBackupArchive {
                 val cut = decode(manifestBytes)
                 val photos = verifyManifest(cut)
                 rejectUnless(byName.keys == (photos.map(::path) + HEADER + MANIFEST_DIGEST).toSet(), "ZIP entries do not match manifest")
-                rejectUnless(photos.sumOf { it.size.toLong() } <= MAX_BACKUP_FILE_BYTES, "Archive size limit")
+                val mediaBytes = photos.sumOf { it.size.toLong() }
+                rejectUnless(mediaBytes <= MAX_BACKUP_FILE_BYTES, "Archive size limit")
+                rejectUnless(photos.all { byName.getValue(path(it)).size == it.size.toLong() },
+                    "Declared photo length differs")
+                beforeStagingMedia(mediaBytes)
                 for (photo in photos) {
-                    val entry = byName.getValue(path(photo))
-                    rejectUnless(entry.size == photo.size.toLong(), "Declared photo length differs")
-                    val bytes = zip.readExact(entry, photo.size)
+                    val bytes = zip.readExact(byName.getValue(path(photo)), photo.size)
                     checkMedia(photo, bytes)
                     stageMedia(photo, bytes)
                 }

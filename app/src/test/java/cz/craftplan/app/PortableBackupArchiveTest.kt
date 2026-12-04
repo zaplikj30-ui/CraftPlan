@@ -115,6 +115,29 @@ class PortableBackupArchiveTest {
     }
 
     @Test
+    fun restoreChecksDeclaredMediaSizeBeforePassingAnyPhotoToStaging() {
+        val source = cut()
+        val file = folder.newFile()
+        PortableBackupArchive.write(file, source) { sample }
+        val shortage = IllegalStateException("Test capacity refusal")
+        val reported = mutableListOf<Long>()
+        var staged = 0
+        val error = assertThrows(IllegalStateException::class.java) {
+            PortableBackupArchive.readForRestore(file, beforeStagingMedia = {
+                reported += it
+                throw shortage
+            }) { _, _ -> staged++ }
+        }
+        assertSame(shortage, error)
+        assertEquals(listOf(2L * sample.size), reported)
+        assertEquals(0, staged)
+        val restored = PortableBackupArchive.readForRestore(file, beforeStagingMedia = { reported += it }) { _, _ -> staged++ }
+        assertEquals(source.snapshotCutId, restored.snapshotCutId)
+        assertEquals(2, staged)
+        assertEquals(listOf(2L * sample.size, 2L * sample.size), reported)
+    }
+
+    @Test
     fun roundTripRetainsActualMediaAndEveryRevision() {
         val cut = cut()
         val file = folder.newFile()
