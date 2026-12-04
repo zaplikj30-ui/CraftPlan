@@ -2,6 +2,13 @@
 
 ## Aktuální stav a další krok
 
+### M1 – podepsané testovací APK 257 a aktualizace telefonu (4. 12. 2026)
+
+- **Android QA PASS 5/5** na [4796dfe](https://github.com/zaplikj30-ui/CraftPlan/actions/runs/47332280543): PNG originál a kotvy po opětovném otevření, redukované PNG, otočení a zrcadlení PNG, záchranná kopie a prokázaný neutrální HEIF versus kolekce. [Android QA série PASS 4/4](https://github.com/zaplikj30-ui/CraftPlan/actions/runs/47329394050). Rozšířené varianty HEIF s transformacemi se nepovažují za podporované.
+- [Podepsané APK 257](https://github.com/zaplikj30-ui/CraftPlan/actions/runs/47333657645), zdroj `f6b12df3266b73dd214ba24e4deb370fb0b22d8b`, stejný strom jako Android QA `15c8fcd2f53fd9349d78d10a101973f2a65b7e51`. PASS JVM/lint/sestavení; ověřen hash archivu a APK `dfc4c485b8a66b5d46ad02a5a48ba9353113b7f780a7d15146e7645489bf21ce`, podpis shodný s APK 252 a manifest `cz.craftplan.app` s `versionCode 1257`.
+- **Aktualizace Samsung Galaxy S24 Ultra PASS:** přenos přímo do dočasného souboru v telefonu, ověřen SHA-256 před instalací, výměna aplikace bez odinstalace a čištění dat, Package Manager potvrdil 1252 → 1257; dočasný APK v telefonu odstraněn a na uživatelův Windows nebyl zapisován archiv ani APK. Bez veřejného vydání.
+- **M1 zůstává otevřené.** Instalace není ověření praktického toku. Čeká fyzický smoke test nového sestavení a porovnání režie F39 vypnuto/zapnuto; skutečný tablet/S Pen pro UX-102 není potvrzen, stejně jako fyzický výpadek napájení. Nedostatky důkazu neoznačovat za PASS.
+
 ### M1 – ochrana orientace rozšířeného importu po review (4. 12. 2026)
 
 - Nezávislé review revize [11b45c7](https://github.com/zaplikj30-ui/CraftPlan/commit/11b45c72b4081a01c375f408b38b7441a99e10c1) prokázalo nedostatečnou stabilitu kotev při změně dekodéru PNG a chybějící potvrzení neutrální orientace HEIF. Zároveň našlo chybný úklid při nejasné klasifikaci HEIF a záchranný náhled samostatné kopie omezený na JPEG. APK s tímto rozšířením nebylo vydáno ani instalováno.
