@@ -22,6 +22,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -61,11 +62,11 @@ internal fun OrganizationHome(
     var menu by rememberSaveable { mutableStateOf(false) }
     var galleryMenu by rememberSaveable { mutableStateOf(false) }
     val viewMode = state.organizationViewMode
-    var gallery by rememberSaveable { mutableStateOf<String?>(null) }
+    var gallery by rememberSaveable { mutableStateOf<GallerySource?>(null) }
     var tools by rememberSaveable { mutableStateOf(false) }
     var settings by rememberSaveable { mutableStateOf(false) }
     var backupSettings by rememberSaveable { mutableStateOf(false) }
-    var photoSettings by rememberSaveable { mutableStateOf(false) }
+    var photoSettings by rememberSaveable { mutableStateOf<PhotoSettingsEntry?>(null) }
     var selectCustomer by rememberSaveable { mutableStateOf(false) }
     var formKind by rememberSaveable { mutableStateOf<OrganizationKind?>(null) }
     var formParent by rememberSaveable { mutableStateOf<String?>(null) }
@@ -74,8 +75,8 @@ internal fun OrganizationHome(
     var customerDraft by rememberSaveable { mutableStateOf<ArrayList<String>?>(null) }
 
     val candidates = when {
-        gallery == "all" -> state.importedPhotos.confirmed
-        gallery == "loose" -> state.importedPhotos.inOrganization(null)
+        gallery == GallerySource.ALL -> state.importedPhotos.confirmed
+        gallery == GallerySource.DRAFTS -> state.importedPhotos.inOrganization(null)
         navigating && current == null -> emptyList()
         else -> state.importedPhotos.inOrganization(current?.id)
     }
@@ -119,20 +120,45 @@ internal fun OrganizationHome(
         formId = UUID.randomUUID().toString()
         formKind = kind
     }
+    fun openGallerySource(source: GallerySource) {
+        if (source == gallery) return
+        if (source == GallerySource.JOBS) state.showCustomers()
+        else if (gallery == GallerySource.JOBS) state.restoreOrganizationLocation(false, null)
+        gallery = source
+        galleryMenu = false
+    }
+
     fun back() {
-        if (gallery != null) gallery = null else state.backFromOrganization()
+        when {
+            gallery == GallerySource.JOBS && state.organizationNodeId != null -> state.backFromOrganization()
+            gallery != null -> {
+                if (gallery == GallerySource.JOBS) state.restoreOrganizationLocation(false, null)
+                gallery = null
+                galleryMenu = false
+            }
+            else -> state.backFromOrganization()
+        }
     }
 
     BackHandler(enabled = (navigating || gallery != null || inSelection) && canNavigate) {
         if (inSelection) selectedIds = emptySet() else back()
     }
-    if (settings) EditorSettingsDialog(state, onOpenBackup = if (BuildConfig.ENABLE_STRESS_TOOLS) {
-        { settings = false; backupSettings = true }
-    } else null) { settings = false }
+    if (settings) EditorSettingsDialog(
+        state, onOpenBackup = if (BuildConfig.ENABLE_STRESS_TOOLS) {
+            { settings = false; backupSettings = true }
+        } else null,
+        onOpenPhotoSettings = { settings = false; photoSettings = PhotoSettingsEntry.SETTINGS },
+        onDismiss = { settings = false },
+    )
     if (backupSettings && BuildConfig.ENABLE_STRESS_TOOLS) {
         PortableBackupDialog(state.portableBackup) { backupSettings = false; settings = true }
     }
-    if (photoSettings) OrganizationPhotoSettings(state) { photoSettings = false }
+    photoSettings?.let { entry ->
+        OrganizationPhotoSettings(state) {
+            photoSettings = null
+            settings = entry == PhotoSettingsEntry.SETTINGS
+        }
+    }
     if (selectCustomer) {
         AlertDialog(
             onDismissRequest = { selectCustomer = false },
@@ -195,8 +221,6 @@ internal fun OrganizationHome(
                     DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                         DropdownMenuItem(text = { Text(stringResource(R.string.editor_settings)) },
                             onClick = { menu = false; settings = true })
-                        DropdownMenuItem(text = { Text(stringResource(R.string.photo_settings_section)) },
-                            onClick = { menu = false; photoSettings = true })
                         if (BuildConfig.ENABLE_STRESS_TOOLS) {
                             DropdownMenuItem(text = { Text(stringResource(R.string.home_tools_open)) },
                                 onClick = { menu = false; tools = !tools })
@@ -210,9 +234,8 @@ internal fun OrganizationHome(
             }
             Text(
                 when {
-                    gallery == "all" -> stringResource(R.string.organization_all_photos)
-                    gallery == "loose" -> stringResource(R.string.organization_drafts)
                     current != null -> nodeLabel(current)
+                    gallery != null -> stringResource(R.string.organization_gallery)
                     navigating -> stringResource(R.string.organization_jobs)
                     else -> stringResource(R.string.app_name)
                 }, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge,
@@ -220,17 +243,22 @@ internal fun OrganizationHome(
             )
             OrganizationViewMenu(viewMode, canNavigate, state::chooseOrganizationViewMode)
             if (root && gallery == null) {
-                Box {
-                    IconButton(onClick = { galleryMenu = true }, enabled = canNavigate) {
-                        Icon(painterResource(R.drawable.ic_home_gallery), stringResource(R.string.organization_gallery))
-                    }
-                    DropdownMenu(expanded = galleryMenu, onDismissRequest = { galleryMenu = false }) {
-                        DropdownMenuItem(text = { Text(stringResource(R.string.organization_drafts)) },
-                            onClick = { galleryMenu = false; gallery = "loose" })
-                        DropdownMenuItem(text = { Text(stringResource(R.string.organization_jobs_folders)) },
-                            onClick = { galleryMenu = false; state.showCustomers() })
-                        DropdownMenuItem(text = { Text(stringResource(R.string.organization_all_photos)) },
-                            onClick = { galleryMenu = false; gallery = "all" })
+                IconButton(onClick = { openGallerySource(GallerySource.ALL) }, enabled = canNavigate) {
+                    Icon(painterResource(R.drawable.ic_home_gallery), stringResource(R.string.organization_gallery))
+                }
+            }
+        }
+        if (!inSelection) gallery?.let { source ->
+            Box {
+                OutlinedButton(onClick = { galleryMenu = true }, enabled = canNavigate) {
+                    Text(stringResource(R.string.organization_gallery_show, stringResource(source.label)))
+                }
+                DropdownMenu(expanded = galleryMenu && canNavigate, onDismissRequest = { galleryMenu = false }) {
+                    for (option in GallerySource.entries) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(option.label)) },
+                            onClick = { galleryMenu = false; openGallerySource(option) },
+                        )
                     }
                 }
             }
@@ -246,7 +274,7 @@ internal fun OrganizationHome(
             Text(stringResource(R.string.document_open_failed))
             Text(stringResource(R.string.document_storage_diagnostic, code))
         }
-        val children = if (!navigating || gallery != null) emptyList()
+        val children = if (!navigating || (gallery != null && gallery != GallerySource.JOBS)) emptyList()
             else if (!locationReady) emptyList() else nodes.orEmpty().filter { it.parentId == current?.id }
         var listLayoutRecorded by remember(state.photoListStatus, state.diagnosticsRecording) { mutableStateOf(false) }
         LazyVerticalGrid(
@@ -288,7 +316,7 @@ internal fun OrganizationHome(
                     icon = R.drawable.ic_organization_folder)
             }
             val listReady = state.photoListStatus == PhotoListStatus.READY
-            if (listReady && (root || current != null || gallery != null)) {
+            if (listReady && (root || current != null)) {
                 if (current?.kind == OrganizationKind.CUSTOMER && candidates.isNotEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
                     Text(stringResource(R.string.organization_unassigned), style = MaterialTheme.typography.titleMedium)
                 }
@@ -311,9 +339,11 @@ internal fun OrganizationHome(
                 }
             }
         }
+        val hasAddDestination = current != null || (root && gallery == null)
         PhotoImportControls(
             state, onCapture, onBuiltInCapture, onCameraSeries, onStopCameraWait, current,
-            contextReady = gallery == null && !backupSettings && !inSelection && (root || current != null),
+            contextReady = hasAddDestination && !settings && !backupSettings &&
+                photoSettings == null && !inSelection,
             onNewNode = { action ->
                 when {
                     action == OrganizationAction.FOLDER && current != null -> create(OrganizationKind.FOLDER, current.id)
@@ -322,11 +352,20 @@ internal fun OrganizationHome(
                     action == OrganizationAction.JOB -> selectCustomer = true
                 }
             },
-            onPhotoSettings = { photoSettings = true },
+            onPhotoSettings = { photoSettings = PhotoSettingsEntry.ADD },
             modifier = Modifier.fillMaxWidth(),
-            allowAutomaticRecovery = !backupSettings && !inSelection,
+            allowAutomaticRecovery = root && gallery == null && !settings && !backupSettings &&
+                photoSettings == null && !inSelection,
         )
     }
+}
+
+private enum class PhotoSettingsEntry { ADD, SETTINGS }
+
+private enum class GallerySource(val label: Int) {
+    ALL(R.string.organization_all_photos),
+    DRAFTS(R.string.organization_drafts),
+    JOBS(R.string.organization_jobs_folders),
 }
 
 @Composable
@@ -382,7 +421,7 @@ private fun OrganizationForm(
 private fun OrganizationPhotoSettings(state: PhotoEditorState, onDismiss: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.photo_settings_section)) },
+        title = { Text(stringResource(R.string.organization_photo_settings)) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 CameraOptions(state.photoCamera, state::choosePhotoCamera)

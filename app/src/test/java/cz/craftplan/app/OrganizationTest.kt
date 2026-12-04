@@ -32,6 +32,15 @@ class OrganizationTest {
     }
 
     @Test
+    fun addMenuKeepsPrimaryActionsInOrderAndOnlyOffersValidCreation() {
+        val acquisition = listOf(OrganizationAction.SHOOT, OrganizationAction.SERIES, OrganizationAction.IMPORT)
+        assertEquals(acquisition + OrganizationAction.JOB, organizationActions(null))
+        assertEquals(acquisition + OrganizationAction.JOB, organizationActions(OrganizationKind.CUSTOMER))
+        assertEquals(acquisition + OrganizationAction.FOLDER, organizationActions(OrganizationKind.JOB))
+        assertEquals(acquisition + OrganizationAction.FOLDER, organizationActions(OrganizationKind.FOLDER))
+    }
+
+    @Test
     fun hierarchyDoesNotAcceptJobsUnderTheWrongKindOrOrphanFolders() {
         val (customer, job, folder) = OrganizationKind.entries
         val allowed = mapOf(customer to setOf(null), job to setOf(customer), folder to setOf(job, folder))

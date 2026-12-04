@@ -312,7 +312,7 @@ internal fun PhotoImportControls(
                         DropdownMenuItem(text = { Text(stringResource(action.label)) },
                             onClick = { addMenu = false; runAction(action) })
                     }
-                    DropdownMenuItem(text = { Text(stringResource(R.string.photo_settings_section)) },
+                    DropdownMenuItem(text = { Text(stringResource(R.string.organization_photo_settings)) },
                         leadingIcon = {
                             Icon(painterResource(R.drawable.ic_photo_settings), contentDescription = null)
                         },

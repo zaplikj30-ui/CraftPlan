@@ -34,7 +34,8 @@ import androidx.compose.ui.window.DialogProperties
 // Keep the editor mounted while settings are open. Only app preferences change.
 @Composable
 internal fun EditorSettingsDialog(
-    state: PhotoEditorState, onOpenBackup: (() -> Unit)? = null, onDismiss: () -> Unit,
+    state: PhotoEditorState, onOpenBackup: (() -> Unit)? = null,
+    onOpenPhotoSettings: (() -> Unit)? = null, onDismiss: () -> Unit,
 ) {
     var diagnosticHistoryOpen by rememberSaveable { mutableStateOf(false) }
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
@@ -48,6 +49,11 @@ internal fun EditorSettingsDialog(
                         TextButton(onClick = onDismiss) { Text(stringResource(R.string.dimension_move_done)) }
                     }
                     Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+                        if (onOpenPhotoSettings != null) {
+                            TextButton(onClick = onOpenPhotoSettings) {
+                                Text(stringResource(R.string.organization_photo_settings))
+                            }
+                        }
                         if (onOpenBackup != null) {
                             TextButton(onClick = onOpenBackup) { Text(stringResource(R.string.backup_settings)) }
                         }
@@ -89,27 +95,29 @@ internal fun EditorSettingsDialog(
                             color = MaterialTheme.colorScheme.primary,
                             style = MaterialTheme.typography.titleSmall)
                         CameraPreviewSetting(state)
-                        Text(stringResource(R.string.photo_settings_section),
-                            Modifier.padding(top = 16.dp, bottom = 8.dp),
-                            color = MaterialTheme.colorScheme.primary,
-                            style = MaterialTheme.typography.titleSmall)
-                        Column(
-                            modifier = Modifier.semantics { testTagsAsResourceId = BuildConfig.ENABLE_STRESS_TOOLS },
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            for (forCamera in listOf(true, false)) {
-                                val label = stringResource(if (forCamera) R.string.photo_quality_camera_default
-                                    else R.string.photo_quality_import_default)
-                                val current = if (forCamera) state.photoQualityPreferences.camera
-                                    else state.photoQualityPreferences.imported
-                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
-                                    PhotoQualityPicker(current, enabled = true,
-                                        select = { state.setDefaultPhotoQuality(forCamera, it) }, label = label,
-                                        buttonTestTag = if (!BuildConfig.ENABLE_STRESS_TOOLS) null
-                                            else if (forCamera) "settings_camera_quality" else "settings_import_quality",
-                                    )
+                        if (onOpenPhotoSettings == null) {
+                            Text(stringResource(R.string.photo_settings_section),
+                                Modifier.padding(top = 16.dp, bottom = 8.dp),
+                                color = MaterialTheme.colorScheme.primary,
+                                style = MaterialTheme.typography.titleSmall)
+                            Column(
+                                modifier = Modifier.semantics { testTagsAsResourceId = BuildConfig.ENABLE_STRESS_TOOLS },
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                for (forCamera in listOf(true, false)) {
+                                    val label = stringResource(if (forCamera) R.string.photo_quality_camera_default
+                                        else R.string.photo_quality_import_default)
+                                    val current = if (forCamera) state.photoQualityPreferences.camera
+                                        else state.photoQualityPreferences.imported
+                                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+                                        PhotoQualityPicker(current, enabled = true,
+                                            select = { state.setDefaultPhotoQuality(forCamera, it) }, label = label,
+                                            buttonTestTag = if (!BuildConfig.ENABLE_STRESS_TOOLS) null
+                                                else if (forCamera) "settings_camera_quality" else "settings_import_quality",
+                                        )
+                                    }
                                 }
                             }
                         }

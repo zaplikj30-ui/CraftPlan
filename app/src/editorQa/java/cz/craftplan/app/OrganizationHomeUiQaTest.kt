@@ -1,0 +1,117 @@
+package cz.craftplan.app
+
+import android.content.Intent
+import android.graphics.Rect
+import android.os.Build
+import android.os.SystemClock
+import android.view.accessibility.AccessibilityNodeInfo
+import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class OrganizationHomeUiQaTest {
+    @Test
+    fun homeControlsAndBothPhotoSettingsRoutes() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val app = instrumentation.targetContext
+        val args = InstrumentationRegistry.getArguments()
+        check(BuildConfig.DEBUG && BuildConfig.ENABLE_STRESS_TOOLS)
+        check(
+            (args.getString("craftplanDisposableQa") == "true" && Build.HARDWARE in setOf("ranchu", "goldfish")) ||
+                (args.getString("craftplanIsolatedTabletQa") == "true" && app.packageName == "cz.craftplan.app.m2qa"),
+        )
+        val activity = instrumentation.startActivitySync(Intent(app, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        try {
+            fun findLabel(label: String, byDescription: Boolean = false): AccessibilityNodeInfo? {
+                val automation = instrumentation.uiAutomation
+                if (Build.VERSION.SDK_INT >= 34) automation.clearCache()
+                val root = automation.rootInActiveWindow ?: return null
+                val queue = ArrayDeque<AccessibilityNodeInfo>().apply { add(root) }
+                while (queue.isNotEmpty()) {
+                    val node = queue.removeFirst()
+                    if (!node.refresh()) continue
+                    val text = if (byDescription) node.contentDescription else node.text
+                    if (node.isVisibleToUser && node.packageName?.toString() == app.packageName && text?.toString() == label) {
+                        return node
+                    }
+                    for (n in 0 until node.childCount) node.getChild(n)?.let(queue::add)
+                }
+                return null
+            }
+            fun waitFor(label: String, condition: () -> Boolean) {
+                val deadline = SystemClock.uptimeMillis() + 8_000
+                while (SystemClock.uptimeMillis() < deadline) {
+                    if (condition()) return
+                    SystemClock.sleep(120)
+                }
+                error("Timed out: " + label)
+            }
+            fun awaitLabel(label: String, byDescription: Boolean = false): AccessibilityNodeInfo {
+                var node: AccessibilityNodeInfo? = null
+                waitFor(label) { findLabel(label, byDescription).also { node = it } != null }
+                return checkNotNull(node)
+            }
+            fun await(id: Int, byDescription: Boolean = false) = awaitLabel(app.getString(id), byDescription)
+            fun clickLabel(label: String, byDescription: Boolean = false) = waitFor(label) {
+                var node = findLabel(label, byDescription) ?: return@waitFor false
+                while (!node.isClickable) node = node.parent ?: return@waitFor false
+                node.isEnabled && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            }
+            fun click(id: Int, byDescription: Boolean = false) = clickLabel(app.getString(id), byDescription)
+            fun source(id: Int) = app.getString(R.string.organization_gallery_show, app.getString(id))
+            fun bounds(id: Int, byDescription: Boolean = false) = Rect().also {
+                await(id, byDescription).getBoundsInScreen(it)
+            }
+            fun checkPhotoSettings() {
+                await(R.string.organization_photo_settings)
+                await(R.string.photo_quality_camera_default)
+                await(R.string.photo_quality_import_default)
+                await(R.string.photo_camera_craftplan)
+                await(R.string.photo_camera_phone)
+            }
+            val menu = bounds(R.string.organization_menu, byDescription = true)
+            val gallery = bounds(R.string.organization_gallery, byDescription = true)
+            val add = bounds(R.string.organization_add)
+            val repeat = bounds(R.string.organization_repeat)
+            assertTrue(menu.right < gallery.left)
+            assertTrue(bounds(R.string.organization_jobs).bottom <= bounds(R.string.organization_drafts).top)
+            assertTrue(add.right < repeat.left && add.centerY() == repeat.centerY())
+            assertTrue(add.top > bounds(R.string.organization_drafts).bottom)
+
+            click(R.string.organization_add)
+            await(R.string.photo_camera_shoot)
+            await(R.string.photo_camera_series_start)
+            await(R.string.import_photo)
+            await(R.string.organization_new_job)
+            click(R.string.organization_photo_settings)
+            checkPhotoSettings()
+            click(android.R.string.ok)
+            await(R.string.organization_add)
+
+            click(R.string.organization_menu, byDescription = true)
+            click(R.string.editor_settings)
+            await(R.string.backup_settings)
+            click(R.string.organization_photo_settings)
+            checkPhotoSettings()
+            click(android.R.string.ok)
+            await(R.string.backup_settings)
+            click(R.string.dimension_move_done)
+
+            click(R.string.organization_gallery, byDescription = true)
+            await(R.string.organization_gallery)
+            clickLabel(source(R.string.organization_all_photos))
+            click(R.string.organization_drafts)
+            awaitLabel(source(R.string.organization_drafts))
+            clickLabel(source(R.string.organization_drafts))
+            click(R.string.organization_jobs_folders)
+            awaitLabel(source(R.string.organization_jobs_folders))
+            await(R.string.organization_new_customer)
+            click(R.string.organization_back)
+            await(R.string.organization_jobs)
+        } finally {
+            instrumentation.runOnMainSync { activity.finish() }
+            instrumentation.waitForIdleSync()
+        }
+    }
+}
