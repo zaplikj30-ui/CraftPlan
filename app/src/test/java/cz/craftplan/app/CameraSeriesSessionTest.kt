@@ -39,5 +39,23 @@ class CameraSeriesSessionTest {
         assertTrue(original.confirm(retake))
     }
 
+    @Test
+    fun retryRetainsTheFirstChoiceOnlyForTheCurrentAttempt() {
+        val series = CameraSeriesSession(PhotoCamera.PHONE)
+        val finishing = id()
+        val replacement = id()
+        series.bind(finishing)
+        assertNull(series.saveIntent(replacement, true))
+        assertEquals(false, series.saveIntent(finishing, false))
+        assertEquals(false, series.saveIntent(finishing, true))
+        series.bind(replacement)
+        assertNull(series.saveIntent(finishing, false))
+        assertEquals(true, series.saveIntent(replacement, true))
+        assertEquals(true, series.saveIntent(replacement, false))
+        assertTrue(series.confirm(replacement))
+        assertNull(series.saveIntent(replacement, true))
+        assertTrue(series.take(PhotoCamera.PHONE))
+    }
+
     private fun id() = PhotoId(UUID.randomUUID().toString())
 }

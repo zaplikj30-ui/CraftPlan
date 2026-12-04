@@ -90,6 +90,30 @@ class CameraSeriesRuntimeQaTest {
     }
 
     @Test
+    fun retryOfSaveAndFinishDoesNotReopenTheCamera() = isolated { fixture ->
+        val state = fixture.newState()
+        val camera = PhotoCamera.PHONE
+        assertTrue(main { state.startCameraSeries(camera) })
+        val id = startCapture(state)
+        val bytes = jpeg(80)
+        deliverPhoto(fixture, state, id, camera, bytes)
+        val displayed = reviewedCandidate(state, id)
+        fixture.rejectPublication(id)
+        main { state.confirmImport(displayed, PhotoConfirmation.EXPLICIT, continueSeries = false) }
+        idle(state, "rejected finish")
+        assertTrue(main { state.retryingPhotoConfirmation })
+        fixture.assertAbsent(id)
+        fixture.clearPublicationFault()
+        // The retry button uses the default continueSeries argument.
+        main { state.confirmImport(displayed, PhotoConfirmation.EXPLICIT) }
+        idle(state, "retried finish")
+        fixture.assertConfirmed(id, bytes)
+        assertNull(main { state.pendingSeriesCamera })
+        assertNull(main { state.cameraSeriesType })
+        assertFalse(main { state.takeSeriesContinuation(camera) })
+    }
+
+    @Test
     fun retakeFailureRetryAndInterruptionProtectConfirmedShots() = isolated { fixture ->
         val state = fixture.newState()
         val camera = PhotoCamera.PHONE

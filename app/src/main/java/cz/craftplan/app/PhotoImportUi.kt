@@ -646,7 +646,8 @@ internal fun PhotoImportControls(
                     }
                 },
                 later = when {
-                    state.seriesCameraReview -> reviewAction(R.string.photo_camera_series_save_finish,
+                    state.seriesCameraReview && !state.retryingPhotoConfirmation ->
+                        reviewAction(R.string.photo_camera_series_save_finish,
                         reviewEnabled && shown != null && !shown.sourceDamaged) {
                         if (shown != null && !shown.sourceDamaged) {
                             state.confirmImport(shown.candidate, PhotoConfirmation.EXPLICIT, continueSeries = false)

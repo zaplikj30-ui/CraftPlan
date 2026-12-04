@@ -667,15 +667,17 @@ internal class PhotoEditorState(
     fun confirmImport(
         displayed: ImportCandidate, confirmation: PhotoConfirmation, continueSeries: Boolean = true,
     ) {
+        if (importBusy || openingPhoto || photo != null) return
         val preview = importPreview?.takeIf { it.candidate == displayed && !it.sourceDamaged } ?: return
         require(confirmation != PhotoConfirmation.AUTOMATIC)
         val source = selectedCaptureSource
         val timing = diagnostics.beginPhotoImportTiming()
         val series = cameraSeries?.takeIf { seriesCameraReview && it.matches(displayed.photoId) }
+        val continueAfterSave = series?.saveIntent(displayed.photoId, continueSeries) ?: continueSeries
         var savedForSeries = false
         runImport(StoragePhase.REVISION_CONFIRM, after = {
             if (savedForSeries && series != null && series === cameraSeries) {
-                if (continueSeries && importDiagnostic == null && series.confirm(displayed.photoId)) readySeries = series
+                if (continueAfterSave && importDiagnostic == null && series.confirm(displayed.photoId)) readySeries = series
                 else stopCameraSeries()
             }
         }, timing = timing) {

@@ -7,13 +7,21 @@ package cz.craftplan.app
 internal class CameraSeriesSession(val camera: PhotoCamera) {
     private var attempt: PhotoId? = null
     private var ready = false
+    private var continueAfterSave: Boolean? = null
 
     fun bind(id: PhotoId) {
         check(!ready)
         attempt = id
+        continueAfterSave = null
     }
 
     fun matches(id: PhotoId) = attempt == id && !ready
+
+    /** First explicit save choice belongs to this attempt and survives a rejected write. */
+    fun saveIntent(id: PhotoId, requestedContinue: Boolean): Boolean? {
+        if (!matches(id)) return null
+        return continueAfterSave ?: requestedContinue.also { continueAfterSave = it }
+    }
 
     fun confirm(id: PhotoId): Boolean {
         if (!matches(id)) return false
