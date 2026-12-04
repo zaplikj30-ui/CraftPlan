@@ -79,3 +79,5 @@ jobs:
           path: emulator-report/
           if-no-files-found: error
           retention-days: 7
+
+# Retry the same isolated scenario with distinct synthetic dimension IDs.
