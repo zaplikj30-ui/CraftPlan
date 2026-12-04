@@ -527,6 +527,57 @@ class StorageRuntimeQaTest {
     }
 
     @Test
+    fun m2GalleryCopySessionReopensLostConfirmationWithoutStartingAgain() = isolated(allowIsolatedM2Tablet = true) {
+        val source = PhotoId(UUID.randomUUID().toString())
+        val original = seedV2Photo(source, schemaVersion = 3)
+        val checkpoint = object : OrganizationCopyCheckpoint {
+            var activeId: UUID? = null
+            override fun read(): UUID? = activeId
+            override fun write(id: UUID?) { activeId = id }
+        }
+        lateinit var destination: String
+        lateinit var operation: UUID
+        withDatabase { db ->
+            val (organization, _) = organizedImports(db)
+            val (_, job) = organization.createJobWithCustomer(
+                UUID.randomUUID().toString(), listOf("Cvičný zákazník", "", ""),
+                UUID.randomUUID().toString(), "Cvičný cíl galerie", "", "",
+            )
+            destination = job.id
+            var barriers = 0
+            val store = copyStore(db, afterDirectorySync = {
+                if (++barriers == 3) throw IOException("QA loses Gallery acknowledgement after commit")
+            })
+            assertTrue(runCatching { store.pin(UUID.randomUUID(), mapOf(source to destination), destination) }
+                .exceptionOrNull() is PhotoCopyConflict)
+            val session = OrganizationCopySession(store, checkpoint) {
+                assertEquals(mapOf(source to null), it)
+            }
+            assertTrue(runCatching { session.start(mapOf(source to null), destination) }
+                .exceptionOrNull() is PhotoCopyNeedsVerification)
+            operation = checkNotNull(checkpoint.read())
+        }
+        withDatabase { db ->
+            val (_, imports) = organizedImports(db)
+            val store = copyStore(db, beforeMedia = { error("Gallery must only verify existing copy") })
+            val session = OrganizationCopySession(store, checkpoint) { error("Existing receipt needs no new source") }
+            assertEquals(operation, session.current()?.receipt?.operationId)
+            session.retry(operation)
+            session.cancel(operation)
+            val target = imports.list().inOrganization(destination).single()
+            assertNotEquals(source, target)
+            val originalAgain = imports.open(source)
+            val copied = imports.open(target)
+            assertEquals(original.snapshot, originalAgain.snapshot)
+            assertArrayEquals(originalAgain.photoBytes, copied.photoBytes)
+            assertEquals(originalAgain.snapshot.dimensions.size, copied.snapshot.dimensions.size)
+            session.acknowledge(operation)
+            assertNull(session.current())
+            assertEquals(2, imports.list().confirmed.size)
+        }
+    }
+
+    @Test
     fun m2ThumbnailIsSmallReadOnlyAndNeverPublishesAnImport() = isolated {
         val oldId = PhotoId(UUID.randomUUID().toString())
         val old = seedV2Photo(oldId)

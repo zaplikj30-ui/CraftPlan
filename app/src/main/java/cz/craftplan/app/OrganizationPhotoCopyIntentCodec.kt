@@ -8,10 +8,11 @@ import java.util.UUID
 
 /** Small versioned request for the future durable journal. No snapshots, files,
  * labels or paths are stored here; it cannot instruct the caller to publish. */
+internal const val ORGANIZATION_COPY_MAX_SOURCES = 2_000
+
 internal object OrganizationPhotoCopyIntentCodec {
     private const val MAGIC = 0x43504349 // CPCI
     private const val VERSION = 1
-    private const val MAX_SOURCES = 2_000
     private const val MAX_BYTES = 512 * 1024
 
     fun encode(intent: OrganizationPhotoCopyIntent): ByteArray {
@@ -40,7 +41,7 @@ internal object OrganizationPhotoCopyIntentCodec {
             require(input.readInt() == MAGIC && input.readInt() == VERSION)
             val operationId = UUID.fromString(input.readUuid())
             val destination = input.readUuid()
-            val n = input.readInt().also { require(it in 1..MAX_SOURCES) }
+            val n = input.readInt().also { require(it in 1..ORGANIZATION_COPY_MAX_SOURCES) }
             val sources = List(n) {
                 PhotoCopySourcePin(
                     DocumentHead(input.readUuid(), input.readUuid(), input.readUuid(), input.readOptionalUuid()),
@@ -54,7 +55,7 @@ internal object OrganizationPhotoCopyIntentCodec {
 
     private fun validate(intent: OrganizationPhotoCopyIntent) {
         requireUuid(intent.destination)
-        require(intent.sources.size in 1..MAX_SOURCES)
+        require(intent.sources.size in 1..ORGANIZATION_COPY_MAX_SOURCES)
         var previousId: String? = null
         for ((head, placement) in intent.sources) {
             requireUuid(head.documentId)

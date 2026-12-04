@@ -58,6 +58,9 @@ internal fun OrganizationHome(
     val canNavigate = !state.portableBackup.busy && !state.organizationBusy && !state.importBusy && !state.openingPhoto &&
         state.captureInFlight == null && state.cameraPreviewId == null && state.importCandidate == null &&
         state.cameraSeriesType == null
+    LaunchedEffect(state, canNavigate, state.organizationCopyChecked) {
+        if (canNavigate && !state.organizationCopyChecked) state.refreshOrganizationCopies()
+    }
     val locationReady = state.organizationNodeId == null || current != null
     var menu by rememberSaveable { mutableStateOf(false) }
     var galleryMenu by rememberSaveable { mutableStateOf(false) }
@@ -95,11 +98,21 @@ internal fun OrganizationHome(
     val inSelection = selected.isNotEmpty()
     var moveDialog by remember(gallery, navigating, state.organizationNodeId) { mutableStateOf(false) }
     var moveFailed by remember(gallery, navigating, state.organizationNodeId) { mutableStateOf(false) }
+    var copyDialog by remember(gallery, navigating, state.organizationNodeId) { mutableStateOf(false) }
+    var copyFailed by remember(gallery, navigating, state.organizationNodeId) { mutableStateOf(false) }
+    var copyStatusDialog by rememberSaveable { mutableStateOf(false) }
+    val copyWork = state.organizationCopyWork
+
+    LaunchedEffect(copyWork) {
+        if (copyWork == null) copyStatusDialog = false
+    }
 
     LaunchedEffect(inSelection) {
         if (!inSelection) {
             moveDialog = false
             moveFailed = false
+            copyDialog = false
+            copyFailed = false
         }
     }
 
@@ -118,6 +131,38 @@ internal fun OrganizationHome(
                 }
             },
         )
+    }
+
+    if (copyDialog && inSelection) {
+        OrganizationMoveDialog(nodes.orEmpty(), selected.size, state.organizationBusy, copyFailed,
+            onDismiss = { if (!state.organizationBusy) { copyDialog = false; copyFailed = false } },
+            onMove = { destination ->
+                state.copyOrganizationPhotos(selected, destination) {
+                    if (state.organizationCopyWork != null) {
+                        copyDialog = false
+                        copyStatusDialog = true
+                        selectedIds = emptySet()
+                    } else {
+                        copyFailed = true
+                    }
+                }
+            },
+            copy = true,
+            canConfirm = state.organizationCopyReady && state.photoListStatus == PhotoListStatus.READY,
+        )
+    }
+
+    if (copyStatusDialog && copyWork != null) {
+        key(copyWork.intent.operationId) {
+            OrganizationCopyStatusDialog(copyWork, nodes.orEmpty(), state.organizationBusy,
+                state.organizationCopyReady, state.organizationCopyActionFailed,
+                onClose = { copyStatusDialog = false },
+                onRefresh = state::refreshOrganizationCopies,
+                onRetry = { state.retryOrganizationCopy(copyWork.intent.operationId) },
+                onCancel = { state.cancelOrganizationCopy(copyWork.intent.operationId) },
+                onAcknowledge = { state.acknowledgeOrganizationCopy(copyWork.intent.operationId) },
+            )
+        }
     }
 
     fun create(kind: OrganizationKind, parentId: String?) {
@@ -216,6 +261,9 @@ internal fun OrganizationHome(
                 onClose = { selectedIds = emptySet() },
                 onSelectAll = { selectedIds = eligible },
                 onMove = { moveFailed = false; moveDialog = true },
+                onCopy = if (state.organizationCopyReady && copyWork == null && !state.organizationCopyCheckFailed) {
+                    { copyFailed = false; copyDialog = true }
+                } else null,
             )
         } else Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             if (root && gallery == null) {
@@ -251,6 +299,20 @@ internal fun OrganizationHome(
                 IconButton(onClick = { openGallerySource(GallerySource.ALL) }, enabled = canNavigate) {
                     Icon(painterResource(R.drawable.ic_home_gallery), stringResource(R.string.organization_gallery))
                 }
+            }
+        }
+        if (copyWork != null) {
+            OutlinedButton(onClick = { copyStatusDialog = true }, enabled = canNavigate) {
+                val label = when {
+                    !state.organizationCopyReady -> R.string.organization_copy_check_failed
+                    copyWork.receipt == null -> R.string.organization_copy_pending
+                    else -> R.string.organization_copy_committed
+                }
+                Text(stringResource(label))
+            }
+        } else if (state.organizationCopyCheckFailed) {
+            TextButton(onClick = state::refreshOrganizationCopies, enabled = canNavigate) {
+                Text(stringResource(R.string.organization_copy_check_failed))
             }
         }
         if (!inSelection) gallery?.let { source ->

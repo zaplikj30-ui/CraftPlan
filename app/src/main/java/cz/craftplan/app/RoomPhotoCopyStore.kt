@@ -107,8 +107,37 @@ internal class RoomPhotoCopyStore(
     private val prepareMedia: (StoredPhoto, StoredPhoto) -> Unit,
     private val syncDatabaseDirectory: () -> Unit,
     private val discardUnpublishedMedia: (StoredPhoto) -> Unit,
-) {
-    suspend fun reserve(intent: OrganizationPhotoCopyIntent) {
+) : OrganizationPhotoCopies {
+    override suspend fun pin(
+        id: UUID, expected: Map<PhotoId, String?>, destination: String,
+    ): OrganizationPhotoCopyIntent = transactions.read {
+        require(expected.isNotEmpty())
+        verifyDestination(destination)
+        val sources = expected.entries.sortedBy { it.key.documentId }.map { (photo, location) ->
+            val pinned = head(photo.documentId) ?: throw PhotoCopyConflict()
+            if (photo == PhotoId.SYNTHETIC_WORKBENCH || pinned.revisionId == null ||
+                organization.placement(photo.documentId) != location ||
+                !catalog.exists(photo.documentId)) throw PhotoCopyConflict()
+            PhotoCopySourcePin(pinned, location)
+        }
+        OrganizationPhotoCopyIntent(id, destination, sources).also { OrganizationPhotoCopyIntentCodec.encode(it) }
+    }
+
+    override suspend fun lookup(id: UUID): OrganizationCopyWork? = transactions.read {
+        val token = id.toString()
+        val row = journal.operation(token) ?: run {
+            if (journal.operationExists(token)) throw PhotoCopyConflict()
+            return@read null
+        }
+        if (row.fingerprint == PHOTO_COPY_CANCELLED) {
+            if (row.intent.isNotEmpty() || journal.origins(token).isNotEmpty()) throw PhotoCopyConflict()
+            return@read null
+        }
+        val intent = row.intentOf(id)
+        OrganizationCopyWork(intent, readReceipt(intent))
+    }
+
+    override suspend fun reserve(intent: OrganizationPhotoCopyIntent) {
         val token = intent.operationId.toString()
         val bytes = OrganizationPhotoCopyIntentCodec.encode(intent)
         transactions.write {
@@ -133,11 +162,13 @@ internal class RoomPhotoCopyStore(
         transactions.read { requireReservation(intent) }
     }
 
-    suspend fun pending(): List<OrganizationPhotoCopyIntent> = transactions.read {
-        journal.pending().map { row -> row.intentOf(UUID.fromString(row.operationId)) }
+    override suspend fun pending(): List<OrganizationPhotoCopyIntent> = transactions.read {
+        val pending = journal.pending()
+        if (pending.isEmpty() && journal.hasPending()) throw PhotoCopyConflict()
+        pending.map { row -> row.intentOf(UUID.fromString(row.operationId)) }
     }
 
-    suspend fun resume(operationId: UUID): PhotoCopyReceipt {
+    override suspend fun resume(operationId: UUID): PhotoCopyReceipt {
         val intent = transactions.read {
             val row = journal.operation(operationId.toString()) ?: throw PhotoCopyConflict()
             row.intentOf(operationId)
@@ -154,7 +185,7 @@ internal class RoomPhotoCopyStore(
             .publish(checkNotNull(plan))
     }
 
-    suspend fun cancel(operationId: UUID): PhotoCopyCancellation {
+    override suspend fun cancel(operationId: UUID): PhotoCopyCancellation {
         val token = operationId.toString()
         val outcome = transactions.write {
             val row = journal.operation(token) ?: run {

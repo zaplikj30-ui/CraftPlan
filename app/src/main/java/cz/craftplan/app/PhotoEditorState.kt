@@ -214,6 +214,89 @@ internal class PhotoEditorState(
         }
     }
 
+    var organizationCopyWork by mutableStateOf<OrganizationCopyWork?>(null)
+        private set
+    var organizationCopyReady by mutableStateOf(false)
+        private set
+    var organizationCopyChecked by mutableStateOf(false)
+        private set
+    var organizationCopyCheckFailed by mutableStateOf(false)
+        private set
+    var organizationCopyActionFailed by mutableStateOf(false)
+        private set
+
+    private fun canInteractWithOrganizationCopies() =
+        !portableBackup.busy && !organizationBusy && !importBusy && !openingPhoto && photo == null &&
+            captureInFlight == null && cameraPreviewId == null && importCandidate == null && cameraSeriesType == null
+
+    fun refreshOrganizationCopies() {
+        runOrganizationCopyAction(refreshPhotos = false, action = {})
+    }
+
+    fun copyOrganizationPhotos(ids: Set<PhotoId>, destination: String, completed: () -> Unit) {
+        if (!organizationCopyReady || organizationCopyWork != null ||
+            photoListStatus != PhotoListStatus.READY || ids.isEmpty()) return
+        val list = importedPhotos
+        if (!list.confirmed.toHashSet().containsAll(ids) || ids.any { it in list.confirmedWithRecoverySources }) {
+            organizationCopyActionFailed = true
+            completed()
+            return
+        }
+        val expected = ids.associateWith { list.placements[it.name] }
+        runOrganizationCopyAction(action = { start(expected, destination) }, completed = completed)
+    }
+
+    fun retryOrganizationCopy(id: UUID) = runOrganizationCopyAction(action = { retry(id) })
+
+    fun cancelOrganizationCopy(id: UUID) = runOrganizationCopyAction(action = { cancel(id) })
+
+    fun acknowledgeOrganizationCopy(id: UUID) =
+        runOrganizationCopyAction(refreshPhotos = false, action = { acknowledge(id) })
+
+    private fun runOrganizationCopyAction(
+        refreshPhotos: Boolean = true,
+        action: suspend OrganizationCopySession.() -> Unit,
+        completed: () -> Unit = {},
+    ) {
+        if (!canInteractWithOrganizationCopies()) return
+        organizationBusy = true
+        organizationCopyActionFailed = false
+        viewModelScope.launch {
+            try {
+                importRefresh?.join()
+                val status = withContext(Dispatchers.IO) {
+                    val session = storage.copies ?: return@withContext null
+                    val actionFailed = try {
+                        session.action()
+                        false
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (_: Exception) {
+                        true
+                    }
+                    val current = session.current()
+                    current to actionFailed
+                }
+                organizationCopyWork = status?.first
+                organizationCopyReady = status != null
+                organizationCopyCheckFailed = false
+                organizationCopyActionFailed = status?.second == true
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                // A failed read must not imply that a copy did not commit.
+                organizationCopyReady = false
+                organizationCopyCheckFailed = true
+                organizationCopyActionFailed = true
+            } finally {
+                organizationCopyChecked = true
+                organizationBusy = false
+            }
+            if (refreshPhotos) refreshImports()
+            completed()
+        }
+    }
+
     private var importRefresh: Job? = null
     private var cameraRecoveryScanned = false
     private var confirmationAttempts by mutableStateOf(emptySet<ImportCandidate>())

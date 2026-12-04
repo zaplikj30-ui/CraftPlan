@@ -11,6 +11,7 @@ import androidx.room3.useWriterConnection
 import androidx.sqlite.async.step
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import java.io.File
+import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 
 internal object AppDocumentStorage {
@@ -24,6 +25,7 @@ internal object AppDocumentStorage {
 internal data class DocumentStorage(
     val synthetic: DocumentRepository, val imports: PhotoImports, val organization: OrganizationStore? = null,
     val backup: PortableBackupStore? = null,
+    val copies: OrganizationCopySession? = null,
 )
 
 private fun openDocumentStorage(context: Context): DocumentStorage {
@@ -56,7 +58,26 @@ private fun openDocumentStorage(context: Context): DocumentStorage {
             else previewStaticImport(candidate, bytes, photo)
         admitted.bitmap.recycle()
     }
-    return DocumentStorage(synthetic, imports, organization, backup)
+    val media = OrganizationPhotoCopyMedia(privateDirectory, sync, rename)
+    val journal = RoomPhotoCopyStore(transactions, database.organization(), database.photoImports(),
+        database.photoCopies(), media::prepare, { sync(privateDirectory) }, media::discardUnpublished)
+    val pendingCopy = context.getSharedPreferences("m2_copy_confirmation", Context.MODE_PRIVATE)
+    val copies = OrganizationCopySession(journal, object : OrganizationCopyCheckpoint {
+        override fun read(): UUID? = pendingCopy.getString("operation", null)?.let(UUID::fromString)
+        override fun write(id: UUID?) {
+            val edit = pendingCopy.edit()
+            if (id == null) edit.remove("operation") else edit.putString("operation", id.toString())
+            if (!edit.commit()) throw PhotoCopyCheckpointUnavailable()
+        }
+    }) { expected ->
+        val fresh = imports.list()
+        val confirmed = fresh.confirmed.toHashSet()
+        val needsRecovery = fresh.confirmedWithRecoverySources.toHashSet()
+        if (expected.any { (id, location) ->
+            id !in confirmed || id in needsRecovery || fresh.placements[id.name] != location
+        }) throw PhotoCopyConflict()
+    }
+    return DocumentStorage(synthetic, imports, organization, backup, copies)
 }
 
 internal fun openDocumentDatabase(context: Context, file: File): DocumentDatabase =

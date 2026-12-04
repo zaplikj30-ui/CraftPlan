@@ -31,7 +31,7 @@ import androidx.compose.ui.unit.dp
 @Composable
 internal fun OrganizationSelectionBar(
     count: Int, available: Int, enabled: Boolean, onClose: () -> Unit,
-    onSelectAll: () -> Unit, onMove: () -> Unit,
+    onSelectAll: () -> Unit, onMove: () -> Unit, onCopy: (() -> Unit)? = null,
 ) {
     var actions by remember { mutableStateOf(false) }
     val actionLabel = stringResource(R.string.organization_selection_actions)
@@ -47,6 +47,10 @@ internal fun OrganizationSelectionBar(
                     onClick = { actions = false; onSelectAll() })
                 DropdownMenuItem(text = { Text(stringResource(R.string.organization_move_photos)) },
                     onClick = { actions = false; onMove() })
+                if (onCopy != null) {
+                    DropdownMenuItem(text = { Text(stringResource(R.string.organization_copy_photos)) },
+                        onClick = { actions = false; onCopy() })
+                }
             }
         }
     }
@@ -55,7 +59,7 @@ internal fun OrganizationSelectionBar(
 @Composable
 internal fun OrganizationMoveDialog(
     nodes: List<OrganizationNode>, count: Int, busy: Boolean, failed: Boolean,
-    onDismiss: () -> Unit, onMove: (String) -> Unit,
+    onDismiss: () -> Unit, onMove: (String) -> Unit, copy: Boolean = false, canConfirm: Boolean = true,
 ) {
     val paths = remember(nodes) { moveDestinationPaths(nodes) }
     val rawLabels = paths.map { path ->
@@ -68,15 +72,19 @@ internal fun OrganizationMoveDialog(
     val labels = rawLabels.associate { (id, label) ->
         id to if (label in duplicates) "$label · $id" else label
     }
+    val title = if (copy) R.string.organization_copy_photos else R.string.organization_move_photos
+    val confirm = if (copy) R.string.organization_copy_confirm else R.string.organization_move_confirm
+    val empty = if (copy) R.string.organization_copy_no_destinations else R.string.organization_move_no_destinations
+    val failure = if (copy) R.string.organization_copy_start_failed else R.string.organization_move_failed
     var destination by remember { mutableStateOf<String?>(null) }
     val current = paths.firstOrNull { it.last().id == destination }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.organization_move_photos)) },
+        title = { Text(stringResource(title)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(stringResource(R.string.organization_selection_count, count))
-                if (paths.isEmpty()) Text(stringResource(R.string.organization_move_no_destinations))
+                if (paths.isEmpty()) Text(stringResource(empty))
                 else LazyColumn(Modifier.heightIn(max = 220.dp)) {
                     items(paths, key = { it.last().id }) { path ->
                         val id = path.last().id
@@ -89,12 +97,13 @@ internal fun OrganizationMoveDialog(
                 if (current != null) {
                     Text(stringResource(R.string.organization_move_destination, labels.getValue(current.last().id)))
                 }
-                if (failed) Text(stringResource(R.string.organization_move_failed), color = MaterialTheme.colorScheme.error)
+                if (failed) Text(stringResource(failure), color = MaterialTheme.colorScheme.error)
+                if (copy && busy) Text(stringResource(R.string.organization_copy_busy))
             }
         },
         confirmButton = {
-            Button(onClick = { current?.last()?.id?.let(onMove) }, enabled = !busy && current != null) {
-                Text(stringResource(R.string.organization_move_confirm))
+            Button(onClick = { current?.last()?.id?.let(onMove) }, enabled = !busy && canConfirm && current != null) {
+                Text(stringResource(confirm))
             }
         },
         dismissButton = {
