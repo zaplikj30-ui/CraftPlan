@@ -139,6 +139,7 @@ internal class PhotoEditorView(context: Context, photo: Bitmap, media: StoredPho
             invalidate()
         }
     var diagnostics: EditorDiagnostics? = null
+    internal var productFrameSampler: ProductFrameJankSampler? = null
     var onDrawCounts: (Int, Int) -> Unit = { _, _ -> }
     private val activeDiagnostics get() = diagnostics?.takeIf { it.recording }
     private var pinchRecognized = false
@@ -279,7 +280,12 @@ internal class PhotoEditorView(context: Context, photo: Bitmap, media: StoredPho
                 val top = viewport.top
                 val scale = viewport.scale
                 viewport.transform(focusX, focusY, detector.focusX, detector.focusY, detector.scaleFactor)
-                pinchChanged = pinchChanged || left != viewport.left || top != viewport.top || scale != viewport.scale
+                val sampler = productFrameSampler
+                if ((!pinchChanged || sampler != null) &&
+                    (left != viewport.left || top != viewport.top || scale != viewport.scale)) {
+                    pinchChanged = true
+                    sampler?.markGesture(ProductFrameJankSampler.Gesture.ZOOM, System.nanoTime())
+                }
                 focusX = detector.focusX
                 focusY = detector.focusY
                 invalidate()
@@ -1278,7 +1284,11 @@ internal class PhotoEditorView(context: Context, photo: Bitmap, media: StoredPho
         val previousLeft = viewport.left
         val previousTop = viewport.top
         viewport.transform(lastX, lastY, x, y)
-        panChanged = panChanged || previousLeft != viewport.left || previousTop != viewport.top
+        val sampler = productFrameSampler
+        if ((!panChanged || sampler != null) && (previousLeft != viewport.left || previousTop != viewport.top)) {
+            panChanged = true
+            sampler?.markGesture(ProductFrameJankSampler.Gesture.PAN, System.nanoTime())
+        }
         lastX = x
         lastY = y
         invalidate()

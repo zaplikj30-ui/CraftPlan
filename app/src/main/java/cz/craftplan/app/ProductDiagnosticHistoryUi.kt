@@ -134,7 +134,16 @@ internal fun ProductDiagnosticHistoryDialog(state: PhotoEditorState, onDismiss: 
                                 R.string.product_diagnostics_entry, dateTime(report.savedAtMillis),
                                 report.capture.samples.size, report.capture.dropped,
                             ) + "\n" + report.capture.samples.joinToString("\n") { sample ->
-                                "${sample.elapsedNanos / 1_000_000} ms  ${sample.event.name}"
+                                val label = when (sample.event) {
+                                    ProductEditorDiagnosticBuffer.Event.FRAME_LATE_PAN ->
+                                        strings.getString(R.string.product_diagnostics_late_pan)
+                                    ProductEditorDiagnosticBuffer.Event.FRAME_LATE_ZOOM ->
+                                        strings.getString(R.string.product_diagnostics_late_zoom)
+                                    ProductEditorDiagnosticBuffer.Event.FRAME_LATE_DURING_SAVE ->
+                                        strings.getString(R.string.product_diagnostics_late_save)
+                                    else -> sample.event.name
+                                }
+                                "${sample.elapsedNanos / 1_000_000} ms  $label"
                             }
                         }
                         confirmation = DiagnosticConfirm.Share(preview)

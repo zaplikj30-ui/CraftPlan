@@ -2,6 +2,14 @@
 
 ## Aktuální stav a další krok
 
+### M1 – F39: lehké měření zadrhnutí a rozestup v Nastavení
+
+- **PASS místně:** 21 cílených JVM testů bez chyb a přeskočení, kompilace debug/release a Android QA se striktní verifikací závislostí offline.
+
+- Po GO vlastníka přidány příležitostné události zadrhnutí při posunu, přiblížení a souběžném ukládání. Jen při zapnuté produktové diagnostice a v běžném editoru. Android FrameMetrics porovnává čas snímku s jeho vlastním limitem, bez pevného předpokladu 60 Hz. První snímek, chybějící údaje a nejednoznačná akce se nezaznamenávají; nejvýše jeden vzorek na akci za 250 ms. Relativní čas vychází z plánovaného okamžiku snímku. Jde o časovou souvislost, ne prokázanou příčinu, počet vynechaných snímků nebo měření skutečné prezentace; záznam neobsahuje dotyky ani souřadnice. Bez I/O, bez detailního měření CPU/RAM, bez zásahu do save/ACK. Pokročilá diagnostika zůstává v testovacím režimu.
+- V části Fotografie je mezi řádky Výchozí kvalita focení a Výchozí kvalita importu mezera 8 dp. Popisky, volby i dotykové plochy jsou stejné. Připraven cílený test na Androidu pro rozestup obou skutečných tlačítek v Nastavení.
+- Připravena kontrola skutečného pomalého snímku na izolovaném emulátoru, režimů OFF/ON a odpojení sběru. Detailní fyzické měření plynulosti a režie na telefonu se tím nenahrazuje; bez distribuce APK.
+
 ### M1 – F39: trvalá historie diagnostiky editoru
 
 - **Android PASS:** [běh 47284801265](https://github.com/zaplikj30-ui/CraftPlan/actions/runs/47284801265), [ověřený report 15816523457](https://github.com/zaplikj30-ui/CraftPlan/actions/runs/47284801265/artifacts/15816523457). JUnit 3/3 (izolace skutečného uložení v OFF/ON/FAULT, limit a porucha historie, výběr/náhled/mazání v Nastavení při OFF). Další dvě instrumentace PASS: po samostatném restartu procesu, s porovnáním PID, zůstaly oba záznamy i poloha vlaječky, sběr ve výchozím stavu OFF. Ověřen SHA-256 archivu; bez vydané APK. Sdílení mimo náhled a fyzická regrese na telefonu NOT RUN. M1 zůstává otevřené.

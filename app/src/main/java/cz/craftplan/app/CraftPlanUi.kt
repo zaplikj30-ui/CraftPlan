@@ -146,6 +146,9 @@ internal fun CraftPlan(
     val photoOpen = photo != null
     var productPanelOpen by rememberSaveable { mutableStateOf(false) }
     val productEditorVisible = photoOpen && editorState.scene.photoId != PhotoId.SYNTHETIC_WORKBENCH
+    val productFrameSampler = rememberProductFrameJankSampler(
+        editorState, window, productEditorVisible && editorState.productDiagnosticsRecording,
+    )
     LaunchedEffect(editorState, productEditorVisible) {
         editorState.setProductDiagnosticsEditorVisible(productEditorVisible)
         if (!productEditorVisible) productPanelOpen = false
@@ -241,6 +244,7 @@ internal fun CraftPlan(
                     diagnostics = editorState.diagnostics.takeIf {
                         BuildConfig.ENABLE_STRESS_TOOLS && editorState.scene.photoId == PhotoId.SYNTHETIC_WORKBENCH
                     },
+                    productFrameSampler = productFrameSampler,
                     onDrawCounts = diagnosticDrawCounts(editorState),
                     overlays = {
                         if (BuildConfig.ENABLE_STRESS_TOOLS && editorState.scene.photoId == PhotoId.SYNTHETIC_WORKBENCH) {
@@ -400,6 +404,7 @@ private fun SamplePhoto(
     automaticSizeFactor: Float,
     fitRequest: Int,
     diagnostics: EditorDiagnostics?,
+    productFrameSampler: ProductFrameJankSampler?,
     onDrawCounts: (Int, Int) -> Unit,
     overlays: @Composable () -> Unit,
     storageStatus: @Composable () -> Unit,
@@ -431,6 +436,7 @@ private fun SamplePhoto(
             },
             onRelease = { view ->
                 if (editorView === view) editorView = null
+                view.productFrameSampler = null
                 view.releaseEditor()
             },
             update = { view ->
@@ -442,6 +448,7 @@ private fun SamplePhoto(
                 view.onEditValue = onEditValue
                 view.onGestureEditing = onGestureEditing
                 view.editable = editable
+                view.productFrameSampler = productFrameSampler
                 configureEditorProbe(view, toolbarState)
                 view.updateZoomLimit(toolbarState.editorZoomLimit)
                 view.msdfTextRange = toolbarState.msdfTextRange

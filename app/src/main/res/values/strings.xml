@@ -308,6 +308,9 @@
     <string name="product_diagnostics_detail">Záznam bez fotek a hodnot kót. Do historie se ukládá jen ručně. Po restartu je záznam vypnutý.</string>
     <string name="product_diagnostics_fault">Záznam se zastavil. Chceš-li začít znovu, diagnostiku vypni a zapni.</string>
     <string name="product_diagnostics_recording">Probíhá záznam diagnostiky editoru</string>
+    <string name="product_diagnostics_late_pan">Zadrhnutí při posunu</string>
+    <string name="product_diagnostics_late_zoom">Zadrhnutí při přiblížení</string>
+    <string name="product_diagnostics_late_save">Zadrhnutí během ukládání</string>
     <string name="product_diagnostics_history">Historie diagnostiky</string>
     <string name="product_diagnostics_waiting">Zapnuto. Záznam začne v editoru.</string>
     <string name="product_diagnostics_off">Záznam je vypnutý.</string>

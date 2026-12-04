@@ -899,6 +899,12 @@ internal class PhotoEditorState(
 
     internal fun captureProductDiagnostics() = productDiagnostics.capture()
 
+    internal fun recordProductLateFrame(event: ProductEditorDiagnosticBuffer.Event, atNanos: Long) {
+        if (!productDiagnosticsRecording) return
+        productDiagnostics.record(event, atNanos)
+        if (productDiagnostics.faulted) refreshProductDiagnosticStatus()
+    }
+
     private fun recordProductDiagnostic(event: ProductEditorDiagnosticBuffer.Event) {
         if (!productDiagnosticsRecording) return
         productDiagnostics.record(event)
