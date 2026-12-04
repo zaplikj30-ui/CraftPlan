@@ -2,6 +2,12 @@
 
 ## Aktuální stav a další krok
 
+### M1 – Android regrese a testovací APK 252 (4. 12. 2026)
+
+- **PASS 3/3 na čistém Android emulátoru**: [série, bezpečná obnova a opakování Uložit a skončit](https://github.com/zaplikj30-ui/CraftPlan/actions/runs/47313452797). Prošel ověřovač přesného seznamu tří metod. Testovací revize `7a338481eefdb1f239d00c8f2e8ce6e604e600ac` a [zdroj APK 252](https://github.com/zaplikj30-ui/CraftPlan/commit/8058de36272916732acb60f82595e4fee3898028) mají shodný zdrojový strom `75c553a0244b56ac84aca8e43e098b50002cc0cc`.
+- **PASS sestavení a podpis**: [APK 252, versionCode 1252](https://github.com/zaplikj30-ui/CraftPlan/actions/runs/47314719021). SHA-256 APK `c6fabe16541c4191d0682cf66c4b20edbce2f3902e67685c2dd5311faacd205c`, ověřen proti záznamu CI. Stejný podpis jako APK 250. Bez veřejného vydání. **Instalace na Samsung a ověření oprav na telefonu zatím NOT RUN**, telefon při instalaci nebyl dostupný přes USB. Brána M1 zůstává otevřená.
+
+
 ### M1 – závěrečné ověření výsledné verze (4. 12. 2026)
 
 **Brána M1 zůstává OPEN.** Po GO vlastníka zahájena závěrečná regrese dle [PR #2 §4](https://github.com/zaplikj30-ui/CraftPlan/blob/2d15e26de532ca537b5a3ffec10bec016f1a5b87/docs/CRAFTPLAN_HLAVNI_PLAN_STAVBY.md#závěrečná-ověřovací-brána-m1-27-11-2026). Referenční [APK 250](https://github.com/zaplikj30-ui/CraftPlan/actions/runs/47295835075), zdroj `ab420588aca193daa27ce4eee7e1a5793452d6f1`. Zmrazená revize `617b0c92f98dabee9a318bd2e7b748842e1d4289` se od zdroje APK liší jen README. Žádné nové balení, vydání nebo změna produkčního kódu.
