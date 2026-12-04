@@ -5,17 +5,22 @@ import android.view.WindowInsetsController.APPEARANCE_TRANSPARENT_CAPTION_BAR_BA
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
-class HomeCaptionContrastTest {
+class CaptionContrastTest {
     @Test
     fun blackUsesLightControlsWithoutStylingTheStatusOrNavigationBar() {
-        assertEquals(APPEARANCE_TRANSPARENT_CAPTION_BAR_BACKGROUND, homeCaptionAppearance(0f))
+        assertEquals(APPEARANCE_TRANSPARENT_CAPTION_BAR_BACKGROUND, captionAppearance(0f, editorOpen = false))
+    }
+
+    @Test
+    fun editorUsesLightControlsEvenWithLightAppTheme() {
+        assertEquals(APPEARANCE_TRANSPARENT_CAPTION_BAR_BACKGROUND, captionAppearance(0.9f, editorOpen = true))
     }
 
     @Test
     fun lightBackgroundUsesDarkControls() {
         assertEquals(
             APPEARANCE_TRANSPARENT_CAPTION_BAR_BACKGROUND or APPEARANCE_LIGHT_CAPTION_BARS,
-            homeCaptionAppearance(0.9f),
+            captionAppearance(0.9f, editorOpen = false),
         )
     }
 }

@@ -136,6 +136,18 @@ class EditorRuntimeQaTest {
         }
     }
 
+    @Test
+    fun editorRequestsLightCaptionControlsWithoutChangingStatusBarContrast() {
+        org.junit.Assume.assumeTrue(Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM)
+        val lightCaption = android.view.WindowInsetsController.APPEARANCE_LIGHT_CAPTION_BARS
+        val transparentCaption = android.view.WindowInsetsController.APPEARANCE_TRANSPARENT_CAPTION_BAR_BACKGROUND
+        val lightStatus = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+        waitFor("Android window requests light caption controls in the actual editor") {
+            val appearance = activity.window.insetsController?.systemBarsAppearance ?: return@waitFor false
+            (appearance and (lightCaption or transparentCaption or lightStatus)) == transparentCaption
+        }
+    }
+
     private fun fit() {
         val request = main {
             state.requestFit()

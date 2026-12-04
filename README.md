@@ -6,6 +6,11 @@
 
 - **Podepsané sestavení:** [běh 261](https://github.com/zaplikj30-ui/CraftPlan/actions/runs/47346044509) skončil při hledání pluginu Compose 2.4.21 ještě před testy; APK nevzniklo. Ruční opakování přeskočilo úlohu podle pravidla `run_attempt == 1`. Nový běh použije existující režim čisté Gradle cache bez změny zdrojů, verzí, podpisu nebo přísné kontroly SHA-256. Jde o ověření hypotézy o cache, nikoliv potvrzenou příčinu. Instalace zatím NOT RUN.
 
+### M1 – kontrast systémového úchopu také v editoru (4. 12. 2026)
+
+- Navazuje na fyzické potvrzení APK 262: uživatel požádal o světlý úchop i v editoru. Stejná maska příznaků záhlaví Androidu 15+ je nyní aktivní i v editoru, kde má plátno tmavý podklad nezávisle na tématu. Orientaci, zobrazení stavové a navigační lišty, fotografii, kóty ani rozložení neměníme. Hlavní menu nadále volí kontrast podle tématu; chování starších Androidů a dialogů se nemění.
+- Regrese ověřuje volbu světlých prvků editoru i ve světlém tématu. Test v Androidu ověřuje příznaky skutečného okna editoru včetně zachování kontrastu běžné stavové lišty. Fyzickou barvu úchopu na Samsungu musí ověřit nový APK.
+
 ### M1 – kontrast systémového úchopu na tmavé úvodní obrazovce (4. 12. 2026)
 
 - **Fyzická kontrola na tabletu SM-X936B, APK 262:** vlastník potvrdil bílý systémový úchop v hlavním menu na tmavém pozadí. V editoru zůstal tmavý, podle schváleného rozsahu změny pouze pro hlavní obrazovku. Jde o vizuální pozorování uživatele, nikoli měření barev nebo stejný test na telefonu.
