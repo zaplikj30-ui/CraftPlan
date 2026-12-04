@@ -5,6 +5,7 @@ import android.view.ViewTreeObserver
 import android.view.Window
 import android.view.WindowInsetsController.APPEARANCE_LIGHT_CAPTION_BARS
 import android.view.WindowInsetsController.APPEARANCE_TRANSPARENT_CAPTION_BAR_BACKGROUND
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -13,16 +14,29 @@ import androidx.compose.ui.graphics.luminance
 private const val CAPTION_APPEARANCE_MASK =
     APPEARANCE_TRANSPARENT_CAPTION_BAR_BACKGROUND or APPEARANCE_LIGHT_CAPTION_BARS
 
-internal fun captionAppearance(homeLuminance: Float, editorOpen: Boolean): Int =
+internal fun captionAppearance(themeLuminance: Float, darkCanvas: Boolean): Int =
     APPEARANCE_TRANSPARENT_CAPTION_BAR_BACKGROUND or
-        if (!editorOpen && homeLuminance >= 0.5f) APPEARANCE_LIGHT_CAPTION_BARS else 0
+        if (!darkCanvas && themeLuminance >= 0.5f) APPEARANCE_LIGHT_CAPTION_BARS else 0
+
+/** Shared by all CraftPlan activities; new screens inherit their activity policy. */
+@Composable
+internal fun CraftPlanWindowTheme(
+    window: Window,
+    colorScheme: ColorScheme,
+    darkCanvas: Boolean = false,
+    content: @Composable () -> Unit,
+) {
+    MaterialTheme(colorScheme = colorScheme) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+            // Fixed dark canvas stays independent of the app theme. Never sample media.
+            CaptionContrast(window, captionAppearance(colorScheme.background.luminance(), darkCanvas))
+        }
+        content()
+    }
+}
 
 @Composable
-internal fun CaptionContrast(window: Window, editorOpen: Boolean) {
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) return
-    // The editor uses a fixed dark workspace. Do not sample the photo or
-    // change the theme just to style the system-drawn multi-window handle.
-    val appearance = captionAppearance(MaterialTheme.colorScheme.background.luminance(), editorOpen)
+private fun CaptionContrast(window: Window, appearance: Int) {
     DisposableEffect(window, appearance) {
         val decor = window.decorView
         val observer = decor.viewTreeObserver

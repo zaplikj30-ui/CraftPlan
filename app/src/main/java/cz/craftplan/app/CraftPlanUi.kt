@@ -188,7 +188,6 @@ internal fun CraftPlan(
     val portrait = configuration.orientation != Configuration.ORIENTATION_LANDSCAPE
     val hideStatusBar = editorState.statusBarSettings.hidden(portrait)
     EditorStatusBarEffect(window, photoOpen, hideStatusBar)
-    CaptionContrast(window, editorOpen = photoOpen)
 
     // The entire editor toolbar can sit behind the transparent gesture navigation bar.
     // Draw the photo beneath the status bar. Reserve stable horizontal insets,

@@ -192,7 +192,7 @@ class CameraPreviewActivity : ComponentActivity() {
         loadCaptureQuality()
         enableEdgeToEdge()
         setContent {
-            MaterialTheme(colorScheme = darkColorScheme()) {
+            CraftPlanWindowTheme(window, darkColorScheme()) {
                 BackHandler { if (!writing) closeCamera() }
                 Box(Modifier.fillMaxSize().background(Color.Black)) {
                     if (permitted) {
