@@ -2,6 +2,20 @@
 
 ## Aktuální stav a další krok
 
+### M1 – závěrečné ověření výsledné verze (4. 12. 2026)
+
+**Brána M1 zůstává OPEN.** Po GO vlastníka zahájena závěrečná regrese dle [PR #2 §4](https://github.com/zaplikj30-ui/CraftPlan/blob/2d15e26de532ca537b5a3ffec10bec016f1a5b87/docs/CRAFTPLAN_HLAVNI_PLAN_STAVBY.md#závěrečná-ověřovací-brána-m1-27-11-2026). Referenční [APK 250](https://github.com/zaplikj30-ui/CraftPlan/actions/runs/47295835075), zdroj `ab420588aca193daa27ce4eee7e1a5793452d6f1`. Zmrazená revize `617b0c92f98dabee9a318bd2e7b748842e1d4289` se od zdroje APK liší jen README. Žádné nové balení, vydání nebo změna produkčního kódu.
+
+| Oblast | Důkaz a hranice |
+|---|---|
+| Automatická regrese výsledné revize | Podepsaný běh 250: JVM testy/lint/podpis PASS. Samostatný lokální běh plných JVM testů, lint a kompilace release se striktními závislostmi zahájen; nový výsledek zatím nepotvrzen. 37 testů validátorů, syntaxe shell skriptů a actionlint PASS. |
+| Ukládání a obnova | Předchozí scénáře platí pro ověřené revize a rozsah, nikoli za nové běhy: [editor](https://github.com/zaplikj30-ui/CraftPlan/actions/runs/46896690304), [Room/migrace](https://github.com/zaplikj30-ui/CraftPlan/actions/runs/46999914994), [UI závada/retry](https://github.com/zaplikj30-ui/CraftPlan/actions/runs/47016778144), [přerušení procesu (dva PASS, jiný UI test původně FAIL)](https://github.com/zaplikj30-ui/CraftPlan/actions/runs/47004960713), [obnova a stav SAVING](https://github.com/zaplikj30-ui/CraftPlan/actions/runs/47023109895), [skutečné ENOSPC na izolovaném svazku](https://github.com/zaplikj30-ui/CraftPlan/actions/runs/47080124148). Na aktivním telefonu nevyvolávat poruchu ani neplnit úložiště. |
+| Série, import, editor na telefonu | [Automatická série](https://github.com/zaplikj30-ui/CraftPlan/actions/runs/47087126975) a hlášení vlastníka pro dílčí fyzické scénáře v APK 224/241 prokázány v daném rozsahu. Kompletní fyzický průchod APK 250 a matice zařízení zatím NOT RUN. |
+| F39 a měření | [Cílená Android QA](https://github.com/zaplikj30-ui/CraftPlan/actions/runs/47294146392) a praktický výpis na Samsungu v APK 250 PASS ve vymezeném rozsahu. Chybí závěrečné srovnatelné měření zátěže na fyzickém zařízení a ověření zbývajících scénářů chování; detailní procesor/paměť zůstávají testovací nástroje. Snímky nad limitem nejsou statistika záseků. |
+| Uzavření | Nezávislý závěrečný audit SOURCE/SECURITY/REQUIREMENTS a důkaz fyzického výpadku napájení NOT RUN. Procesový kill ani běžný restart nejsou výpadek napájení. Bez vhodného izolovaného zařízení zdokumentovat omezení k rozhodnutí vlastníka; nenahrazovat důkaz na osobním telefonu. Před nenahraditelnými daty navíc M2 záloha a prokázaná obnova. |
+
+Fyzické ověření na stejné verzi seskupit: (1) nahraditelný import → kóty s přesnou hodnotou, Undo/Redo → uložení a reopen po normálním restartu; (2) jednotlivé focení a krátká série oběma kamerami, retake/storno, ověřit, že předchozí uložené snímky zůstaly; (3) orientace, návrat z pozadí, diagnostika a měření zátěže dle schválené matice. Hlášení z jednoho průchodu neslouží jako důkaz všech zařízení, přístupnosti, zátěže ani bezpečnostních scénářů.
+
 ### M1 – F39: přesnější popis naměřených snímků
 
 - Po GO vlastníka čas každé události výslovně relativní od začátku záznamu v sekundách; pro vzorek přes limit ukázat délku snímku, limit Androidu a rozdíl v ms. Nejde o potvrzení viditelného záseku ani o počet všech pomalých snímků. Práh, vazba na akci a četnost vzorků beze změny. Bez údajů o dotyku či obsahu, bez I/O v editoru nebo při save/ACK.
