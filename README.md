@@ -2,6 +2,13 @@
 
 ## Aktuální stav a další krok
 
+### M1 – fyzický import PNG a porovnání F39 OFF/ON/OFF (4. 12. 2026)
+
+- **Samsung Galaxy S24 Ultra, Android 17, APK 257:** přes standardní systémový výběr importován nahraditelný cvičný PNG 320 × 240, 9 908 B, kvalita Plná. Editor zobrazil **ULOŽENO**. Jediný potvrzený interní soubor s touto identitou má stejný SHA-256 `8ce3b7125c3b6fc30e86e5da5a1acf1ce551c7c6bfe872a130742e36603fca99` jako externí cvičný originál. Žádné osobní fotografie se neprohlížely. Jde o fyzický důkaz PNG, nikoli fyzický důkaz všech formátů a variant HEIF.
+- **F39/T22, párové měření:** vestavěný syntetický editor je z produktové diagnostiky záměrně vyloučen; tento předběžný pokus nepočítáme. Na skutečně importovaném cvičném PNG byl při ON doložen přepínač a viditelná vlaječka, při závěrečném OFF obojí vypnuté. Stejný obousměrný posun (2 × 370 ms) a stejný skript dvouprstého přiblížení/oddálení, zahřátí před blokem. Pořadí 3 OFF, 5 ON, 3 OFF. `gfxinfo framestats`: platné řádky s nulovými příznaky, `IntendedVsync` → `FrameCompleted` aplikace; každé gesto se samostatným resetem čítačů. Časy nejsou počtem viditelných záseků.
+- Medián z p95 jednotlivých opakování, ms (rozsah p95): **posun OFF 7,77 (5,96–9,26), ON 8,05 (7,77–8,35)**; **zoom OFF 9,04 (7,98–9,30), ON 9,41 (8,38–9,51)**. Počet platných snímků posun OFF/ON 507/419, zoom 312/260. V tomto zátěžovém vzorku není doložené znatelné zpomalení F39; rozdíl je menší než rozptyl opakování. Neprokazuje to nulovou režii, shodu na velkých podkladech ani na dalších zařízeních. Diagnostika obnovena na původní OFF, návrat na domovskou obrazovku aplikace, žádný diagnostický export ani záznam uložený do historie.
+- Při fyzickém ověření nalezeny dva matoucí popisky. Na pracovní větvi opraven [popisek importu bez tvrdého omezení na JPEG](https://github.com/zaplikj30-ui/CraftPlan/commit/3ef5aa5e17bfb716a11226fc3ac20ecc68593148) a [popis běžné fotky pro čtečku](https://github.com/zaplikj30-ui/CraftPlan/commit/ca6f2540c75546999a4a3d39e83b280c4985e2df). Tyto změny nejsou součástí nainstalovaného APK 257. M1 zůstává otevřené zejména pro tabletové UX-102; u fyzické odolnosti, nepodporovaných transformací HEIF a konfigurací zařízení platí dříve popsané meze.
+
 ### M1 – podepsané testovací APK 257 a aktualizace telefonu (4. 12. 2026)
 
 - **Android QA PASS 5/5** na [4796dfe](https://github.com/zaplikj30-ui/CraftPlan/actions/runs/47332280543): PNG originál a kotvy po opětovném otevření, redukované PNG, otočení a zrcadlení PNG, záchranná kopie a prokázaný neutrální HEIF versus kolekce. [Android QA série PASS 4/4](https://github.com/zaplikj30-ui/CraftPlan/actions/runs/47329394050). Rozšířené varianty HEIF s transformacemi se nepovažují za podporované.
