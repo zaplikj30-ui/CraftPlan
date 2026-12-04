@@ -187,8 +187,7 @@ internal fun CraftPlan(
     }
     val configuration = LocalConfiguration.current
     val portrait = configuration.orientation != Configuration.ORIENTATION_LANDSCAPE
-    val isTablet = configuration.smallestScreenWidthDp >= TABLET_SMALLEST_WIDTH_DP
-    val hideStatusBar = editorState.statusBarSettings.hidden(portrait, isTablet)
+    val hideStatusBar = editorState.statusBarSettings.hidden(portrait)
     EditorStatusBarEffect(window, photoOpen, hideStatusBar)
 
     // The entire editor toolbar can sit behind the transparent gesture navigation bar.
@@ -277,8 +276,8 @@ internal fun CraftPlan(
                         },
                         showNotes = editorState.showNotes,
                         onToggleNotes = editorState::toggleNotes,
-                        hideStatusBarPortrait = editorState.statusBarSettings.hidden(true, isTablet),
-                        hideStatusBarLandscape = editorState.statusBarSettings.hidden(false, isTablet),
+                        hideStatusBarPortrait = editorState.statusBarSettings.hidden(true),
+                        hideStatusBarLandscape = editorState.statusBarSettings.hidden(false),
                         onStatusBarHidden = editorState::setStatusBarHidden,
                         appearance = editorState.dimensionAppearance,
                         onAppearanceChange = editorState::updateDimensionAppearance,

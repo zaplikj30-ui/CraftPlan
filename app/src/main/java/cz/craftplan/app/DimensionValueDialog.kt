@@ -1193,15 +1193,11 @@ internal fun DimensionValueDialog(
                 },
                 text = {
                     Column(Modifier.heightIn(max = 300.dp).verticalScroll(rememberScrollState())) {
-                        Text(stringResource(R.string.editor_status_bar_explanation))
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(stringResource(R.string.editor_status_bar_portrait), Modifier.weight(1f))
-                            Switch(checked = hideStatusBarPortrait, onCheckedChange = { onStatusBarHidden(true, it) })
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(stringResource(R.string.editor_status_bar_landscape), Modifier.weight(1f))
-                            Switch(checked = hideStatusBarLandscape, onCheckedChange = { onStatusBarHidden(false, it) })
-                        }
+                        EditorStatusBarControls(
+                            hidePortrait = hideStatusBarPortrait,
+                            hideLandscape = hideStatusBarLandscape,
+                            onHiddenChange = onStatusBarHidden,
+                        )
                     }
                 },
                 confirmButton = {

@@ -46,6 +46,17 @@ internal fun EditorSettingsDialog(state: PhotoEditorState, onDismiss: () -> Unit
                         TextButton(onClick = onDismiss) { Text(stringResource(R.string.dimension_move_done)) }
                     }
                     Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+                        Text(
+                            stringResource(R.string.editor_status_bar_settings),
+                            modifier = Modifier.padding(top = 16.dp, bottom = 8.dp),
+                            color = MaterialTheme.colorScheme.primary,
+                            style = MaterialTheme.typography.titleSmall,
+                        )
+                        EditorStatusBarControls(
+                            hidePortrait = state.statusBarSettings.hidden(portrait = true),
+                            hideLandscape = state.statusBarSettings.hidden(portrait = false),
+                            onHiddenChange = state::setStatusBarHidden,
+                        )
                         Row(
                             Modifier.fillMaxWidth().toggleable(
                                 value = state.productDiagnosticsEnabled,
@@ -139,5 +150,36 @@ internal fun EditorSettingsDialog(state: PhotoEditorState, onDismiss: () -> Unit
     }
     if (diagnosticHistoryOpen) {
         ProductDiagnosticHistoryDialog(state) { diagnosticHistoryOpen = false }
+    }
+}
+
+@Composable
+internal fun EditorStatusBarControls(
+    hidePortrait: Boolean,
+    hideLandscape: Boolean,
+    onHiddenChange: (portrait: Boolean, hidden: Boolean) -> Unit,
+) {
+    Text(
+        stringResource(R.string.editor_status_bar_explanation),
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        style = MaterialTheme.typography.bodyMedium,
+    )
+    for (portrait in listOf(true, false)) {
+        val visible = !(if (portrait) hidePortrait else hideLandscape)
+        Row(
+            Modifier.fillMaxWidth().toggleable(
+                value = visible,
+                role = Role.Switch,
+                onValueChange = { onHiddenChange(portrait, !it) },
+            ).padding(vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Text(
+                stringResource(if (portrait) R.string.editor_status_bar_portrait else R.string.editor_status_bar_landscape),
+                Modifier.weight(1f),
+            )
+            Switch(checked = visible, onCheckedChange = null)
+        }
     }
 }

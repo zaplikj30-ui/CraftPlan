@@ -7,26 +7,28 @@ import org.junit.Test
 
 class EditorStatusBarSettingsTest {
     @Test
-    fun phoneAndTabletDefaults() {
+    fun editorHidesStatusBarByDefaultInBothOrientations() {
         val settings = EditorStatusBarSettings()
-        assertFalse(settings.hidden(true, false))
-        assertTrue(settings.hidden(false, false))
-        assertFalse(settings.hidden(true, true))
-        assertFalse(settings.hidden(false, true))
+        assertTrue(settings.hidden(portrait = true))
+        assertTrue(settings.hidden(portrait = false))
     }
 
     @Test
-    fun overridesAreIndependentAndWinOverDeviceDefaults() {
-        val settings = EditorStatusBarSettings().withHidden(true, true)
-        assertTrue(settings.hidden(true, false))
-        assertTrue(settings.hidden(true, true))
-        assertTrue(settings.hidden(false, false))
-        assertFalse(settings.hidden(false, true))
-        val both = settings.withHidden(false, false)
-        assertTrue(both.hidden(true, false))
-        assertFalse(both.hidden(false, false))
-        assertFalse(both.hidden(false, true))
-        assertTrue(both.withHidden(false, true).hidden(false, true))
+    fun showingIsPersistableAndIndependentForEachOrientation() {
+        val portraitVisible = EditorStatusBarSettings(portraitOverride = false)
+        assertFalse(portraitVisible.hidden(portrait = true))
+        assertTrue(portraitVisible.hidden(portrait = false))
+
+        val landscapeVisible = EditorStatusBarSettings(landscapeOverride = false)
+        assertTrue(landscapeVisible.hidden(portrait = true))
+        assertFalse(landscapeVisible.hidden(portrait = false))
+
+        val bothVisible = portraitVisible.withHidden(portrait = false, hidden = false)
+        assertFalse(bothVisible.hidden(portrait = true))
+        assertFalse(bothVisible.hidden(portrait = false))
+        val portraitHidden = bothVisible.withHidden(portrait = true, hidden = true)
+        assertTrue(portraitHidden.hidden(portrait = true))
+        assertFalse(portraitHidden.hidden(portrait = false))
     }
 
     @Test

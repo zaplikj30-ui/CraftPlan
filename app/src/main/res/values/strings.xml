@@ -288,9 +288,9 @@
     <string name="dimension_test_only_explanation">Dočasné nastavení této kóty. Po zavření fotografie se zruší.</string>
     <string name="toolbar_clear_test_appearances">Zrušit všechna testovací nastavení</string>
     <string name="editor_status_bar_settings">Horní systémová lišta</string>
-    <string name="editor_status_bar_explanation">Vypnuto: průhledná a viditelná. Zapnuto: automaticky skrývaná, dočasně ji vysune tah od horního okraje. Volba platí i při zadávání kóty.</string>
-    <string name="editor_status_bar_portrait">Na výšku – skrývat</string>
-    <string name="editor_status_bar_landscape">Na šířku – skrývat</string>
+    <string name="editor_status_bar_explanation">Lišta s hodinami a baterií je v editoru výchozí skrytá. Dočasně ji zobrazíte tahem od horního okraje. Volba platí i při zadávání kóty.</string>
+    <string name="editor_status_bar_portrait">Zobrazovat na výšku</string>
+    <string name="editor_status_bar_landscape">Zobrazovat na šířku</string>
     <string name="dimension_keypad_settings">Nastavení numerické klávesnice</string>
     <string name="dimension_key_hold_ms">Doba podržení: %1$d ms</string>
     <string name="dimension_reset_hold">Obnovit výchozí dobu podržení</string>

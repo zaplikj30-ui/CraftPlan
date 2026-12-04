@@ -2,6 +2,11 @@
 
 ## Aktuální stav a další krok
 
+### M1 – jednotná horní systémová lišta editoru (4. 12. 2026)
+
+- Na pokyn vlastníka je lišta s časem a baterií v editoru výchozí **skrytá v obou orientacích** na telefonu i tabletu. **Nastavení → Horní systémová lišta** má společné ovladače **Zobrazovat na výšku** a **Zobrazovat na šířku**. Zůstávají dostupné i z nastavení dialogu kóty. Výslovně uložené volby se nepřepisují; v editoru je lze nezávisle změnit. Domovská obrazovka, navigační lišta a fotoaparát se nemění. V režimu rozděleného okna má výslednou viditelnost systémové lišty pod kontrolou Android.
+- Před úpravou regresní test pro sjednocení na šířku záměrně selhal v původním výchozím nastavení tabletu. Poté **464/464 JVM, kompilace debug a release, kontrola diffu PASS** při striktním ověření závislostí. Fyzické ověření této změny vyžaduje nové podepsané testovací sestavení; **zatím NOT RUN**. Překrytí lupy je oddělený otevřený nález. Bez veřejného GitHub Release.
+
 ### M1 – fyzický tablet: rozdělená obrazovka, otočení a opětovné otevření (4. 12. 2026)
 
 - **APK 257 (1257), tablet Samsung SM-X936B, Android 17:** čistá instalace podepsaného APK, ověřený SHA-256 na tabletu i výsledný kód verze; žádný soubor zapisovaný na Windows. Syntetický PNG 1200 × 900 px; vlastník nakreslil jednu testovací kótu mezi značkami při zkoušce perem. Editor následně potvrdil **ULOŽENO**.
