@@ -65,7 +65,7 @@ internal class PortableBackupStore(
             BackupDocument(h, placements[id], chain)
         }
         val stored = copyDao.completed()
-        if (stored.size > documents.size || stored.size != copyDao.operationCount()) throw BackupSourceNeedsReview()
+        if (stored.size > documents.size || stored.size != copyDao.nonCancelledCount()) throw BackupSourceNeedsReview()
         val operations = stored.map { row ->
             val intent = OrganizationPhotoCopyIntentCodec.decode(row.intent)
             if (intent.operationId.toString() != row.operationId) throw InvalidPortableBackup("Copy operation ID differs")

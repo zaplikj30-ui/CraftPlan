@@ -67,6 +67,16 @@ class OrganizationPhotoCopyPublicationTest {
     }
 
     @Test
+    fun recoveryReconstructsTheSameTargetsFromPinnedHistoryWithoutLiveDestination() {
+        val reconstructed = reconstructOrganizationPhotoCopy(plan.intent, sources.reversed())
+        assertEquals(plan.photos.map { it.targetPhoto }.toSet(), reconstructed.photos.map { it.targetPhoto }.toSet())
+        assertEquals(plan.destination, reconstructed.destination)
+        assertThrows(PhotoCopyConflict::class.java) {
+            reconstructOrganizationPhotoCopy(plan.intent, sources.map { it.copy(nodeId = id()) })
+        }
+    }
+
+    @Test
     fun rejectsAGoneTargetOrChangedSourceBeforeAnyMediaWrites() = runBlocking {
         val db = Database(job.id, sources)
         val store = OrganizationPhotoCopyPublication(db, { _, _ -> error("must not prepare any medium") }, {})

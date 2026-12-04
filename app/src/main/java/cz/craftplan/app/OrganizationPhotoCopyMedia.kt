@@ -1,6 +1,8 @@
 package cz.craftplan.app
 
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.LinkOption
 
 /** The serialized writer must already have validated ownership of the target
  * identity. Media are copied without recompression using the existing barriers. */
@@ -20,5 +22,23 @@ internal class OrganizationPhotoCopyMedia(
         // rolled-back attempt. A missing or corrupt source must never be copied.
         val bytes = sourceStore.readConfirmed()
         PrivatePhotoStore(directory, syncDirectory, rename, target) { bytes }.prepareForNewRevision()
+    }
+
+    /** Only for a verified private target whose identity the writer proved is unused.
+     * An already absent file can be retried after interruption; never unlink an
+     * unrelated entry, symlink, or file that fails length and digest verification. */
+    fun discardUnpublished(target: StoredPhoto) {
+        require(target.id != PhotoId.SYNTHETIC_WORKBENCH)
+        val path = File(directory, target.mediaFileName()).toPath()
+        val noFollow = LinkOption.NOFOLLOW_LINKS
+        if (!Files.notExists(path, noFollow)) {
+            if (!Files.isRegularFile(path, noFollow)) throw PhotoCopyConflict()
+            PrivatePhotoStore(directory, syncDirectory, rename, target) {
+                error("Discard must not create or replace media")
+            }.readConfirmed()
+            Files.delete(path)
+        }
+        // Also sync when absent: the previous attempt may have unlinked but not synced.
+        syncDirectory(directory)
     }
 }

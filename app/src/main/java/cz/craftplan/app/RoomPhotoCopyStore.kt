@@ -11,6 +11,13 @@ import java.util.UUID
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
+// V4 has one nullable outcome column. NULL is pending, a SHA-256 is
+// published, and this non-digest marker permanently retires a cancelled ID.
+// The cancelled row stores no request payload and does not enter backups.
+private const val PHOTO_COPY_CANCELLED = "cancelled"
+
+internal enum class PhotoCopyCancellation { CANCELLED, ALREADY_PUBLISHED, NOT_FOUND }
+
 @Entity(tableName = "photo_copy_operation")
 internal data class PhotoCopyOperationRow(
     @PrimaryKey val operationId: String,
@@ -54,11 +61,18 @@ internal interface PhotoCopyDao {
     @Query("SELECT EXISTS(SELECT 1 FROM photo_copy_operation WHERE fingerprint IS NULL)")
     suspend fun hasPending(): Boolean
 
-    @Query("SELECT COUNT(*) FROM photo_copy_operation")
-    suspend fun operationCount(): Int
+    // Count malformed cancellation records too, so backup fails closed if
+    // an invalid marker still contains an intent or an origin.
+    @Query("""
+        SELECT COUNT(*) FROM photo_copy_operation AS op
+        WHERE fingerprint IS NULL OR fingerprint != '$PHOTO_COPY_CANCELLED'
+        OR length(intent) != 0
+        OR EXISTS(SELECT 1 FROM photo_copy_origin AS origin WHERE origin.operationId = op.operationId)
+    """)
+    suspend fun nonCancelledCount(): Int
 
     @Query("""
-        SELECT * FROM photo_copy_operation WHERE fingerprint IS NOT NULL AND length(intent) <= 524288
+        SELECT * FROM photo_copy_operation WHERE fingerprint IS NOT NULL AND fingerprint != '$PHOTO_COPY_CANCELLED' AND length(intent) <= 524288
         ORDER BY operationId LIMIT 2001
     """)
     suspend fun completed(): List<PhotoCopyOperationRow>
@@ -74,6 +88,13 @@ internal interface PhotoCopyDao {
 
     @Query("UPDATE photo_copy_operation SET fingerprint = :digest WHERE operationId = :id AND fingerprint IS NULL")
     suspend fun complete(id: String, digest: String): Int
+
+    @Query("""
+        UPDATE photo_copy_operation SET fingerprint = '$PHOTO_COPY_CANCELLED', intent = X''
+        WHERE operationId = :id AND fingerprint IS NULL
+        AND NOT EXISTS(SELECT 1 FROM photo_copy_origin WHERE operationId = :id)
+    """)
+    suspend fun cancelPending(id: String): Int
 }
 
 /** Persist the original intent before touching media. This path is not a
@@ -85,6 +106,7 @@ internal class RoomPhotoCopyStore(
     private val journal: PhotoCopyDao,
     private val prepareMedia: (StoredPhoto, StoredPhoto) -> Unit,
     private val syncDatabaseDirectory: () -> Unit,
+    private val discardUnpublishedMedia: (StoredPhoto) -> Unit,
 ) {
     suspend fun reserve(intent: OrganizationPhotoCopyIntent) {
         val token = intent.operationId.toString()
@@ -92,7 +114,9 @@ internal class RoomPhotoCopyStore(
         transactions.write {
             val existing = journal.operation(token)
             if (existing != null) {
-                if (!existing.intent.contentEquals(bytes)) throw PhotoCopyConflict()
+                if (existing.fingerprint == PHOTO_COPY_CANCELLED || !existing.intent.contentEquals(bytes)) {
+                    throw PhotoCopyConflict()
+                }
             } else {
                 if (journal.operationExists(token)) throw PhotoCopyConflict()
                 verifyDestination(intent.destination)
@@ -130,10 +154,48 @@ internal class RoomPhotoCopyStore(
             .publish(checkNotNull(plan))
     }
 
-    private fun PhotoCopyOperationRow.intentOf(operationId: UUID): OrganizationPhotoCopyIntent =
-        OrganizationPhotoCopyIntentCodec.decode(intent).also {
+    suspend fun cancel(operationId: UUID): PhotoCopyCancellation {
+        val token = operationId.toString()
+        val outcome = transactions.write {
+            val row = journal.operation(token) ?: run {
+                if (journal.operationExists(token)) throw PhotoCopyConflict()
+                return@write PhotoCopyCancellation.NOT_FOUND
+            }
+            if (row.fingerprint == PHOTO_COPY_CANCELLED) {
+                if (row.intent.isNotEmpty() || journal.origins(token).isNotEmpty()) throw PhotoCopyConflict()
+                return@write PhotoCopyCancellation.CANCELLED
+            }
+            val intent = row.intentOf(operationId)
+            if (readReceipt(intent) != null) return@write PhotoCopyCancellation.ALREADY_PUBLISHED
+
+            // Reconstruct from the original immutable pins, not the current
+            // placement, current head, or continued existence of the destination.
+            val targets = reconstructOrganizationPhotoCopy(intent, readSources(intent, requireCurrent = false))
+                .photos.map { it.targetPhoto }
+            for (target in targets) {
+                currentCoroutineContext().ensureActive()
+                if (!unusedTarget(target.id.documentId)) throw PhotoCopyConflict()
+            }
+            // Same serialized Room writer as publication. With no committed
+            // record, delete only verified private target files. If interrupted,
+            // the reservation remains and the next cancellation can finish.
+            for (target in targets) {
+                currentCoroutineContext().ensureActive()
+                discardUnpublishedMedia(target)
+            }
+            if (journal.cancelPending(token) != 1) throw PhotoCopyConflict()
+            PhotoCopyCancellation.CANCELLED
+        }
+        if (outcome != PhotoCopyCancellation.NOT_FOUND) syncDatabaseDirectory()
+        return outcome
+    }
+
+    private fun PhotoCopyOperationRow.intentOf(operationId: UUID): OrganizationPhotoCopyIntent {
+        if (fingerprint == PHOTO_COPY_CANCELLED) throw PhotoCopyConflict()
+        return OrganizationPhotoCopyIntentCodec.decode(intent).also {
             if (it.operationId != operationId || this.operationId != operationId.toString()) throw PhotoCopyConflict()
         }
+    }
 
     private suspend fun requireReservation(intent: OrganizationPhotoCopyIntent): PhotoCopyOperationRow =
         (journal.operation(intent.operationId.toString()) ?: throw PhotoCopyConflict()).also {
@@ -165,12 +227,14 @@ internal class RoomPhotoCopyStore(
         organization.node(id)?.takeIf { it.kind == OrganizationKind.JOB || it.kind == OrganizationKind.FOLDER }
             ?: throw PhotoCopyConflict()
 
-    private suspend fun DocumentDao.readSources(intent: OrganizationPhotoCopyIntent): List<BackupDocument> {
+    private suspend fun DocumentDao.readSources(
+        intent: OrganizationPhotoCopyIntent, requireCurrent: Boolean = true,
+    ): List<BackupDocument> {
         var totalRows = 0
         var totalBytes = 0L
         return intent.sources.map { source ->
             val h = source.head
-            if (head(h.documentId) != h || organization.placement(h.documentId) != source.placement) {
+            if (requireCurrent && (head(h.documentId) != h || organization.placement(h.documentId) != source.placement)) {
                 throw PhotoCopyConflict()
             }
             val chain = mutableListOf<DocumentRevision>()
@@ -186,9 +250,11 @@ internal class RoomPhotoCopyStore(
                 chain += row
                 revisionId = row.previousRevisionId
             }
-            if (chain.isEmpty() || revisionCount(h.documentId) != chain.size.toLong()) throw PhotoCopyConflict()
+            if (chain.isEmpty() || requireCurrent && revisionCount(h.documentId) != chain.size.toLong()) {
+                throw PhotoCopyConflict()
+            }
             val photo = SnapshotCodec.decode(chain.first().snapshot).photo
-            if (!catalogMatches(h.documentId, photo)) throw PhotoCopyConflict()
+            if (requireCurrent && !catalogMatches(h.documentId, photo)) throw PhotoCopyConflict()
             BackupDocument(h, source.placement, chain)
         }
     }
@@ -198,6 +264,10 @@ internal class RoomPhotoCopyStore(
         val decoded = SnapshotCodec.decode(row.metadata)
         return decoded.dimensions.isEmpty() && decoded.photo == expected
     }
+
+    private suspend fun DocumentDao.unusedTarget(id: String): Boolean =
+        head(id) == null && !hasRevisions(id) && !catalog.exists(id) &&
+            organization.placement(id) == null && !journal.originExists(id)
 
     private fun databaseFor(intent: OrganizationPhotoCopyIntent): PhotoCopyDatabase = object : PhotoCopyDatabase {
         override suspend fun <T> write(block: suspend PhotoCopyWriter.() -> T): T = transactions.write {
@@ -222,9 +292,7 @@ internal class RoomPhotoCopyStore(
                         }
                 }
 
-                override suspend fun targetIsUnused(id: String): Boolean =
-                    documents.head(id) == null && !documents.hasRevisions(id) && !catalog.exists(id) &&
-                        organization.placement(id) == null && !journal.originExists(id)
+                override suspend fun targetIsUnused(id: String): Boolean = documents.unusedTarget(id)
 
                 override suspend fun insertCopy(target: BackupDocument, photo: StoredPhoto) {
                     if (target.nodeId != intent.destination || target.head.documentId != photo.id.documentId) {

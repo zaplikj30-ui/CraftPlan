@@ -398,6 +398,7 @@ class StorageRuntimeQaTest {
         withDatabase { db ->
             val (_, imports) = organizedImports(db)
             val copy = copyStore(db, beforeMedia = { error("The committed operation must not touch media again") })
+            assertEquals(PhotoCopyCancellation.ALREADY_PUBLISHED, copy.cancel(operation))
             val receipt = copy.resume(operation)
             assertEquals(receipt, copy.resume(operation))
             assertTrue(copy.pending().isEmpty())
@@ -439,6 +440,88 @@ class StorageRuntimeQaTest {
                     assertEquals(4L, it.getLong(0))
                 }
                 writer.usePrepared("PRAGMA foreign_key_check") { assertFalse(it.step()) }
+            }
+        }
+    }
+
+    @Test
+    fun m2CancelledCopyAfterSourceMoveCanFinishCleanupAndUnblockBackup() = isolated(allowIsolatedM2Tablet = true) {
+        val first = PhotoId(UUID.randomUUID().toString())
+        val original = seedV2Photo(first, schemaVersion = 3)
+        val operation = UUID.randomUUID()
+        lateinit var intent: OrganizationPhotoCopyIntent
+        lateinit var destination: String
+        lateinit var second: PhotoId
+        lateinit var targetFiles: List<File>
+        withDatabase { db ->
+            val (organization, imports) = organizedImports(db)
+            val (customer, job) = organization.createJobWithCustomer(
+                UUID.randomUUID().toString(), listOf("Cvičný zákazník", "", ""),
+                UUID.randomUUID().toString(), "Cvičná cílová zakázka", "", "",
+            )
+            destination = job.id
+            val other = organization.create(UUID.randomUUID().toString(), OrganizationKind.JOB,
+                customer.id, "Zdrojová zakázka", "", "")
+            val staged = imports.receiveInto(photoBytes.inputStream(), null, PhotoQuality.FULL, null)
+            second = staged.photoId
+            imports.confirm(staged, StoredPhoto.synthetic.copy(id = second, mediaId = UUID.randomUUID()))
+            val pinned = listOf(first, second).map { id ->
+                val head = checkNotNull(db.documents().head(id.documentId))
+                BackupDocument(head, null, listOf(checkNotNull(db.documents().revision(checkNotNull(head.revisionId)))))
+            }
+            val plan = planOrganizationPhotoCopy(pinned, job, operation)
+            intent = plan.intent
+            targetFiles = plan.photos.map { mediaFile(it.targetPhoto) }
+            var writes = 0
+            val copy = copyStore(db, beforeMedia = { if (++writes == 2) throw PhotoSpaceUnavailable() })
+            copy.reserve(intent)
+            assertTrue(runCatching { copy.resume(operation) }.exceptionOrNull() is PhotoSpaceUnavailable)
+            assertEquals(1, targetFiles.count { it.isFile })
+            organization.moveConfirmedPhotos(mapOf(first to null), other.id)
+            assertTrue(runCatching { copy.resume(operation) }.exceptionOrNull() is PhotoCopyConflict)
+            assertTrue(runCatching { backupStore(db, imports).exportToPrivateStage() }
+                .exceptionOrNull() is BackupSourceNeedsReview)
+        }
+        withDatabase { db ->
+            val (_, imports) = organizedImports(db)
+            var removed = false
+            val copy = copyStore(db, afterDiscard = {
+                if (targetFiles.none { it.exists() }) {
+                    removed = true
+                    throw IOException("QA interrupts cancellation after unlink")
+                }
+            })
+            assertTrue(runCatching { copy.cancel(operation) }.exceptionOrNull() is IOException)
+            assertTrue(removed)
+            assertEquals(listOf(intent), copy.pending())
+            assertTrue(runCatching { backupStore(db, imports).exportToPrivateStage() }
+                .exceptionOrNull() is BackupSourceNeedsReview)
+        }
+        withDatabase { db ->
+            val (_, imports) = organizedImports(db)
+            val copy = copyStore(db, beforeMedia = { error("Cancellation must not prepare a copy") })
+            assertEquals(PhotoCopyCancellation.CANCELLED, copy.cancel(operation))
+            assertEquals(PhotoCopyCancellation.CANCELLED, copy.cancel(operation))
+            assertEquals(PhotoCopyCancellation.NOT_FOUND, copy.cancel(UUID.randomUUID()))
+            assertTrue(copy.pending().isEmpty())
+            assertTrue(runCatching { copy.resume(operation) }.exceptionOrNull() is PhotoCopyConflict)
+            assertTrue(runCatching { copy.reserve(intent) }.exceptionOrNull() is PhotoCopyConflict)
+            assertTrue(targetFiles.none { it.exists() })
+            assertTrue(imports.list().inOrganization(destination).isEmpty())
+            assertEquals(setOf(first, second), imports.list().confirmed.toSet())
+            assertEquals(original.snapshot, imports.open(first).snapshot)
+            for (id in listOf(first, second)) assertArrayEquals(photoBytes, imports.open(id).photoBytes)
+            val archived = backupStore(db, imports).exportToPrivateStage()
+            try {
+                val restored = newBackupTarget()
+                restored.withDatabase { target ->
+                    val (_, restoredImports) = restored.organizedImports(target)
+                    val cut = archived.inputStream().use { restored.backupStore(target, restoredImports).restoreClean(it) }
+                    assertTrue(cut.copyOperations.isEmpty())
+                    assertEquals(setOf(first, second), restoredImports.list().confirmed.toSet())
+                }
+            } finally {
+                check(archived.delete())
             }
         }
     }
@@ -908,10 +991,13 @@ class StorageRuntimeQaTest {
             }
         }
 
+        fun mediaFile(photo: StoredPhoto): File = File(directory, photo.mediaFileName())
+
         fun copyStore(
             db: DocumentDatabase,
             beforeMedia: () -> Unit = {},
             afterDirectorySync: () -> Unit = {},
+            afterDiscard: () -> Unit = {},
         ): RoomPhotoCopyStore {
             val media = OrganizationPhotoCopyMedia(directory, ::syncPrivateDirectory) { stage, final ->
                 Os.rename(stage.path, final.path)
@@ -919,6 +1005,7 @@ class StorageRuntimeQaTest {
             return RoomPhotoCopyStore(RoomDocumentTransactions(db), db.organization(), db.photoImports(), db.photoCopies(),
                 { source, target -> beforeMedia(); media.prepare(source, target) },
                 { syncPrivateDirectory(directory); afterDirectorySync() },
+                { target -> media.discardUnpublished(target); afterDiscard() },
             )
         }
 

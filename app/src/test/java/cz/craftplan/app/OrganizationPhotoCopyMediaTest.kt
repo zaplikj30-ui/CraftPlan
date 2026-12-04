@@ -52,4 +52,38 @@ class OrganizationPhotoCopyMediaTest {
         assertArrayEquals(bytes, destination.readBytes())
         assertArrayEquals(bad, existing.readBytes())
     }
+
+    @Test
+    fun discardTouchesOnlyExpectedTargetAndRepeatsDirectoryBarrierWhenAlreadyAbsent() {
+        val existing = File(folder.root, source.mediaFileName()).apply { writeBytes(bytes) }
+        val destination = File(folder.root, target.mediaFileName()).apply { writeBytes(bytes) }
+        val unrelated = folder.newFile("unrelated").apply { writeBytes(bytes) }
+        var syncs = 0
+        val media = OrganizationPhotoCopyMedia(folder.root, {
+            if (++syncs == 1) throw java.io.IOException("interrupted after unlink")
+        }) { _, _ -> error("discard must not rename") }
+        assertThrows(java.io.IOException::class.java) { media.discardUnpublished(target) }
+        assertFalse(destination.exists())
+        media.discardUnpublished(target)
+        assertEquals(2, syncs)
+        assertArrayEquals(bytes, existing.readBytes())
+        assertArrayEquals(bytes, unrelated.readBytes())
+    }
+
+    @Test
+    fun discardDoesNotRemoveCorruptOrSymbolicTarget() {
+        val existing = File(folder.root, source.mediaFileName()).apply { writeBytes(bytes) }
+        val bad = byteArrayOf(34, 35, 36)
+        val destination = File(folder.root, target.mediaFileName()).apply { writeBytes(bad) }
+        val media = OrganizationPhotoCopyMedia(folder.root, { error("must not sync an unverified target") }) {
+                _, _ -> error("discard must not rename")
+        }
+        assertThrows(StorageFailure::class.java) { media.discardUnpublished(target) }
+        assertArrayEquals(bad, destination.readBytes())
+        Files.delete(destination.toPath())
+        Files.createSymbolicLink(destination.toPath(), existing.toPath())
+        assertThrows(PhotoCopyConflict::class.java) { media.discardUnpublished(target) }
+        assertTrue(Files.isSymbolicLink(destination.toPath()))
+        assertArrayEquals(bytes, existing.readBytes())
+    }
 }

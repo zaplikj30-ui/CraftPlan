@@ -39,11 +39,21 @@ internal fun planOrganizationPhotoCopy(
     sources: List<BackupDocument>,
     destination: OrganizationNode,
 ): OrganizationPhotoCopyPlan {
-    require(sources.isNotEmpty())
     require(destination.kind == OrganizationKind.JOB || destination.kind == OrganizationKind.FOLDER)
-    require(UUID.fromString(destination.id).toString() == destination.id)
+    if (intent.destination != destination.id) throw PhotoCopyConflict()
+    return reconstructOrganizationPhotoCopy(intent, sources)
+}
+
+/** Rebuild exact identities from pinned history, without needing a live destination.
+ * This only constructs a plan; publication must still verify the current destination. */
+internal fun reconstructOrganizationPhotoCopy(
+    intent: OrganizationPhotoCopyIntent,
+    sources: List<BackupDocument>,
+): OrganizationPhotoCopyPlan {
+    require(sources.isNotEmpty())
+    require(UUID.fromString(intent.destination).toString() == intent.destination)
     require(sources.none { it.head.documentId == PhotoId.SYNTHETIC_WORKBENCH.documentId })
-    if (intent.destination != destination.id || intent.sources != sources.sourcePins()) throw PhotoCopyConflict()
+    if (intent.sources != sources.sourcePins()) throw PhotoCopyConflict()
 
     // A caller reconstructs this only from the persisted intent and matching
     // immutable revisions. Order is canonical so select order cannot mint
@@ -51,7 +61,7 @@ internal fun planOrganizationPhotoCopy(
     val sorted = sources.sortedBy { it.head.documentId }
     val namespace = buildString {
         append("CraftPlan/organization-photo-copy-identity/1/").append(intent.operationId)
-        append('/').append(destination.id)
+        append('/').append(intent.destination)
         for ((head, placement) in intent.sources) {
             append('/').append(head.documentId).append('/').append(head.storageGeneration)
             append('/').append(checkNotNull(head.revisionId))
@@ -71,7 +81,7 @@ internal fun planOrganizationPhotoCopy(
         val before = SnapshotCodec.decode(source.revisions.first().snapshot).photo
         val after = remapped.photosBySourceMediaId.getValue(before.mediaId)
         check(target.head.documentId == after.id.documentId)
-        source.head.documentId to OrganizationPhotoCopy(source, before, target.copy(nodeId = destination.id), after)
+        source.head.documentId to OrganizationPhotoCopy(source, before, target.copy(nodeId = intent.destination), after)
     }
     return OrganizationPhotoCopyPlan(intent, sources.map { copies.getValue(it.head.documentId) })
 }
