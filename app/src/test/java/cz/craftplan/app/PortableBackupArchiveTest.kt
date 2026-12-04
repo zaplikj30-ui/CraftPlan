@@ -96,6 +96,24 @@ class PortableBackupArchiveTest {
     }
 
     @Test
+    fun twoPhotosCannotShareTheSameDimensionIdentity() {
+        val cut = cut()
+        val shared = SnapshotCodec.decode(cut.documents.first().revisions.first().snapshot).dimensions.single().id
+        val second = cut.documents.last()
+        val head = second.revisions.first()
+        val decoded = SnapshotCodec.decode(head.snapshot)
+        val changed = SnapshotCodec.encode(decoded.copy(dimensions = listOf(decoded.dimensions.single().copy(id = shared))))
+        val forged = second.copy(revisions = listOf(head.copy(snapshot = changed, snapshotDigest = sha256(changed))) +
+            second.revisions.drop(1))
+        val file = folder.newFile()
+        val exception = assertThrows(InvalidPortableBackup::class.java) {
+            PortableBackupArchive.write(file, cut.copy(documents = listOf(cut.documents.first(), forged))) { sample }
+        }
+        assertEquals("Shared dimension ID", exception.message)
+        assertEquals(0L, file.length())
+    }
+
+    @Test
     fun replacedMediaWithValidZipCrcStillFailsDeclaredDigest() {
         val file = folder.newFile()
         PortableBackupArchive.write(file, cut()) { sample }

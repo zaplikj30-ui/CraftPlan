@@ -309,7 +309,9 @@ class StorageRuntimeQaTest {
             placed = candidate.photoId
             val photo = StoredPhoto.synthetic.copy(id = placed, mediaId = UUID.randomUUID())
             val opened = imports.confirm(candidate, photo)
-            val exact = snapshot("1/3 in").dimensions.single().copy(photoId = photo.id)
+            // The older fixture uses a fixed synthetic dimension ID. The
+            // separate new photo is an independent document, not another revision.
+            val exact = snapshot("1/3 in").dimensions.single().copy(id = UUID.randomUUID(), photoId = photo.id)
             measured = DocumentSave(opened.version, 2, opened.snapshot.copy(dimensions = listOf(exact)))
             assertEquals(measured.ack, imports.save(measured))
             assertEquals(3, organization.nodes().size)
