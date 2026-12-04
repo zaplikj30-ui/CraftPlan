@@ -62,6 +62,40 @@ class PortableBackupArchiveTest {
     }
 
     @Test
+    fun copyPlanUsesDisjointIdentitiesAndKeepsExactMeasurementsAndMedia() {
+        val original = cut()
+        val plan = planPortableBackupCopy(original)
+        assertNotEquals(original.backupId, plan.remapped.backupId)
+        assertNotEquals(original.snapshotCutId, plan.remapped.snapshotCutId)
+        val allOldNodes = original.nodes.map { it.id }.toSet()
+        assertTrue(plan.remapped.nodes.none { it.id in allOldNodes })
+        val newByName = plan.remapped.nodes.associateBy { it.name }
+        assertEquals(newByName.getValue("Zakázka").id, newByName.getValue("Složka").parentId)
+        assertEquals(newByName.getValue("Cvičný").id, newByName.getValue("Zakázka").parentId)
+        assertEquals(listOf(null, newByName.getValue("Složka").id), plan.remapped.documents.map { it.nodeId })
+        for ((old, copied) in original.documents.zip(plan.remapped.documents)) {
+            assertNotEquals(old.head.documentId, copied.head.documentId)
+            assertNotEquals(old.head.storageGeneration, copied.head.storageGeneration)
+            assertTrue(old.revisions.map { it.revisionId }.intersect(copied.revisions.map { it.revisionId }.toSet()).isEmpty())
+            for ((before, after) in old.revisions.zip(copied.revisions)) {
+                assertNotEquals(before.saveOperationId, after.saveOperationId)
+                assertEquals(before.editGeneration, after.editGeneration)
+                val oldSnapshot = SnapshotCodec.decode(before.snapshot)
+                val newSnapshot = SnapshotCodec.decode(after.snapshot)
+                assertEquals(plan.photosBySourceMediaId.getValue(oldSnapshot.photo.mediaId), newSnapshot.photo)
+                assertNotEquals(oldSnapshot.photo.mediaId, newSnapshot.photo.mediaId)
+                assertEquals(oldSnapshot.photo.sha256, newSnapshot.photo.sha256)
+                assertEquals(oldSnapshot.showNotes, newSnapshot.showNotes)
+                for ((a, b) in oldSnapshot.dimensions.zip(newSnapshot.dimensions)) {
+                    assertNotEquals(a.id, b.id)
+                    assertEquals(a.copy(id = b.id, photoId = b.photoId), b)
+                    assertEquals(newSnapshot.photo.id, b.photoId)
+                }
+            }
+        }
+    }
+
+    @Test
     fun replacedMediaWithValidZipCrcStillFailsDeclaredDigest() {
         val file = folder.newFile()
         PortableBackupArchive.write(file, cut()) { sample }
