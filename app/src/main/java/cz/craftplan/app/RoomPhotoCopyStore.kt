@@ -51,6 +51,18 @@ internal interface PhotoCopyDao {
     """)
     suspend fun pending(): List<PhotoCopyOperationRow>
 
+    @Query("SELECT EXISTS(SELECT 1 FROM photo_copy_operation WHERE fingerprint IS NULL)")
+    suspend fun hasPending(): Boolean
+
+    @Query("SELECT COUNT(*) FROM photo_copy_operation")
+    suspend fun operationCount(): Int
+
+    @Query("""
+        SELECT * FROM photo_copy_operation WHERE fingerprint IS NOT NULL AND length(intent) <= 524288
+        ORDER BY operationId LIMIT 2001
+    """)
+    suspend fun completed(): List<PhotoCopyOperationRow>
+
     @Query("SELECT * FROM photo_copy_origin WHERE operationId = :id ORDER BY sourceId, targetId LIMIT 2001")
     suspend fun origins(id: String): List<PhotoCopyOriginRow>
 

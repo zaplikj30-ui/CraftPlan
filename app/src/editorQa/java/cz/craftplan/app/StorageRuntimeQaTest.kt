@@ -380,6 +380,9 @@ class StorageRuntimeQaTest {
             assertEquals(2, mediaCalls)
             assertEquals(setOf(firstId, secondId), imports.list().confirmed.toSet())
             assertEquals(listOf(intent), copy.pending())
+            assertTrue(runCatching { backupStore(db, imports).exportToPrivateStage() }
+                .exceptionOrNull() is BackupSourceNeedsReview)
+            assertFalse(hasPrivateBackupStage())
             assertTrue(db.photoCopies().origins(operation.toString()).isEmpty())
             for (id in expectedTargets) assertNull(db.documents().head(id))
         }
@@ -415,6 +418,20 @@ class StorageRuntimeQaTest {
             }
             assertEquals(original.version, imports.open(firstId).version)
             assertEquals(original.snapshot, imports.open(firstId).snapshot)
+            val archived = backupStore(db, imports).exportToPrivateStage()
+            try {
+                val restored = newBackupTarget()
+                restored.withDatabase { target ->
+                    val (_, restoredImports) = restored.organizedImports(target)
+                    val cut = archived.inputStream().use { restored.backupStore(target, restoredImports).restoreClean(it) }
+                    assertEquals(listOf(BackupCopyOperation(intent, receipt)), cut.copyOperations)
+                    val restoredCopy = restored.copyStore(target, beforeMedia = { error("Restored receipt must not copy again") })
+                    assertEquals(receipt, restoredCopy.resume(operation))
+                    assertEquals(expectedTargets, restoredImports.list().inOrganization(destination).map { it.name }.toSet())
+                }
+            } finally {
+                check(archived.delete())
+            }
             // Read the migrated schema and the index/foreign-key relationship after reopen.
             db.useWriterConnection { writer ->
                 writer.usePrepared("PRAGMA user_version") {
@@ -872,7 +889,7 @@ class StorageRuntimeQaTest {
         ): PortableBackupStore {
             val sync = ::syncPrivateDirectory
             return PortableBackupStore(directory, sync, { stage, final -> Os.rename(stage.path, final.path) },
-                RoomDocumentTransactions(db), db.organization(), db.photoImports(), db.backupCatalog(),
+                RoomDocumentTransactions(db), db.organization(), db.photoImports(), db.backupCatalog(), db.photoCopies(),
                 { !imports.hasBackupDrafts() },
                 availableBytes = available,
                 verifyPhoto = verify)

@@ -26,6 +26,7 @@ internal class PortableBackupStore(
     private val organizationDao: OrganizationDao,
     private val photoDao: PhotoImportDao,
     private val backupDao: BackupCatalogDao,
+    private val copyDao: PhotoCopyDao,
     private val noRecoverableDrafts: suspend () -> Boolean,
     private val availableBytes: (() -> Long)? = null,
     private val verifyPhoto: (StoredPhoto, ByteArray) -> Unit,
@@ -34,7 +35,7 @@ internal class PortableBackupStore(
      * immutable and cannot be deleted in this slice. Future trash/GC must
      * coordinate an explicit pin before this reader transaction is released. */
     private suspend fun confirmedCut(): BackupCut = transactions.read {
-        if (!noRecoverableDrafts()) throw BackupSourceNeedsReview()
+        if (!noRecoverableDrafts() || copyDao.hasPending()) throw BackupSourceNeedsReview()
         val nodes = organizationDao.nodes()
         val placements = organizationDao.publishedPlacements().associate { it.photoId to it.nodeId }
         var snapshots = 0L
@@ -63,7 +64,18 @@ internal class PortableBackupStore(
             }
             BackupDocument(h, placements[id], chain)
         }
-        BackupCut(UUID.randomUUID().toString(), UUID.randomUUID().toString(), nodes, documents)
+        val stored = copyDao.completed()
+        if (stored.size > documents.size || stored.size != copyDao.operationCount()) throw BackupSourceNeedsReview()
+        val operations = stored.map { row ->
+            val intent = OrganizationPhotoCopyIntentCodec.decode(row.intent)
+            if (intent.operationId.toString() != row.operationId) throw InvalidPortableBackup("Copy operation ID differs")
+            val mapping = copyDao.origins(row.operationId).map {
+                PhotoCopyOrigin(it.targetId, it.sourceId, it.sourceRevision)
+            }
+            BackupCopyOperation(intent, PhotoCopyReceipt(intent.operationId, checkNotNull(row.fingerprint),
+                intent.destination, mapping))
+        }
+        BackupCut(UUID.randomUUID().toString(), UUID.randomUUID().toString(), nodes, documents, operations)
     }
 
     /** Caller owns this private temporary file and must later copy or discard it.
@@ -131,7 +143,8 @@ internal class PortableBackupStore(
             // Query this app-private path using StatFs, as photo import does.
             // Actual writes and rollback still cover quota and concurrent allocations.
             val remaining = media.keys.sumOf { it.size.toLong() } +
-                cut.documents.sumOf { document -> document.revisions.sumOf { it.snapshot.size.toLong() } }
+                cut.documents.sumOf { document -> document.revisions.sumOf { it.snapshot.size.toLong() } } +
+                cut.copyOperations.sumOf { OrganizationPhotoCopyIntentCodec.encode(it.intent).size.toLong() }
             val available = availableBytes?.invoke() ?: StatFs(directory.absolutePath).availableBytes
             if (remaining > available) throw PhotoSpaceUnavailable()
 
@@ -163,6 +176,15 @@ internal class PortableBackupStore(
                         doc.revisions.asReversed().forEach { insertRevision(it) }
                         insertHead(doc.head)
                         doc.nodeId?.let { organizationDao.insertPlacement(PhotoPlacement(doc.head.documentId, it)) }
+                    }
+                    for ((intent, receipt) in cut.copyOperations) {
+                        context.ensureActive()
+                        val op = intent.operationId.toString()
+                        copyDao.reserve(PhotoCopyOperationRow(op, OrganizationPhotoCopyIntentCodec.encode(intent), null))
+                        for (origin in receipt.origins) {
+                            copyDao.insertOrigin(PhotoCopyOriginRow(origin.targetId, op, origin.sourceId, origin.sourceRevision))
+                        }
+                        check(copyDao.complete(op, receipt.fingerprint) == 1)
                     }
                     context.ensureActive()
                     bodyReachedCommit = true

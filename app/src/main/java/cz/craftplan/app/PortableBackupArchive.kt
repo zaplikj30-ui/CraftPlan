@@ -39,11 +39,20 @@ internal data class BackupCut(
     val snapshotCutId: String,
     val nodes: List<OrganizationNode>,
     val documents: List<BackupDocument>,
+    val copyOperations: List<BackupCopyOperation> = emptyList(),
+)
+
+/** Only completed operations travel with a whole-workspace backup. */
+internal data class BackupCopyOperation(
+    val intent: OrganizationPhotoCopyIntent,
+    val receipt: PhotoCopyReceipt,
 )
 
 internal object PortableBackupArchive {
     private const val MAGIC = 0x4350424B // CPBK
-    private const val FORMAT = 1
+    private const val LEGACY_FORMAT = 1
+    private const val COPY_PROVENANCE_FORMAT = 2
+    private const val MAX_COPY_INTENT_BYTES = 512 * 1024
     private const val MEASUREMENT_ENCODING = 1
 
     /** [output] must be a new app-private stage, never an existing user's ZIP. */
@@ -139,6 +148,8 @@ internal object PortableBackupArchive {
             checked.addAll(path)
         }
 
+        verifyCopyOperations(cut)
+
         val photoIds = hashSetOf<String>()
         val mediaIds = hashSetOf<UUID>()
         val operations = hashSetOf<String>()
@@ -179,6 +190,26 @@ internal object PortableBackupArchive {
         }
     }
 
+    private fun verifyCopyOperations(cut: BackupCut) {
+        rejectUnless(cut.copyOperations.size <= cut.documents.size, "Copy operation count limit")
+        val documents = cut.documents.mapTo(hashSetOf()) { it.head.documentId }
+        val operationIds = hashSetOf<UUID>()
+        val targetIds = hashSetOf<String>()
+        for ((intent, receipt) in cut.copyOperations) {
+            OrganizationPhotoCopyIntentCodec.encode(intent)
+            rejectUnless(receipt.operationId == intent.operationId && operationIds.add(receipt.operationId) &&
+                receipt.destination == intent.destination && receipt.fingerprint.length == 64 &&
+                receipt.fingerprint.all { it in '0'..'9' || it in 'a'..'f' }, "Invalid copy receipt")
+            val sourceIds = intent.sources.mapTo(hashSetOf()) { it.head.documentId }
+            val versions = intent.sources.map { it.head.documentId to it.head.revisionId }
+            rejectUnless(receipt.origins.map { it.sourceId to it.sourceRevision } == versions, "Copy source list differs")
+            for (origin in receipt.origins) {
+                rejectUnless(origin.targetId in documents && origin.targetId !in sourceIds &&
+                    targetIds.add(origin.targetId), "Missing, reused or self-referencing copy target")
+            }
+        }
+    }
+
     private class BoundedManifest : ByteArrayOutputStream() {
         override fun write(value: Int) {
             rejectUnless(size() < MAX_MANIFEST_BYTES, "Manifest size limit")
@@ -194,7 +225,7 @@ internal object PortableBackupArchive {
     private fun encode(cut: BackupCut): ByteArray = BoundedManifest().apply {
         DataOutputStream(this).use { d ->
             d.writeInt(MAGIC)
-            d.writeInt(FORMAT)
+            d.writeInt(if (cut.copyOperations.isEmpty()) LEGACY_FORMAT else COPY_PROVENANCE_FORMAT)
             d.writeInt(MEASUREMENT_ENCODING)
             d.writeUTF(cut.backupId)
             d.writeUTF(cut.snapshotCutId)
@@ -216,11 +247,23 @@ internal object PortableBackupArchive {
                     d.writeInt(revision.snapshot.size); d.write(revision.snapshot)
                 }
             }
+            if (cut.copyOperations.isNotEmpty()) {
+                d.writeInt(cut.copyOperations.size)
+                for ((intent, receipt) in cut.copyOperations) {
+                    val encoded = OrganizationPhotoCopyIntentCodec.encode(intent)
+                    d.writeInt(encoded.size)
+                    d.write(encoded)
+                    d.writeUTF(receipt.fingerprint)
+                    for (origin in receipt.origins) d.writeUTF(origin.targetId)
+                }
+            }
         }
     }.toByteArray().also { rejectUnless(it.size <= MAX_MANIFEST_BYTES, "Manifest size limit") }
 
     private fun decode(bytes: ByteArray): BackupCut = DataInputStream(ByteArrayInputStream(bytes)).use { d ->
-        rejectUnless(d.readInt() == MAGIC && d.readInt() == FORMAT && d.readInt() == MEASUREMENT_ENCODING,
+        rejectUnless(d.readInt() == MAGIC, "Unsupported backup format")
+        val format = d.readInt()
+        rejectUnless(format in LEGACY_FORMAT..COPY_PROVENANCE_FORMAT && d.readInt() == MEASUREMENT_ENCODING,
             "Unsupported backup format")
         val backupId = d.readUTF()
         val snapshotCutId = d.readUTF()
@@ -252,8 +295,25 @@ internal object PortableBackupArchive {
             }
             BackupDocument(head, placement, rows)
         }
+        val operations = if (format == LEGACY_FORMAT) emptyList() else {
+            val n = d.count(documents.size).also { rejectUnless(it > 0, "Empty copy operation metadata") }
+            var origins = 0
+            List(n) {
+                val size = d.count(MAX_COPY_INTENT_BYTES)
+                val encoded = d.readNBytes(size)
+                rejectUnless(encoded.size == size, "Truncated copy operation")
+                val intent = OrganizationPhotoCopyIntentCodec.decode(encoded)
+                origins += intent.sources.size
+                rejectUnless(origins <= documents.size, "Copy target count limit")
+                val fingerprint = d.readUTF()
+                val mapping = intent.sources.map { pin ->
+                    PhotoCopyOrigin(d.readUTF(), pin.head.documentId, checkNotNull(pin.head.revisionId))
+                }
+                BackupCopyOperation(intent, PhotoCopyReceipt(intent.operationId, fingerprint, intent.destination, mapping))
+            }
+        }
         rejectUnless(d.read() == -1, "Unexpected manifest bytes")
-        BackupCut(backupId, snapshotCutId, nodes, documents)
+        BackupCut(backupId, snapshotCutId, nodes, documents, operations)
     }
 
     private fun checkZipDirectoryBounds(file: File): Int = RandomAccessFile(file, "r").use { input ->

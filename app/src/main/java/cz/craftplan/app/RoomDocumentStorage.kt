@@ -50,7 +50,7 @@ private fun openDocumentStorage(context: Context): DocumentStorage {
     val imports = PhotoImports(privateDirectory, sync, ImportStaging(privateDirectory, sync, rename),
         transactions, database.photoImports(), organization, ::repository)
     val backup = PortableBackupStore(privateDirectory, sync, rename, transactions,
-        database.organization(), database.photoImports(), database.backupCatalog(), { !imports.hasBackupDrafts() }) { photo, bytes ->
+        database.organization(), database.photoImports(), database.backupCatalog(), database.photoCopies(), { !imports.hasBackupDrafts() }) { photo, bytes ->
         val candidate = ImportCandidate(photo.id, photo.sha256)
         val admitted = if (photo.mimeType == PhotoMediaFormat.JPEG.mime) previewJpeg(candidate, bytes, photo)
             else previewStaticImport(candidate, bytes, photo)

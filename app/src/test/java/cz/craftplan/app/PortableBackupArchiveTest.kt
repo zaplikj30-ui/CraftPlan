@@ -96,6 +96,52 @@ class PortableBackupArchiveTest {
     }
 
     @Test
+    fun consumesLegacyArchiveAndRoundTripsCompletedCopyProvenanceOnlyInVersionTwo() {
+        val original = cut()
+        val legacy = folder.newFile()
+        PortableBackupArchive.write(legacy, original) { sample }
+        assertEquals(1, formatVersion(legacy))
+        assertTrue(PortableBackupArchive.read(legacy) { _, _ -> }.copyOperations.isEmpty())
+
+        val destination = original.nodes.single { it.kind == OrganizationKind.FOLDER }
+        val plan = planOrganizationPhotoCopy(original.documents, destination)
+        val links = plan.photos.map { copy ->
+            PhotoCopyOrigin(copy.target.head.documentId, copy.source.head.documentId,
+                checkNotNull(copy.source.head.revisionId))
+        }.sortedBy { it.sourceId }
+        val receipt = PhotoCopyReceipt(plan.intent.operationId, sha256(sample), destination.id, links)
+        val upgraded = original.copy(documents = original.documents + plan.photos.map { it.target },
+            copyOperations = listOf(BackupCopyOperation(plan.intent, receipt)))
+        val file = folder.newFile()
+        PortableBackupArchive.write(file, upgraded) { sample }
+        assertEquals(2, formatVersion(file))
+        val media = mutableMapOf<PhotoId, ByteArray>()
+        val restored = PortableBackupArchive.read(file) { photo, bytes -> media[photo.id] = bytes }
+        assertEquals(upgraded.copyOperations, restored.copyOperations)
+        assertEquals(upgraded.documents.map { it.head }, restored.documents.map { it.head })
+        assertEquals(4, media.size)
+        media.values.forEach { assertArrayEquals(sample, it) }
+
+        val selfReference = links.first().copy(targetId = links.first().sourceId)
+        val forged = upgraded.copy(copyOperations = listOf(BackupCopyOperation(plan.intent,
+            receipt.copy(origins = listOf(selfReference, links.last())))))
+        assertThrows(InvalidPortableBackup::class.java) {
+            PortableBackupArchive.write(folder.newFile(), forged) { sample }
+        }
+        val missingTarget = upgraded.copy(documents = original.documents)
+        assertThrows(InvalidPortableBackup::class.java) {
+            PortableBackupArchive.write(folder.newFile(), missingTarget) { sample }
+        }
+    }
+
+    private fun formatVersion(file: File): Int = ZipFile(file).use { zip ->
+        java.io.DataInputStream(zip.getInputStream(zip.getEntry("craftplan-backup.bin"))).use { input ->
+            assertEquals(0x4350424B, input.readInt())
+            input.readInt()
+        }
+    }
+
+    @Test
     fun twoPhotosCannotShareTheSameDimensionIdentity() {
         val cut = cut()
         val shared = SnapshotCodec.decode(cut.documents.first().revisions.first().snapshot).dimensions.single().id
