@@ -341,6 +341,11 @@ class StorageRuntimeQaTest {
             val invalid = archive.readBytes().let { it.copyOf(it.size - 1) }
             assertTrue(runCatching { backup.restoreClean(invalid.inputStream()) }.exceptionOrNull() is InvalidPortableBackup)
             assertFalse(db.backupCatalog().hasNonSyntheticWork())
+            val noSpace = target.backupStore(db, imports, available = { 0L })
+            val full = archive.inputStream().use { runCatching { noSpace.restoreClean(it) } }.exceptionOrNull()
+            assertTrue(full.toString(), full is PhotoSpaceUnavailable)
+            assertFalse(db.backupCatalog().hasNonSyntheticWork())
+            assertFalse(target.hasRestoredMedia())
             db.command("""CREATE TRIGGER reject_backup_placement BEFORE INSERT ON photo_placement
                 BEGIN SELECT RAISE(ABORT, 'qa rejects restored placement'); END""")
             val failure = archive.inputStream().use { runCatching { backup.restoreClean(it) } }.exceptionOrNull()
@@ -592,7 +597,7 @@ class StorageRuntimeQaTest {
             Files.createTempDirectory(directory.toPath(), "backup-target-").toFile())
 
         fun backupStore(
-            db: DocumentDatabase, imports: PhotoImports,
+            db: DocumentDatabase, imports: PhotoImports, available: (() -> Long)? = null,
             verify: (StoredPhoto, ByteArray) -> Unit = { photo, bytes ->
                 previewJpeg(ImportCandidate(photo.id, photo.sha256), bytes, photo).bitmap.recycle()
             },
@@ -600,7 +605,9 @@ class StorageRuntimeQaTest {
             val sync = ::syncPrivateDirectory
             return PortableBackupStore(directory, sync, { stage, final -> Os.rename(stage.path, final.path) },
                 RoomDocumentTransactions(db), db.organization(), db.photoImports(), db.backupCatalog(),
-                { !imports.hasBackupDrafts() }, verify)
+                { !imports.hasBackupDrafts() },
+                availableBytes = available,
+                verifyPhoto = verify)
         }
 
         fun organizedImports(db: DocumentDatabase): Pair<OrganizationStore, PhotoImports> {

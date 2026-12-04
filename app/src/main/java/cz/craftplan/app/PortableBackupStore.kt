@@ -1,5 +1,6 @@
 package cz.craftplan.app
 
+import android.os.StatFs
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -26,6 +27,7 @@ internal class PortableBackupStore(
     private val photoDao: PhotoImportDao,
     private val backupDao: BackupCatalogDao,
     private val noRecoverableDrafts: suspend () -> Boolean,
+    private val availableBytes: (() -> Long)? = null,
     private val verifyPhoto: (StoredPhoto, ByteArray) -> Unit,
 ) {
     /** Make a single Room read snapshot. Existing confirmed media/revisions are
@@ -125,11 +127,13 @@ internal class PortableBackupStore(
                     output.fd.sync()
                 }
             }
-            // Optional early capacity estimate; real writes and rollback remain
-            // authoritative if a quota or concurrent allocation changes space.
+            // Android's sandbox disallows the desktop NIO file-store query.
+            // Query this app-private path using StatFs, as photo import does.
+            // Actual writes and rollback still cover quota and concurrent allocations.
             val remaining = media.keys.sumOf { it.size.toLong() } +
                 cut.documents.sumOf { document -> document.revisions.sumOf { it.snapshot.size.toLong() } }
-            if (remaining > Files.getFileStore(directory.toPath()).usableSpace) throw PhotoSpaceUnavailable()
+            val available = availableBytes?.invoke() ?: StatFs(directory.absolutePath).availableBytes
+            if (remaining > available) throw PhotoSpaceUnavailable()
 
             try {
                 transactions.write {
