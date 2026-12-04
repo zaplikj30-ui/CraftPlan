@@ -81,3 +81,5 @@ jobs:
           retention-days: 7
 
 # Retry the same isolated scenario with distinct synthetic dimension IDs.
+
+# Repeat the single restore check for the guarded Android StatFs path.
