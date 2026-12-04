@@ -148,6 +148,7 @@
     <string name="photo_gestures">Přiblížení dvěma prsty, posun jedním prstem.</string>
     <string name="photo_gestures_short">Posun / zoom</string>
     <string name="sample_description">Syntetický snímek dílenského stolu.</string>
+    <string name="editor_photo_description">Fotografie v editoru.</string>
     <string name="dimension_move_mode">Posouvání kót</string>
     <string name="dimension_move_direct">Přímým tahem</string>
     <string name="dimension_move_selected">Až po označení</string>
