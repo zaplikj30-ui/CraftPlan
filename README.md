@@ -2,6 +2,21 @@
 
 ## Aktuální stav a další krok
 
+### M1 – fyzická kontrola editoru a zátěže, APK 252 (4. 12. 2026)
+
+- **PASS orientace a životní cyklus:** Samsung Galaxy S24 Ultra / Android 17, APK 252 (`8058de36272916732acb60f82595e4fee3898028`), syntetický editor. Na výšku → na šířku, posun na šířku → návrat na výšku: editor zůstal otevřený a reagoval. Domů → návrat aktivací stávající úlohy: stejná aktivita i testovací editor. Původní volné otáčení obnoveno. Otevření uložených fotek zde nebylo potřeba. Dřívější otevření přes výslovný komponent vedlo na domovskou obrazovku aplikace; pro test skutečného návratu byla použita původní úloha, bez založení nové aktivity.
+- **MĚŘENO, zjištění k prověření:** stejný syntetický podklad na výšku, 50/200/500 **dočasných** kót (neukládají se), stejný skript pro posun tam/zpět (2× 370 ms) a dvojici rychlých dvouprstých gest, 27 kroků po 14 ms na jedno gesto, bez změny rendereru nebo rozlišení. Tři běhy na počet a typ gesta; pořadí 50 → 500 → 50 → 200; výběr pouze běžných validních řádků `gfxinfo framestats`. Tabulka je medián ze tří p95, v závorkách rozsah tří běhů, v ms. Čas mezi `IntendedVsync` a `FrameCompleted` aplikace, **nikoli pozorované trhání či čas prezentace**; termíny Androidu se v adaptivním režimu měnily.
+
+| Dočasné kóty | Posun, p95 | Rychlý zoom, p95 |
+|---:|---:|---:|
+| 50 | 12,39 (12,37–12,43) | 17,41 (17,38–30,64) |
+| 200 | 16,53 (15,58–24,17) | 58,40 (58,12–83,93) |
+| 500 | 34,99 (34,80–35,57) | 172,95 (152,93–185,96) |
+
+- **Zúžení příčiny:** mezi 50 a 200 při zoomu zůstává medián dílčího úseku `DrawStart → SyncQueued` přibližně 4–6 ms. Úsek `SyncQueued → FrameCompleted` roste z 6–10 ms na 23–24 ms; u 500 výrazně roste i první úsek. Lokalizuje to největší nárůst při 200 až za zařazení vykreslení do fronty, **neprokazuje čistý čas GPU ani závadu konkrétního rendereru**. Rychlá syntetická změna měřítka je zátěž, ne náhrada porovnání u běžného pomalejšího gesta. Paměť po 200: 251 288 KiB PSS (jednorázový odečet, ne špička). Celoplošné výkonové PASS ani změna rendereru nejsou na místě; další porovnání má na 200 ověřit běžné tempo a oddělit přípravu/čekání na vykreslení.
+- **Rozhodnutí k bráně:** stávající JVM/lint/podpis, Android scénáře, série na telefonu, uložení a reopen z praxe a bezpečnostní audit ukládání se uznávají v popsaném rozsahu, neopakovat plošně. **M1 zůstává OPEN**: výkon zoomu při 200 ještě není vyhodnocen vůči běžnému tempu, chybí závěrečná nezávislá kontrola celého rozsahu a nejsou potvrzeny všechny fyzické kombinace jiných zařízení a S Pen. Fyzický výpadek napájení bez schváleného izolovaného zařízení NOT RUN; nezkoušet na osobním telefonu. Žádné nové APK, Actions ani release.
+
+
 ### M1 – Android regrese a testovací APK 252 (4. 12. 2026)
 
 - **Praktické potvrzení vlastníka (4. 12. 2026):** uložení fotografie s kótou, úplné zavření CraftPlanu a znovuotevření stejné fotografie se zachovanou kótou fungovalo opakovaně. Zapsáno jako hlášení z praxe; přesné číslo sestavení a kóty jednotlivých opakování neuvedeny. Neopakovat bez konkrétního důvodu. Nejde o fyzický výpadek napájení.
