@@ -61,6 +61,7 @@ class PhotoImportTest {
             failure(ImportRejection.JPEG_DECODE_MALFORMED),
             failure(ImportRejection.JPEG_DECODE_FAILED),
             failure(ImportRejection.JPEG_METADATA_INVALID),
+            failure(ImportRejection.PHOTO_GEOMETRY_UNVERIFIED),
             StorageFailure(StoragePhase.IMPORT_PREVIEW, IOException()),
             StorageFailure(StoragePhase.IMPORT_PREVIEW, PhotoSpaceUnavailable()),
             StorageFailure(StoragePhase.OPEN, ImportValidationFailure(ImportRejection.JPEG_DECODE_MALFORMED, true)),
@@ -72,7 +73,9 @@ class PhotoImportTest {
         assertFalse(imports.rejectInvalidPreview(protected, truncated))
         assertArrayEquals(payload, files.read(protected))
         assertTrue(imports.rejectInvalidPreview(candidate, header, freshExternal = true))
-        for (error in listOf(malformed, truncated, failure(ImportRejection.JPEG_SIGNATURE))) {
+        for (error in listOf(malformed, truncated, failure(ImportRejection.JPEG_SIGNATURE),
+            failure(ImportRejection.UNSUPPORTED_PHOTO_FORMAT),
+        )) {
             val rejected = imports.receive(payload.inputStream())
             assertTrue(imports.rejectInvalidPreview(rejected, error, freshExternal = true))
         }

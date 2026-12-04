@@ -675,6 +675,8 @@ internal fun PhotoImportControls(
                 val message = when (code.substringAfter(" / ")) {
                     "NO_SPACE" -> R.string.photo_add_no_space
                     "PHOTO_SIZE_LIMIT", "PHOTO_PIXEL_LIMIT" -> R.string.photo_add_too_large
+                    "UNSUPPORTED_PHOTO_FORMAT" -> R.string.photo_add_unsupported_image
+                    "PHOTO_GEOMETRY_UNVERIFIED" -> R.string.photo_add_unknown_geometry
                     else -> R.string.photo_add_failed
                 }
                 AlertDialog(

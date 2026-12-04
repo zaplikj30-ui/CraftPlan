@@ -2,6 +2,13 @@
 
 ## Aktuální stav a další krok
 
+### M1 – ochrana orientace rozšířeného importu po review (4. 12. 2026)
+
+- Nezávislé review revize [11b45c7](https://github.com/zaplikj30-ui/CraftPlan/commit/11b45c72b4081a01c375f408b38b7441a99e10c1) prokázalo nedostatečnou stabilitu kotev při změně dekodéru PNG a chybějící potvrzení neutrální orientace HEIF. Zároveň našlo chybný úklid při nejasné klasifikaci HEIF a záchranný náhled samostatné kopie omezený na JPEG. APK s tímto rozšířením nebylo vydáno ani instalováno.
+- PNG používá raw rozměry a jednu výslovně uloženou EXIF mapu. Při dekódování se eXIf odstraní pouze z pomocných vstupních bajtů a mapa se aplikuje právě jednou; uložený originál zůstává bajtově stejný. Používá to náhled, reopen i redukce. Starší JPEG zůstává beze změny. U HEIC/HEIF teď přijímáme jen prokazatelně neutrální jednotlivý obraz; otočení, zrcadlení, výřez nebo nejasná orientace se nesmí předstírat jako bezpečné. Neověřený případ zachová ověřený staging a zobrazí srozumitelnou hlášku; pouze doloženě nepodporovaná kolekce/sekvence se u čerstvého importu odmítne. Pro explicitně vybraný záchranný zdroj používáme stejný přísný import a samostatnou identitu.
+- První jednoduché scénáře importu [PASS 3/3](https://github.com/zaplikj30-ui/CraftPlan/actions/runs/47330122571) na 11b45c7, bez důkazu stability orientace. Android série [PASS 4/4](https://github.com/zaplikj30-ui/CraftPlan/actions/runs/47329394050); nezávislé review nenalezlo blokátor opravy série. Nové cílené regrese pokrývají zrcadlené/otočené PNG, přesné původní bajty a záchrannou kopii; skutečný Android běh opraveného importu není nahrazen kompilací.
+- Neověřené otočené a zrcadlené varianty HEIF, fyzické porovnání F39 a tabletová UX-102 zůstávají otevřené. Stav M1 OPEN; bez veřejného vydání.
+
 ### M1 – statický import PNG a HEIC/HEIF (4. 12. 2026)
 
 - Statický PNG a jediný statický HEIC/HEIF přidáváme přes standardní [Android ImageDecoder](https://developer.android.com/reference/android/graphics/ImageDecoder); HEIF navíc musí prokázat jediný obraz metadaty [MediaMetadataRetriever](https://developer.android.com/reference/android/media/MediaMetadataRetriever). Podpora variant HEIF závisí na skutečném dekodéru zařízení, zejména u [10bitových obrazů](https://developer.android.com/media/platform/supported-formats). APNG (včetně `acTL` před `IDAT` dle [PNG specifikace](https://www.w3.org/TR/png-3/)), kolekce a neověřené formáty nejsou převáděny na první snímek. Limity 32 MiB/120 Mpx beze změny. Focení nadále JPEG.

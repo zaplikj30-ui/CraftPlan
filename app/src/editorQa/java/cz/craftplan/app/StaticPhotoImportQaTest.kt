@@ -10,6 +10,8 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.file.Files
 import java.util.UUID
+import java.nio.ByteBuffer
+import java.util.zip.CRC32
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
@@ -95,6 +97,62 @@ class StaticPhotoImportQaTest {
             assertEquals(listOf(candidate.photoId), list().confirmed)
             assertFalse(collection in list().pending)
         }
+    }
+
+    @Test
+    fun rotatedAndMirroredPngKeepsExplicitAxesAndOriginalBytes() = isolated { directory ->
+        val raw = makePng()
+        storage(directory) {
+            for ((orientation, size, corner) in listOf(
+                Triple(6, 64 to 96, 3 to 90), // 90° clockwise
+                Triple(2, 96 to 64, 5 to 60), // horizontal mirror
+            )) {
+                val bytes = pngWithExif(raw, orientation)
+                val candidate = receive(bytes.inputStream())
+                val preview = preview(candidate, newExternalImport = true)
+                assertEquals(orientation, preview.photo.storedOrientation)
+                assertEquals(96 to 64, preview.photo.width to preview.photo.height)
+                assertEquals(size, preview.bitmap.width to preview.bitmap.height)
+                assertEquals(Color.BLUE, preview.bitmap.getPixel(corner.first, corner.second))
+                confirmPreview(preview, PhotoConfirmation.EXPLICIT)
+                preview.bitmap.recycle()
+                val saved = open(candidate.photoId)
+                assertArrayEquals(bytes, saved.photoBytes)
+                val reopened = decodePhoto(saved.photoBytes, saved.snapshot.photo)
+                try {
+                    assertEquals(Color.BLUE, reopened.getPixel(corner.first, corner.second))
+                } finally { reopened.recycle() }
+            }
+        }
+    }
+
+    @Test
+    fun rescueCopyOfPngHasIndependentIdentityAndKeepsExactOriginalStage() = isolated { directory ->
+        val bytes = makePng()
+        storage(directory) {
+            val original = receive(bytes.inputStream())
+            val source = CaptureSource.Stage(original)
+            val copy = readCaptureCopy(source)
+            val preview = previewCaptureCopy(copy)
+            assertNotEquals(original.photoId, preview.candidate.photoId)
+            val confirmed = confirmPreview(preview, PhotoConfirmation.EXPLICIT, source)
+            preview.bitmap.recycle()
+            assertArrayEquals(bytes, confirmed.photoBytes)
+            assertTrue(original in list().pending)
+            assertEquals(listOf(copy.candidate.photoId), list().confirmed)
+        }
+    }
+
+    private fun pngWithExif(png: ByteArray, orientation: Int): ByteArray {
+        val tiff = ByteBuffer.allocate(26)
+            .putShort(0x4d4d).putShort(42).putInt(8) // big-endian TIFF, IFD0 at offset 8
+            .putShort(1).putShort(0x0112).putShort(3).putInt(1)
+            .putShort(orientation.toShort()).putShort(0).putInt(0).array()
+        val type = "eXIf".toByteArray(Charsets.US_ASCII)
+        val crc = CRC32().also { it.update(type); it.update(tiff) }
+        val chunk = ByteBuffer.allocate(12 + tiff.size)
+            .putInt(tiff.size).put(type).put(tiff).putInt(crc.value.toInt()).array()
+        return png.copyOfRange(0, 33) + chunk + png.copyOfRange(33, png.size)
     }
 
     private fun makePng(): ByteArray {

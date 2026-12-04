@@ -43,7 +43,7 @@ internal fun sourceOrientation(tag: String?): Int? =
 internal enum class ImportRejection {
     CAMERA_OUTPUT_WRITING, CAMERA_OUTPUT_EMPTY, CAMERA_OUTPUT_CHANGED, CAMERA_SOURCE_PROTECTED, PHOTO_SIZE_LIMIT, PHOTO_PIXEL_LIMIT, STAGED_INTEGRITY, JPEG_SIGNATURE, JPEG_TRUNCATED,
     JPEG_HEADER_INVALID, JPEG_DECODE_MALFORMED, JPEG_DECODE_FAILED, JPEG_METADATA_INVALID,
-    UNSUPPORTED_PHOTO_FORMAT,
+    UNSUPPORTED_PHOTO_FORMAT, PHOTO_GEOMETRY_UNVERIFIED,
 }
 
 internal class ImportValidationFailure(
@@ -130,10 +130,12 @@ internal fun photoMediaId(id: PhotoId): UUID =
 internal fun isJpegSource(bytes: ByteArray): Boolean =
     bytes.size >= 2 && bytes[0] == 0xff.toByte() && bytes[1] == 0xd8.toByte()
 
-internal fun decodePhoto(bytes: ByteArray, photo: StoredPhoto): Bitmap =
+internal fun decodePhoto(bytes: ByteArray, photo: StoredPhoto): Bitmap = when {
     // Older versions accepted damaged JPEGs; preserve access to existing work.
-    if (photo.anchorMapVersion == 1) decodeLegacyPhoto(bytes, photo)
-    else decodeJpeg(bytes, photo, allowPartial = photo.mimeType == PhotoMediaFormat.JPEG.mime).bitmap
+    photo.anchorMapVersion == 1 -> decodeLegacyPhoto(bytes, photo)
+    photo.mimeType == PhotoMediaFormat.JPEG.mime -> decodeJpeg(bytes, photo, allowPartial = true).bitmap
+    else -> previewStaticImport(ImportCandidate(photo.id, photo.sha256), bytes, photo).bitmap
+}
 
 /** Maps extents between the raw JPEG axes and the canonical editor axes in either direction. */
 internal fun photoDimensions(width: Int, height: Int, orientation: Int): Pair<Int, Int> {
@@ -153,8 +155,13 @@ internal fun encodeReducedPhoto(source: File, output: File, photo: StoredPhoto, 
     val (width, height) = photoDimensions(photo.width, photo.height, photo.storedOrientation)
     val target = quality.dimensions(width, height)
     val srgb = ColorSpace.get(ColorSpace.Named.SRGB)
-    val bitmap = decodeJpegSource(ImageDecoder.createSource(source), photo,
-        targetSize = target, targetColorSpace = srgb).bitmap
+    val bitmap = if (photo.mimeType == PhotoMediaFormat.JPEG.mime) {
+        decodeJpegSource(ImageDecoder.createSource(source), photo, targetSize = target, targetColorSpace = srgb).bitmap
+    } else {
+        val bytes = source.inputStream().use { it.readNBytes(photo.size + 1) }
+        previewStaticImport(ImportCandidate(photo.id, photo.sha256), bytes, photo,
+            target = target, colorSpace = srgb).bitmap
+    }
     try {
         require(bitmap.width to bitmap.height == target && bitmap.colorSpace == srgb)
         if (Build.VERSION.SDK_INT >= 34) bitmap.setGainmap(null)
@@ -292,8 +299,12 @@ private fun decodeLegacyPhoto(bytes: ByteArray, photo: StoredPhoto): Bitmap {
     val options = BitmapFactory.Options().apply { inSampleSize = jpegSampleSize(photo.width, photo.height) }
     val raw = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
         ?: throw IOException("JPEG cannot be decoded")
-    if (photo.storedOrientation == 1) return raw
-    val axes = photoAxes(photo.storedOrientation)
+    return applyPhotoOrientation(raw, photo.storedOrientation)
+}
+
+internal fun applyPhotoOrientation(raw: Bitmap, orientation: Int): Bitmap {
+    if (orientation == 1) return raw
+    val axes = photoAxes(orientation)
     val matrix = Matrix().apply {
         setValues(floatArrayOf(
             axes.xx.toFloat(), axes.xy.toFloat(), 0f,

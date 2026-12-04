@@ -28,10 +28,11 @@ internal data class StoredPhoto(
             width.toLong() * height <= MAX_PHOTO_PIXELS)
         require(sourceExifOrientation == null || sourceExifOrientation in 1..8)
         require(anchorMapVersion in 1..2 && PhotoMediaFormat.fromMime(mimeType)?.mime == mimeType)
-        // Non-JPEG originals use Android's displayed coordinate plane, not JPEG's raw EXIF plane.
+        // A PNG owns its raw axes plus one explicit EXIF map; HEIF is admitted only
+        // when its container and Exif metadata prove there is no transform.
         if (mimeType != PhotoMediaFormat.JPEG.mime) {
-            require(anchorMapVersion == 2 && storedOrientation == 1 &&
-                sourceExifOrientation == null && quality == PhotoQuality.FULL.storedName)
+            require(anchorMapVersion == 2 && quality == PhotoQuality.FULL.storedName)
+            if (mimeType == PhotoMediaFormat.HEIF.mime) require(storedOrientation == 1 && sourceExifOrientation == null)
         }
         val profile = requireNotNull(PhotoQuality.fromStoredName(quality))
         if (profile == PhotoQuality.FULL) {

@@ -337,7 +337,12 @@ internal class PhotoImports(
     }
 
     suspend fun previewCaptureCopy(copy: CaptureCopy): ImportPreview = storagePhase(StoragePhase.IMPORT_PREVIEW) {
-        previewJpeg(copy.candidate, copy.bytes, transactions.read { catalogPhoto(copy.candidate.photoId) })
+        val existing = transactions.read { catalogPhoto(copy.candidate.photoId) }
+        if (existing?.mimeType == PhotoMediaFormat.JPEG.mime || existing == null && isJpegSource(copy.bytes)) {
+            previewJpeg(copy.candidate, copy.bytes, existing)
+        } else {
+            previewStaticImport(copy.candidate, copy.bytes, existing)
+        }
     }
 
     suspend fun stageCaptureCopy(source: CaptureSource, expected: ImportCandidate): Unit = captureLock.withLock {
