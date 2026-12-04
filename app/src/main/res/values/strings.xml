@@ -385,6 +385,9 @@
     <string name="organization_back">Zpět</string>
     <string name="organization_new_customer">Nový zákazník</string>
     <string name="organization_new_job">Nová zakázka</string>
+    <string name="organization_edit_customer">Upravit zákazníka</string>
+    <string name="organization_edit_job">Upravit zakázku</string>
+    <string name="organization_edit_conflict">Údaje se mezitím změnily. Zavři formulář a otevři ho znovu.</string>
     <string name="organization_new_folder">Nová složka</string>
     <string name="organization_choose_customer">Vyber zákazníka pro zakázku</string>
     <string name="organization_customer_at">Zákazník · %1$s</string>

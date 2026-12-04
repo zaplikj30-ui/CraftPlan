@@ -32,6 +32,38 @@
 
 **M2 – Kopírovat v Galerii:** po označení potvrzených fotografií nabízí ⋮ → Kopírovat do zakázky nebo složky. Před zápisem se zobrazí celá cesta cíle; stejný výběr lze místo toho přesunout beze změny původního ovládání. Kopie mají samostatná média, dokumenty a kóty; originály se nepřesouvají. Rozdělané kopírování lze vědomě zopakovat nebo zrušit, nic se nespouští samo. Malý trvale uložený identifikátor vrátí po znovuotevření aplikace stejný požadavek či již hotové potvrzení, dokud ho uživatel neodsouhlasí. Potvrzený výsledek se znovu ověří proti trvalému zápisu a nelze ho zrušit jako nedokončený. Při neověřitelném stavu se nová operace nenabídne. **PASS:** 41/41 cílených JVM testů, kompilace debug a Android QA s přísným ověřením závislostí. Nový Android scénář ověřující ztracené potvrzení přes vrstvu Galerie a skutečnou Room databázi zkompilován. **NOT RUN:** tento nový scénář a průchod skutečným tlačítkem na zařízení, APK a Actions. Dřívější fyzické testy platí pro úložné jádro, ne pro tuto novou akci. Běžné datové regrese lze ověřovat na tabletu; rozložení malého displeje nebo chování závislé na zařízení ověřit zvlášť na telefonu, klíčové scénáře před vydáním na obou.
 
+**M2 – úprava zákazníka a zakázky (UX‑59/60/63):** po otevření položky tužka v záhlaví otevře uložený název, adresu a poznámku. Formulář se při běžném otevření sám neukazuje. Pole zůstávají nepovinná; adresa je obyčejný text i pro zahraničí. Ukládají se jen tři údaje na původním ID; žádné nové založení ani změna složek, fotografií, kót či revizí. Zastaralý formulář nepřepíše cizí změnu a bezpečný opakovaný pokus po ztraceném potvrzení nezaloží duplicitní záznam. **PASS:** 43/43 cílených JVM testů, přísná kompilace debug a Android QA, také hostitelský SQLite se schématem Room 4 a přesným dotazem změny pouze tří polí. Fyzický průchod novou akcí **NOT RUN**.
+
+#### Příští společná zkouška M2: jedno APK aplikace
+
+Použít jedinou schválenou sestavu `CraftPlan M2 (test)` ze stejného zdrojového commitu pro všechny scénáře, plus její odpovídající testovací balíček `.m2qa.test`. Instalovat pouze na ověřený tablet SM-X936B (profil 0), bez odinstalace, s kontrolou otisků a cíle instrumentation `cz.craftplan.app.m2qa`. Normální CraftPlan nezměnit; nebrat skutečné zakázky, neplnit úložiště, nenapodobovat výpadek napájení. Telefon pouze pro krátké ověření rozložení, je-li k tomu samostatně schválená instalace.
+
+- **7 automatických zkoušek bez ovládání displeje:** editace údajů + přesné zachování fotky a zálohy po migraci cvičné M1 databáze; obnovení ztraceného potvrzení z Galerie; částečné selhání a opakování bez duplicit; přerušení a zrušení s novým exportem ZIP; hromadný přesun; bezpečná miniatura; záloha a obnova do dalšího prázdného cvičného prostoru.
+- **1 automatická zkouška ovládání na odemčeném tabletu:** vstupy nastavení fotek a nezávislé přepnutí zobrazení a zdroje Galerie. Pro každý výsledek má být jasné PASS/FAIL/NOT RUN, ne jen úspěšný návrat ADB.
+- **Dva krátké dotykové průchody:** (1) otevřít cvičnou zakázku a složku, označit dvě fotky, `⋮ → Kopírovat`, potvrdit zobrazenou cestu a ověřit, že přibyly právě dvě kopie, obě původní zůstaly ve zdroji a uložená kóta v kopii sedí; (2) tužkou změnit cvičného zákazníka i jeho zakázku, poznámku jednou zkusit zrušit a po uložení a znovuotevření ověřit nové údaje i nezměněné umístění a kóty. Tyto průchody nenahrazuje kompilace ani dřívější sestava.
+
+Selektory po zkontrolování APK a připojení (`$adb` je ověřený ADB, `$serial` je výhradně ověřený tablet):
+
+```powershell
+$headless = @(
+    'm2EditedDetailsPreserveTheSameFolderPhotosAndExactBackup'
+    'm2GalleryCopySessionReopensLostConfirmationWithoutStartingAgain'
+    'm2CopyResumesV3MigrationAndFailuresWithoutPartialCopiesOrNewIds'
+    'm2CancelledCopyAfterSourceMoveCanFinishCleanupAndUnblockBackup'
+    'm2BatchMovePreservesMediaAndExactRevisionAcrossReopen'
+    'm2ThumbnailIsSmallReadOnlyAndNeverPublishesAnImport'
+    'portableBackupRestoresExactPhotosAndPlacementIntoSeparateCleanWorkspace'
+) | ForEach-Object { 'cz.craftplan.app.StorageRuntimeQaTest#' + $_ }
+$runner = 'cz.craftplan.app.m2qa.test/androidx.test.runner.AndroidJUnitRunner'
+& $adb -s $serial shell am instrument --user 0 -w -e class ($headless -join ',') -e craftplanIsolatedTabletQa true $runner
+# Očekávaný výsledek: OK (7 tests). Následující příkaz jen na odemčeném tabletu.
+& $adb -s $serial shell am instrument --user 0 -w -e class 'cz.craftplan.app.OrganizationHomeUiQaTest#homeControlsAndBothPhotoSettingsRoutes' -e craftplanIsolatedTabletQa true $runner
+# Očekávaný výsledek: OK (1 test).
+```
+
+Zatím pouze připraveno a zkompilováno; dávka na zařízení **NOT RUN**, bez APK, instalace a Actions. Není to schválení aktualizace běžné verze ani ověření skutečných uživatelských dat.
+
+
 **Číslování verzí v M2:** [kód](https://github.com/zaplikj30-ui/CraftPlan/commit/0505dc1764162fe1dace48f81b8976683e20ad2d) nastavuje čitelnou verzi `0.2.0-test`, oddělená tabletová varianta má navíc příponu `-m2-tablet-qa`. Nastavení → O aplikaci ukazuje hodnoty stejného zdroje jako hlavní přehled; neznačený lokální build se výslovně označí jako místní. Čitelné číslo měnit při změně uživatelské verze; `1.0.0` až při prvním schváleném ostrém vydání. Každý předaný nový instalační balíček pro stejnou aplikaci má mít vyšší Android `versionCode` než poslední distribuovaný balíček téhož ID a stejného podpisu. Dosavadní řada používá číslo sestavení z jednoho workflow, `versionCode = 1000 + číslo sestavení` (266 → 1266). Další schválený podepsaný distribuční tok na M2 musí pokračování řady ověřit, nikoli začít od 1 či převzít počítadlo jiného workflow. Izolovaná `.m2qa` s vlastním ID do této řady nepatří. Pravidlo názvu souboru zůstává [níže](#pojmenování-testovacích-apk), místo označení etapy M1 použít u M2 označení M2. Verze aplikace, databáze a formátu ZIP jsou samostatné. Ověřeno: striktní kompilace debug a Android QA, 9/9 cílených testů zálohy a generovaná hodnota tabletové verze; nový podepsaný APK, jeho instalace ani zobrazení nové hodnoty na zařízení zatím NOT RUN.
 
 **M1 UZAVŘEN jako interní testovací milník dne 4. 12. 2026 se souhlasem vlastníka.** Přijatý kandidát je podepsané APK 266 (`versionCode 1266`), zdroj `1eff20874e7779e1f4e42c5d8c2c4f6b2b85cfe5`. Zápis nemění aplikaci, nic nevydává a neslučuje do `main`. Toto schválení uzavřelo M1; implementaci M2 samo nepovolilo. Před používáním se skutečnými zakázkami musí M2 prokázat přenosnou zálohu a obnovu na jiném zařízení.

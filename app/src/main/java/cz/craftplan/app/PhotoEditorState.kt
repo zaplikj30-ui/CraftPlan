@@ -110,6 +110,58 @@ internal class PhotoEditorState(
     var browsingCustomers by mutableStateOf(false)
         private set
     private var organizationRefresh: Job? = null
+    var organizationEditingNode by mutableStateOf<OrganizationNode?>(null)
+        private set
+    var organizationDetailsSaveFailed by mutableStateOf(false)
+        private set
+    var organizationDetailsConflict by mutableStateOf(false)
+        private set
+
+    fun openOrganizationDetails(id: String) {
+        if (organizationBusy || portableBackup.busy || importBusy || openingPhoto || photo != null) return
+        val node = organizationNodes?.firstOrNull {
+            it.id == id && (it.kind == OrganizationKind.CUSTOMER || it.kind == OrganizationKind.JOB)
+        } ?: return
+        organizationDetailsSaveFailed = false
+        organizationDetailsConflict = false
+        organizationEditingNode = node
+    }
+
+    fun closeOrganizationDetails() {
+        if (organizationBusy) return
+        organizationEditingNode = null
+        if (organizationDetailsSaveFailed || organizationDetailsConflict) refreshOrganization()
+        organizationDetailsSaveFailed = false
+        organizationDetailsConflict = false
+    }
+
+    fun saveOrganizationDetails(name: String, address: String, note: String) {
+        val expected = organizationEditingNode ?: return
+        if (organizationBusy || portableBackup.busy || importBusy || organizationDetailsConflict) return
+        organizationBusy = true
+        val refresh = organizationRefresh
+        viewModelScope.launch {
+            try {
+                refresh?.join()
+                val saved = withContext(Dispatchers.IO) {
+                    checkNotNull(storage.organization).editDetails(expected, name, address, note)
+                }
+                organizationNodes = organizationNodes.orEmpty().map { if (it.id == saved.id) saved else it }
+                organizationEditingNode = null
+                organizationDetailsSaveFailed = false
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: OrganizationDetailsConflict) {
+                organizationDetailsConflict = true
+                organizationDetailsSaveFailed = false
+            } catch (_: Exception) {
+                organizationDetailsSaveFailed = true
+            } finally {
+                organizationBusy = false
+            }
+        }
+    }
+
 
     fun restoreOrganizationLocation(browsing: Boolean, nodeId: String?) {
         browsingCustomers = browsing

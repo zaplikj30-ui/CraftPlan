@@ -578,7 +578,63 @@ class StorageRuntimeQaTest {
     }
 
     @Test
-    fun m2ThumbnailIsSmallReadOnlyAndNeverPublishesAnImport() = isolated {
+    fun m2EditedDetailsPreserveTheSameFolderPhotosAndExactBackup() = isolated(allowIsolatedM2Tablet = true) {
+        val photo = PhotoId(UUID.randomUUID().toString())
+        val original = seedV2Photo(photo)
+        lateinit var editedCustomer: OrganizationNode
+        lateinit var editedJob: OrganizationNode
+        lateinit var folder: OrganizationNode
+        withDatabase { db ->
+            val (organization, _) = organizedImports(db)
+            val (customer, job) = organization.createJobWithCustomer(
+                UUID.randomUUID().toString(), listOf("", "", ""),
+                UUID.randomUUID().toString(), "Stará zakázka", "", "",
+            )
+            folder = organization.create(UUID.randomUUID().toString(), OrganizationKind.FOLDER,
+                job.id, "Cvičné měření", "", "")
+            organization.moveConfirmedPhotos(mapOf(photo to null), folder.id)
+            editedCustomer = organization.editDetails(customer, "Cvičný zákazník", "", "Doplněno")
+            assertEquals(customer.copy(name = "Cvičný zákazník", note = "Doplněno"), editedCustomer)
+
+            // Commit the change, then lose the directory confirmation on this attempt.
+            val noAcknowledgement = OrganizationStore(db.organization(), RoomDocumentTransactions(db)) {
+                throw IOException("QA loses organization edit acknowledgement")
+            }
+            assertTrue(runCatching { noAcknowledgement.editDetails(job, "Nová zakázka", "Rue de test 42", "") }.isFailure)
+            editedJob = organization.editDetails(job, "Nová zakázka", "Rue de test 42", " ")
+            assertEquals(job.copy(name = "Nová zakázka", address = "Rue de test 42"), editedJob)
+            assertTrue(runCatching { organization.editDetails(job, "Zastaralý formulář", "", "") }
+                .exceptionOrNull() is OrganizationDetailsConflict)
+        }
+        withDatabase { db ->
+            val (organization, imports) = organizedImports(db)
+            assertEquals(setOf(editedCustomer, editedJob, folder), organization.nodes().toSet())
+            assertEquals(listOf(photo), imports.list().inOrganization(folder.id))
+            val current = imports.open(photo)
+            assertEquals(original.snapshot, current.snapshot)
+            assertEquals(original.version, current.version)
+            assertArrayEquals(photoBytes, current.photoBytes)
+            val archive = backupStore(db, imports).exportToPrivateStage()
+            try {
+                val restored = newBackupTarget()
+                restored.withDatabase { destination ->
+                    val (targetOrg, targetImports) = restored.organizedImports(destination)
+                    archive.inputStream().use { restored.backupStore(destination, targetImports).restoreClean(it) }
+                    assertEquals(setOf(editedCustomer, editedJob, folder), targetOrg.nodes().toSet())
+                    assertEquals(listOf(photo), targetImports.list().inOrganization(folder.id))
+                    val reopened = targetImports.open(photo)
+                    assertEquals(original.snapshot, reopened.snapshot)
+                    assertEquals(original.version, reopened.version)
+                    assertArrayEquals(photoBytes, reopened.photoBytes)
+                }
+            } finally {
+                check(archive.delete())
+            }
+        }
+    }
+
+    @Test
+    fun m2ThumbnailIsSmallReadOnlyAndNeverPublishesAnImport() = isolated(allowIsolatedM2Tablet = true) {
         val oldId = PhotoId(UUID.randomUUID().toString())
         val old = seedV2Photo(oldId)
         withDatabase { db ->

@@ -57,6 +57,9 @@ internal interface OrganizationDao {
     @Insert
     suspend fun insertNode(node: OrganizationNode)
 
+    @Query("UPDATE organization_node SET name = :name, address = :address, note = :note WHERE id = :id")
+    suspend fun updateDetails(id: String, name: String?, address: String?, note: String?): Int
+
     @Insert
     suspend fun insertPlacement(placement: PhotoPlacement)
 
@@ -108,6 +111,22 @@ internal class OrganizationStore(
         return node
     }
 
+    /** An in-place change under the same writer as placement and backup.
+     * Retry of the same requested values re-confirms rather than writing again. */
+    suspend fun editDetails(expected: OrganizationNode, name: String, address: String, note: String): OrganizationNode {
+        val saved = transactions.write {
+            val current = dao.node(expected.id)
+            val requested = planOrganizationDetailsEdit(expected, current, name, address, note)
+            if (current != requested &&
+                dao.updateDetails(requested.id, requested.name, requested.address, requested.note) != 1
+            ) throw OrganizationDetailsConflict()
+            requested
+        }
+        syncOrganization()
+        if (transactions.read { dao.node(saved.id) } != saved) throw OrganizationDetailsConflict()
+        return saved
+    }
+
     private fun syncOrganization() = storagePhase(StoragePhase.DB_DIRECTORY_SYNC) { confirmDirectory() }
 
     suspend fun reserve(id: PhotoId, nodeId: String) {
@@ -142,6 +161,22 @@ internal class OrganizationStore(
     // Called with the same reader transaction as the confirmed ID query.
     suspend fun publishedPlacements(): Map<String, String> =
         dao.publishedPlacements().associate { it.photoId to it.nodeId }
+}
+
+internal class OrganizationDetailsConflict : java.io.IOException("Organization details changed before confirmation")
+
+internal fun planOrganizationDetailsEdit(
+    expected: OrganizationNode, current: OrganizationNode?, name: String, address: String, note: String,
+): OrganizationNode {
+    require(expected.kind == OrganizationKind.CUSTOMER || expected.kind == OrganizationKind.JOB)
+    require(name.length <= 200 && address.length <= 500 && note.length <= 4_000)
+    val requested = expected.copy(
+        name = name.trim().takeIf(String::isNotEmpty),
+        address = address.trim().takeIf(String::isNotEmpty),
+        note = note.trim().takeIf(String::isNotEmpty),
+    )
+    if (current != expected && current != requested) throw OrganizationDetailsConflict()
+    return requested
 }
 
 internal fun PhotoList.inOrganization(nodeId: String?): List<PhotoId> =

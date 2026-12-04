@@ -255,6 +255,16 @@ internal fun OrganizationHome(
             )
         }
     }
+    state.organizationEditingNode?.let { node ->
+        key("details", node.id) {
+            OrganizationForm(node.kind, state.organizationBusy, state.organizationDetailsSaveFailed,
+                onDismiss = state::closeOrganizationDetails,
+                onSave = state::saveOrganizationDetails,
+                initial = node,
+                conflict = state.organizationDetailsConflict,
+            )
+        }
+    }
     Column(screen.padding(horizontal = 16.dp, vertical = 8.dp)) {
         if (inSelection) {
             OrganizationSelectionBar(selected.size, eligible.size, canNavigate,
@@ -295,6 +305,15 @@ internal fun OrganizationHome(
                 maxLines = 2,
             )
             OrganizationViewMenu(viewMode, canNavigate, state::chooseOrganizationViewMode)
+            if (current?.kind == OrganizationKind.CUSTOMER || current?.kind == OrganizationKind.JOB) {
+                val node = checkNotNull(current)
+                IconButton(onClick = { state.openOrganizationDetails(node.id) }, enabled = canNavigate) {
+                    Icon(painterResource(R.drawable.ic_organization_edit), stringResource(
+                        if (node.kind == OrganizationKind.CUSTOMER) R.string.organization_edit_customer
+                        else R.string.organization_edit_job,
+                    ))
+                }
+            }
             if (root && gallery == null) {
                 IconButton(onClick = { openGallerySource(GallerySource.ALL) }, enabled = canNavigate) {
                     Icon(painterResource(R.drawable.ic_home_gallery), stringResource(R.string.organization_gallery))
@@ -449,15 +468,16 @@ internal fun nodeLabel(node: OrganizationNode): String = node.name ?: stringReso
 private fun OrganizationForm(
     kind: OrganizationKind, busy: Boolean, failed: Boolean,
     onDismiss: () -> Unit, onSave: (String, String, String) -> Unit,
+    initial: OrganizationNode? = null, conflict: Boolean = false,
 ) {
-    var name by rememberSaveable { mutableStateOf("") }
-    var address by rememberSaveable { mutableStateOf("") }
-    var note by rememberSaveable { mutableStateOf("") }
+    var name by rememberSaveable { mutableStateOf(initial?.name.orEmpty()) }
+    var address by rememberSaveable { mutableStateOf(initial?.address.orEmpty()) }
+    var note by rememberSaveable { mutableStateOf(initial?.note.orEmpty()) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(when (kind) {
-            OrganizationKind.CUSTOMER -> R.string.organization_new_customer
-            OrganizationKind.JOB -> R.string.organization_new_job
+            OrganizationKind.CUSTOMER -> if (initial == null) R.string.organization_new_customer else R.string.organization_edit_customer
+            OrganizationKind.JOB -> if (initial == null) R.string.organization_new_job else R.string.organization_edit_job
             OrganizationKind.FOLDER -> R.string.organization_new_folder
         })) },
         text = {
@@ -471,10 +491,11 @@ private fun OrganizationForm(
                         enabled = !busy, label = { Text(stringResource(R.string.organization_note)) })
                 }
                 if (failed) Text(stringResource(R.string.organization_save_failed))
+                if (conflict) Text(stringResource(R.string.organization_edit_conflict))
             }
         },
         confirmButton = {
-            Button(onClick = { onSave(name, address, note) }, enabled = !busy) {
+            Button(onClick = { onSave(name, address, note) }, enabled = !busy && !conflict) {
                 Text(stringResource(android.R.string.ok))
             }
         },

@@ -56,6 +56,36 @@ class OrganizationTest {
     }
 
     @Test
+    fun metadataEditPreservesStableIdentityAndCanBeRetriedAfterConfirmationIsLost() {
+        val original = OrganizationNode(UUID.randomUUID().toString(), UUID.randomUUID().toString(),
+            OrganizationKind.JOB.code, "Původní", "Stará adresa", "Poznámka", 123L)
+        val edited = planOrganizationDetailsEdit(original, original, "  Zaměření  ", "  10 rue d’Été, Paris  ", "")
+        assertEquals(original.copy(name = "Zaměření", address = "10 rue d’Été, Paris", note = null), edited)
+        assertEquals(edited, planOrganizationDetailsEdit(original, edited, "Zaměření", "10 rue d’Été, Paris", " "))
+    }
+
+    @Test
+    fun emptyCustomerDetailsStayOptionalAndStaleOrMissingRecordsAreNotOverwritten() {
+        val original = OrganizationNode(UUID.randomUUID().toString(), null, OrganizationKind.CUSTOMER.code,
+            "Původní", "Adresa", "Poznámka", 456L)
+        assertEquals(original.copy(name = null, address = null, note = null),
+            planOrganizationDetailsEdit(original, original, "", " ", ""))
+        for (different in listOf(null, original.copy(name = "Cizí změna"),
+            original.copy(parentId = UUID.randomUUID().toString()), original.copy(createdAt = 999L))) {
+            assertThrows(OrganizationDetailsConflict::class.java) {
+                planOrganizationDetailsEdit(original, different, "Moje změna", "", "")
+            }
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            planOrganizationDetailsEdit(original, original, "a".repeat(201), "", "")
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            val folder = original.copy(kindCode = OrganizationKind.FOLDER.code)
+            planOrganizationDetailsEdit(folder, folder, "Nejde o zákazníka ani zakázku", "", "")
+        }
+    }
+
+    @Test
     fun refusingDestinationDoesNotConsumeInputOrCreateACapture() = runBlocking {
         val directory = folder.newFolder()
         val transactions = TestDocumentTransactions()
