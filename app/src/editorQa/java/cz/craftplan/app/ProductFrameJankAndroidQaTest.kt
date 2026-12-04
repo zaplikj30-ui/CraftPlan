@@ -58,8 +58,11 @@ class ProductFrameJankAndroidQaTest {
                 sampler.markSaving(true, System.nanoTime())
                 subscription = checkNotNull(observeProductLateFrames(
                     activity.window, sampler, isRecording = { recording && onDrawn.count == 0L },
-                ) { event, _ ->
+                ) { event, _, timing ->
                     if (event == ProductEditorDiagnosticBuffer.Event.FRAME_LATE_DURING_SAVE) {
+                        assertTrue(timing.deadlineNanos > 0)
+                        assertTrue(timing.durationNanos > timing.deadlineNanos)
+                        assertEquals(timing.durationNanos - timing.deadlineNanos, timing.overrunNanos)
                         samples.incrementAndGet()
                         delivered.countDown()
                     }

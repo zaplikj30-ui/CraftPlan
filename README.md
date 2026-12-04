@@ -2,6 +2,12 @@
 
 ## Aktuální stav a další krok
 
+### M1 – F39: přesnější popis naměřených snímků
+
+- Po GO vlastníka čas každé události výslovně relativní od začátku záznamu v sekundách; pro vzorek přes limit ukázat délku snímku, limit Androidu a rozdíl v ms. Nejde o potvrzení viditelného záseku ani o počet všech pomalých snímků. Práh, vazba na akci a četnost vzorků beze změny. Bez údajů o dotyku či obsahu, bez I/O v editoru nebo při save/ACK.
+- Historie v1 z APK 248 se čte beze změny. První výslovně uložený souhrn s měřením používá zpětně čitelný přechod v1 → v2 při stejném atomickém zápisu; potvrzená historie, přesná ID a neznámé časy starších snímků zůstávají. Horní mez souboru 56 KiB, žádné automatické mazání, limit 16 souhrnů/128 událostí.
+- Ověření zahrnuje skutečné měření doby rámce, zachování binárního formátu 248 při upgradu, poškozený záznam a předání výhradně náhledu ručně vybraných záznamů do systémové nabídky sdílení. Automatický test zastaví výběr aplikace; nic externě neposílá. Praktická zkouška nového popisu na telefonu zůstává samostatná.
+
 ### M1 – F39: lehké měření zadrhnutí a rozestup v Nastavení
 
 - **Praktické ověření APK 248 na Samsungu (4. 12. 2026, hlášení vlastníka):** aktualizace nainstalována; rozestup tlačítek Výchozí kvalita focení/importu a dostupnost uloženého diagnostického záznamu po vypnutí sběru PASS. Diagnostický text uživatel předal do chatu. Záznam měl 8 položek: otevření a 7 vzorků překročení limitu při posunu v úseku 6,4–9,1 s relativně od startu; uživatel popsal obraz jako úplně plynulý. Jednotlivý vzorek nevyjadřuje délku zadrhnutí ani viditelnou vadu; žádný důvod sám o sobě měnit renderer nebo prahy. Měření režie a fyzické scénáře zoomu/ukládání se tím neověřily. Brána M1 zůstává otevřená.

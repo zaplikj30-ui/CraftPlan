@@ -143,8 +143,25 @@ internal fun ProductDiagnosticHistoryDialog(state: PhotoEditorState, onDismiss: 
                                         strings.getString(R.string.product_diagnostics_late_save)
                                     else -> sample.event.name
                                 }
-                                "${sample.elapsedNanos / 1_000_000} ms  $label"
-                            }
+                                val timing = sample.frameTiming
+                                val details = when {
+                                    timing != null -> strings.getString(
+                                        R.string.product_diagnostics_frame_timing,
+                                        timing.durationNanos / 1_000_000.0,
+                                        timing.deadlineNanos / 1_000_000.0,
+                                        timing.overrunNanos / 1_000_000.0,
+                                    )
+                                    sample.event.isLateFrame ->
+                                        strings.getString(R.string.product_diagnostics_legacy_timing)
+                                    else -> ""
+                                }
+                                strings.getString(
+                                    R.string.product_diagnostics_event_line,
+                                    sample.elapsedNanos / 1_000_000_000.0, label, details,
+                                )
+                            } + if (report.capture.samples.any { it.event.isLateFrame }) {
+                                "\n" + strings.getString(R.string.product_diagnostics_sample_note)
+                            } else ""
                         }
                         confirmation = DiagnosticConfirm.Share(preview)
                     }) { Text(stringResource(R.string.product_diagnostics_preview)) }

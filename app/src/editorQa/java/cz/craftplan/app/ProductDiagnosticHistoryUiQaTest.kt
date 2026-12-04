@@ -1,5 +1,7 @@
 package cz.craftplan.app
 
+import android.app.Activity
+import android.app.Instrumentation
 import android.content.Intent
 import android.graphics.Rect
 import android.os.Build
@@ -9,6 +11,7 @@ import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
+import java.util.concurrent.atomic.AtomicReference
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -27,10 +30,23 @@ class ProductDiagnosticHistoryUiQaTest {
             listOf(ProductEditorDiagnosticBuffer.Sample(event, 1_000_000L)), 0,
         )).first()
         val a = seed(ProductEditorDiagnosticBuffer.Event.UNDO_APPLIED)
-        val b = seed(ProductEditorDiagnosticBuffer.Event.REDO_APPLIED)
+        val b = store.save(ProductDiagnosticCapture(listOf(
+            ProductEditorDiagnosticBuffer.Sample(ProductEditorDiagnosticBuffer.Event.REDO_APPLIED, 1_000_000L),
+            ProductEditorDiagnosticBuffer.Sample(ProductEditorDiagnosticBuffer.Event.FRAME_LATE_PAN, 2_000_000L,
+                ProductEditorDiagnosticBuffer.FrameTiming(9_200_000L, 8_300_000L)),
+        ), 0)).first()
+        val chooser = AtomicReference<Intent>()
+        val monitor = object : Instrumentation.ActivityMonitor() {
+            override fun onStartActivity(intent: Intent): Instrumentation.ActivityResult? {
+                if (intent.action != Intent.ACTION_CHOOSER) return null
+                chooser.set(intent)
+                return Instrumentation.ActivityResult(Activity.RESULT_CANCELED, null)
+            }
+        }
         val activity = instrumentation.startActivitySync(
             Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
         )
+        instrumentation.addMonitor(monitor)
         try {
             fun label(res: Int) = app.getString(res)
             fun click(res: Int) = await("click ${label(res)}") { clickNode(label(res)) }
@@ -40,21 +56,45 @@ class ProductDiagnosticHistoryUiQaTest {
             await("OFF visible") { nodes().any { it.text?.toString() == label(R.string.product_diagnostics_off) } }
             await("select one report") {
                 val entry = nodes().firstOrNull {
-                    it.isVisibleToUser && it.text?.toString()?.contains("události: 1") == true
+                    it.isVisibleToUser && it.text?.toString()?.contains("události: 2") == true
                 }
                 entry != null && performClick(entry)
             }
             click(R.string.product_diagnostics_preview)
-            await("only second report in the preview") {
-                nodes().any { it.isVisibleToUser && it.text?.toString()?.contains("REDO_APPLIED") == true }
+            val frameDetails = app.getString(R.string.product_diagnostics_frame_timing, 9.2, 8.3, 0.9)
+            var preview: String? = null
+            await("only selected report and measured timing in preview") {
+                preview = nodes().firstOrNull {
+                    it.isVisibleToUser && it.text?.toString()?.contains("REDO_APPLIED") == true
+                }?.text?.toString()
+                preview?.contains(frameDetails) == true
             }
-            assertFalse(nodes().any { it.isVisibleToUser && it.text?.toString()?.contains("UNDO_APPLIED") == true })
+            assertFalse(checkNotNull(preview).contains("UNDO_APPLIED"))
             click(android.R.string.cancel)
+            assertNull("preview/cancel must not initiate sharing", chooser.get())
+            click(R.string.product_diagnostics_preview)
+            click(R.string.product_diagnostics_share)
+            await("share goes only to the Android chooser after confirmation") { chooser.get() != null }
+            val send = checkNotNull(chooser.get().getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java))
+            assertEquals(Intent.ACTION_SEND, send.action)
+            assertEquals("text/plain", send.type)
+            assertEquals(preview, send.getStringExtra(Intent.EXTRA_TEXT))
+            assertNull(send.data)
+            send.clipData?.let { clip ->
+                assertEquals(1, clip.itemCount)
+                val entry = clip.getItemAt(0)
+                assertNull(entry.uri)
+                assertNull(entry.intent)
+                assertEquals(preview, entry.text?.toString())
+            }
+            assertFalse(send.hasExtra(Intent.EXTRA_STREAM))
+            assertEquals(listOf(b, a), store.list())
             click(R.string.product_diagnostics_delete_selected)
             click(R.string.product_diagnostics_delete_confirm)
             await("only older report remains") { store.list() == listOf(a) }
             assertNotEquals(a.id, b.id)
         } finally {
+            instrumentation.removeMonitor(monitor)
             instrumentation.runOnMainSync { activity.finish() }
             instrumentation.waitForIdleSync()
             check(directory.deleteRecursively())

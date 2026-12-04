@@ -31,7 +31,7 @@ internal fun observeProductLateFrames(
     window: Window,
     sampler: ProductFrameJankSampler,
     isRecording: () -> Boolean,
-    onLateFrame: (ProductEditorDiagnosticBuffer.Event, Long) -> Unit,
+    onLateFrame: (ProductEditorDiagnosticBuffer.Event, Long, ProductEditorDiagnosticBuffer.FrameTiming) -> Unit,
 ): AutoCloseable? {
     var attached = true
     val listener = Window.OnFrameMetricsAvailableListener { _, data, _ ->
@@ -42,7 +42,9 @@ internal fun observeProductLateFrames(
                 val vsync = data.getMetric(FrameMetrics.INTENDED_VSYNC_TIMESTAMP)
                 val event = sampler.onFrame(vsync, duration, deadline,
                     data.getMetric(FrameMetrics.FIRST_DRAW_FRAME) == 1L)
-                if (event != null) onLateFrame(event, vsync)
+                if (event != null) {
+                        onLateFrame(event, vsync, ProductEditorDiagnosticBuffer.FrameTiming(duration, deadline))
+                    }
             }
         }
     }

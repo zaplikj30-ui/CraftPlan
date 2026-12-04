@@ -31,9 +31,13 @@ internal class ProductEditorDiagnosticSession(
 
     fun capture(): ProductDiagnosticCapture? = buffer.capture()
 
-    fun record(event: ProductEditorDiagnosticBuffer.Event, atNanos: Long? = null) {
+    fun record(
+        event: ProductEditorDiagnosticBuffer.Event,
+        atNanos: Long? = null,
+        frameTiming: ProductEditorDiagnosticBuffer.FrameTiming? = null,
+    ) {
         if (!recording) return
-        buffer.record(event, atNanos)
+        buffer.record(event, atNanos, frameTiming)
         if (buffer.faulted) fault = true
     }
 

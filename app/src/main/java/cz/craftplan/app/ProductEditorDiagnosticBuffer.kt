@@ -10,14 +10,24 @@ internal class ProductEditorDiagnosticBuffer(
     // Append only: ordinals are part of the private history v1 format.
     enum class Event {
         EDITOR_OPENED, EDITOR_CLOSED, UNDO_APPLIED, REDO_APPLIED, DIMENSION_CHANGED,
-        SAVE_STARTED, SAVE_CONFIRMED, SAVE_FAILED, FRAME_LATE_PAN, FRAME_LATE_ZOOM, FRAME_LATE_DURING_SAVE,
+        SAVE_STARTED, SAVE_CONFIRMED, SAVE_FAILED, FRAME_LATE_PAN, FRAME_LATE_ZOOM, FRAME_LATE_DURING_SAVE;
+
+        val isLateFrame get() = this == FRAME_LATE_PAN || this == FRAME_LATE_ZOOM || this == FRAME_LATE_DURING_SAVE
     }
 
-    data class Sample(val event: Event, val elapsedNanos: Long)
+    data class FrameTiming(val durationNanos: Long, val deadlineNanos: Long) {
+        init { require(deadlineNanos > 0 && durationNanos > deadlineNanos) }
+        val overrunNanos get() = durationNanos - deadlineNanos
+    }
+
+    data class Sample(val event: Event, val elapsedNanos: Long, val frameTiming: FrameTiming? = null) {
+        init { require(frameTiming == null || event.isLateFrame) }
+    }
 
     private class Session(val startedAt: Long) {
         val events = arrayOfNulls<Event>(CAPACITY)
         val times = LongArray(CAPACITY)
+        val frameTimings = arrayOfNulls<FrameTiming>(CAPACITY)
         var next = 0
         var size = 0
         var dropped = 0L
@@ -39,12 +49,13 @@ internal class ProductEditorDiagnosticBuffer(
         faulted = false
     }
 
-    fun record(event: Event, atNanos: Long? = null) {
+    fun record(event: Event, atNanos: Long? = null, frameTiming: FrameTiming? = null) {
         val active = session ?: return
         isolate {
             val elapsed = ((atNanos ?: nowNanos()) - active.startedAt).coerceAtLeast(0)
             active.events[active.next] = event
             active.times[active.next] = elapsed
+            active.frameTimings[active.next] = frameTiming.takeIf { event.isLateFrame }
             active.next = (active.next + 1) % CAPACITY
             if (active.size < CAPACITY) active.size++ else active.dropped++
         }
@@ -55,7 +66,7 @@ internal class ProductEditorDiagnosticBuffer(
         val active = session ?: return emptyList()
         return List(active.size) { offset ->
             val index = (active.next - active.size + offset + CAPACITY) % CAPACITY
-            Sample(checkNotNull(active.events[index]), active.times[index])
+            Sample(checkNotNull(active.events[index]), active.times[index], active.frameTimings[index])
         }
     }
 

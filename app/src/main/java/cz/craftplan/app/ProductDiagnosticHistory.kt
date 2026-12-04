@@ -61,7 +61,11 @@ internal class ProductDiagnosticHistory(
         val bytes = path.inputStream().use { it.readNBytes(MAX_BYTES + 1) }
         if (bytes.size > MAX_BYTES) throw IOException("History too large")
         return DataInputStream(ByteArrayInputStream(bytes)).use { input ->
-            if (input.readInt() != MAGIC) throw IOException("Unknown history format")
+            val timingSupported = when (input.readInt()) {
+                MAGIC_V1 -> false
+                MAGIC_V2 -> true
+                else -> throw IOException("Unknown history format")
+            }
             val count = input.readInt()
             if (count !in 0..LIMIT) throw IOException("Invalid history count")
             val ids = HashSet<UUID>()
@@ -78,7 +82,21 @@ internal class ProductDiagnosticHistory(
                     val event = ProductEditorDiagnosticBuffer.Event.entries.getOrNull(input.readUnsignedByte())
                     val nanos = input.readLong()
                     if (event == null || nanos < 0) throw IOException("Invalid report event")
-                    ProductEditorDiagnosticBuffer.Sample(event, nanos)
+                    val timing = if (timingSupported) {
+                        when (input.readUnsignedByte()) {
+                            0 -> null
+                            1 -> {
+                                val duration = input.readLong()
+                                val deadline = input.readLong()
+                                if (!event.isLateFrame || deadline <= 0 || duration <= deadline) {
+                                    throw IOException("Invalid frame timing")
+                                }
+                                ProductEditorDiagnosticBuffer.FrameTiming(duration, deadline)
+                            }
+                            else -> throw IOException("Unknown frame timing flag")
+                        }
+                    } else null
+                    ProductEditorDiagnosticBuffer.Sample(event, nanos, timing)
                 }
                 ProductDiagnosticReport(id, time, ProductDiagnosticCapture(samples, dropped))
             }.also { if (input.read() != -1) throw IOException("Trailing history bytes") }
@@ -95,7 +113,10 @@ internal class ProductDiagnosticHistory(
         try {
             FileOutputStream(temp).use { raw ->
                 val out = DataOutputStream(raw.buffered())
-                out.writeInt(MAGIC)
+                // Keep untimed archives in the original format. Switch only when
+                // necessary, preserving every legacy record and its missing timing.
+                val timed = reports.any { it.capture.samples.any { sample -> sample.frameTiming != null } }
+                out.writeInt(if (timed) MAGIC_V2 else MAGIC_V1)
                 out.writeInt(reports.size)
                 reports.forEach { report ->
                     out.writeLong(report.id.mostSignificantBits)
@@ -106,6 +127,14 @@ internal class ProductDiagnosticHistory(
                     report.capture.samples.forEach { sample ->
                         out.writeByte(sample.event.ordinal)
                         out.writeLong(sample.elapsedNanos)
+                        if (timed) {
+                            val timing = sample.frameTiming
+                            out.writeByte(if (timing == null) 0 else 1)
+                            if (timing != null) {
+                                out.writeLong(timing.durationNanos)
+                                out.writeLong(timing.deadlineNanos)
+                            }
+                        }
                     }
                 }
                 out.flush()
@@ -120,8 +149,10 @@ internal class ProductDiagnosticHistory(
 
     companion object {
         const val LIMIT = 16
-        private const val MAGIC = 0x43504431
-        private const val MAX_BYTES = 24 * 1024
+        private const val MAGIC_V1 = 0x43504431
+        private const val MAGIC_V2 = 0x43504432
+        // Worst case v2: 8 + 16 * (36 + 128 * 26) = 53,832 bytes.
+        private const val MAX_BYTES = 56 * 1024
         private val lock = Any()
     }
 }

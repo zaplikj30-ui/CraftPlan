@@ -308,9 +308,13 @@
     <string name="product_diagnostics_detail">Záznam bez fotek a hodnot kót. Do historie se ukládá jen ručně. Po restartu je záznam vypnutý.</string>
     <string name="product_diagnostics_fault">Záznam se zastavil. Chceš-li začít znovu, diagnostiku vypni a zapni.</string>
     <string name="product_diagnostics_recording">Probíhá záznam diagnostiky editoru</string>
-    <string name="product_diagnostics_late_pan">Zadrhnutí při posunu</string>
-    <string name="product_diagnostics_late_zoom">Zadrhnutí při přiblížení</string>
-    <string name="product_diagnostics_late_save">Zadrhnutí během ukládání</string>
+    <string name="product_diagnostics_late_pan">Snímek přes limit při posunu</string>
+    <string name="product_diagnostics_late_zoom">Snímek přes limit při přiblížení</string>
+    <string name="product_diagnostics_late_save">Snímek přes limit během ukládání</string>
+    <string name="product_diagnostics_event_line">%1$.3f s od začátku · %2$s%3$s</string>
+    <string name="product_diagnostics_frame_timing"> · trval %1$.3f ms, limit %2$.3f ms (o %3$.3f ms déle)</string>
+    <string name="product_diagnostics_legacy_timing"> · doba snímku ve starším záznamu není</string>
+    <string name="product_diagnostics_sample_note">Jsou to vzorky snímků přes limit, ne počet viditelných záseků.</string>
     <string name="product_diagnostics_history">Historie diagnostiky</string>
     <string name="product_diagnostics_waiting">Zapnuto. Záznam začne v editoru.</string>
     <string name="product_diagnostics_off">Záznam je vypnutý.</string>
@@ -322,7 +326,7 @@
     <string name="product_diagnostics_share_error">Sdílení se nepodařilo otevřít. Záznamy zůstaly uložené.</string>
     <string name="product_diagnostics_select_all">Vybrat vše</string>
     <string name="product_diagnostics_clear_selection">Zrušit výběr</string>
-    <string name="product_diagnostics_entry">%1$s · události: %2$d · vynecháno: %3$d</string>
+    <string name="product_diagnostics_entry">%1$s · události: %2$d · vytěsněno z paměti: %3$d</string>
     <string name="product_diagnostics_preview">Náhled vybraných záznamů</string>
     <string name="product_diagnostics_share">Sdílet vybrané</string>
     <string name="product_diagnostics_delete_selected">Smazat vybrané</string>
