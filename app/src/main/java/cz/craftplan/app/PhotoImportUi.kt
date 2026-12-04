@@ -75,6 +75,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTag
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -122,6 +123,7 @@ internal fun PhotoQualityPicker(
     current: PhotoQuality, enabled: Boolean, select: (PhotoQuality) -> Unit,
     modifier: Modifier = Modifier, label: String = stringResource(R.string.photo_quality),
     showDropdownIndicator: Boolean = false,
+    buttonTestTag: String? = null,
 ) {
     var open by remember { mutableStateOf(false) }
     val selection = stringResource(current.label)
@@ -130,6 +132,7 @@ internal fun PhotoQualityPicker(
             modifier = Modifier.heightIn(min = 48.dp).semantics {
                 contentDescription = label
                 stateDescription = selection
+                if (buttonTestTag != null) testTag = buttonTestTag
             }) {
             Text(if (showDropdownIndicator) "$selection ▾" else selection)
         }

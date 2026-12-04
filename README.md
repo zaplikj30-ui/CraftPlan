@@ -4,6 +4,8 @@
 
 ### M1 – F39: lehké měření zadrhnutí a rozestup v Nastavení
 
+- **První Android běh [47286168566](https://github.com/zaplikj30-ui/CraftPlan/actions/runs/47286168566):** sestavení PASS, JUnit 3/4. Skutečný pomalý snímek, OFF/ON a odpojení sběru PASS, oba testy izolace/historie PASS. Kombinovaný test nastavení skončil už u kontroly mezery bez zaznamenaných souřadnic; z reportu nelze určit, zda test našel tlačítka. Restartovací fáze v tomto běhu NOT RUN. Ověřený [report 15817188721](https://github.com/zaplikj30-ui/CraftPlan/actions/runs/47286168566/artifacts/15817188721). Následující ověření měří dva jednoznačně identifikované prvky samostatně, zachová původní minimální požadavek a při selhání uloží snímek i strom jednorázového emulátoru; rozložení se tím nemění.
+
 - **PASS místně:** 21 cílených JVM testů bez chyb a přeskočení, kompilace debug/release a Android QA se striktní verifikací závislostí offline.
 
 - Po GO vlastníka přidány příležitostné události zadrhnutí při posunu, přiblížení a souběžném ukládání. Jen při zapnuté produktové diagnostice a v běžném editoru. Android FrameMetrics porovnává čas snímku s jeho vlastním limitem, bez pevného předpokladu 60 Hz. První snímek, chybějící údaje a nejednoznačná akce se nezaznamenávají; nejvýše jeden vzorek na akci za 250 ms. Relativní čas vychází z plánovaného okamžiku snímku. Jde o časovou souvislost, ne prokázanou příčinu, počet vynechaných snímků nebo měření skutečné prezentace; záznam neobsahuje dotyky ani souřadnice. Bez I/O, bez detailního měření CPU/RAM, bez zásahu do save/ACK. Pokročilá diagnostika zůstává v testovacím režimu.

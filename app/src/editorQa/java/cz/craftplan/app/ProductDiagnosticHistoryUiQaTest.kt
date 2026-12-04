@@ -3,6 +3,8 @@ package cz.craftplan.app
 import android.content.Intent
 import android.graphics.Rect
 import android.os.Build
+import android.os.ParcelFileDescriptor
+import android.util.Log
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.platform.app.InstrumentationRegistry
@@ -34,27 +36,6 @@ class ProductDiagnosticHistoryUiQaTest {
             fun click(res: Int) = await("click ${label(res)}") { clickNode(label(res)) }
 
             click(R.string.editor_settings)
-            await("camera and import quality buttons have a vertical gap") {
-                val tree = nodes()
-                fun button(res: Int) = tree.firstOrNull {
-                    it.isVisibleToUser && it.isClickable && it.contentDescription?.toString() == label(res)
-                }
-                val top = button(R.string.photo_quality_camera_default)
-                val bottom = button(R.string.photo_quality_import_default)
-                if (top == null || bottom == null) {
-                    tree.firstOrNull { it.isVisibleToUser && it.isScrollable }?.performAction(
-                        AccessibilityNodeInfo.ACTION_SCROLL_FORWARD,
-                    )
-                    false
-                } else {
-                    val topBounds = Rect().also(top::getBoundsInScreen)
-                    val bottomBounds = Rect().also(bottom::getBoundsInScreen)
-                    val minGap = (6 * app.resources.displayMetrics.density).toInt()
-                    bottomBounds.top - topBounds.bottom >= minGap
-                }
-            }
-            nodes().firstOrNull { it.isVisibleToUser && it.isScrollable }
-                ?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)
             click(R.string.product_diagnostics_history)
             await("OFF visible") { nodes().any { it.text?.toString() == label(R.string.product_diagnostics_off) } }
             await("select one report") {
@@ -80,8 +61,81 @@ class ProductDiagnosticHistoryUiQaTest {
         }
     }
 
+    @Test
+    fun settingsPhotoQualityButtonsHaveDistinctVisibleBounds() {
+        check(InstrumentationRegistry.getArguments().getString("craftplanDisposableQa") == "true")
+        check(Build.HARDWARE in setOf("ranchu", "goldfish") && BuildConfig.DEBUG && BuildConfig.ENABLE_STRESS_TOOLS)
+        val app = instrumentation.targetContext
+        val activity = instrumentation.startActivitySync(
+            Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        )
+        var geometry = "settings quality nodes not located"
+        try {
+            await("open CraftPlan settings") { clickNode(app.getString(R.string.editor_settings)) }
+            var lastScroll = SystemClock.uptimeMillis()
+            var scrolls = 0
+            await("both photo quality buttons visible in CraftPlan settings") {
+                val tree = nodes().filter { it.packageName?.toString() == app.packageName }
+                fun button(tag: String) = tree.firstOrNull {
+                    it.isVisibleToUser && (it.viewIdResourceName == tag ||
+                        it.extras.getString("androidx.compose.ui.semantics.testTag") == tag)
+                }
+                val top = button("settings_camera_quality")
+                val bottom = button("settings_import_quality")
+                if (top == null || bottom == null) {
+                    if (scrolls < 2 && SystemClock.uptimeMillis() - lastScroll > 600) {
+                        if (tree.firstOrNull { it.isVisibleToUser && it.isScrollable }?.performAction(
+                                AccessibilityNodeInfo.ACTION_SCROLL_FORWARD,
+                            ) == true) scrolls++
+                        lastScroll = SystemClock.uptimeMillis()
+                    }
+                    false
+                } else {
+                    val topBounds = Rect().also(top::getBoundsInScreen)
+                    val bottomBounds = Rect().also(bottom::getBoundsInScreen)
+                    val minGap = (6 * app.resources.displayMetrics.density).toInt()
+                    val gap = bottomBounds.top - topBounds.bottom
+                    geometry = "camera=$topBounds import=$bottomBounds gapPx=$gap requiredPx=$minGap"
+                    Log.i("CraftPlanQualityQa", geometry)
+                    assertTrue(geometry, !topBounds.isEmpty && !bottomBounds.isEmpty && gap >= minGap)
+                    true
+                }
+            }
+        } catch (failure: AssertionError) {
+            captureQualityFailure(geometry)
+            throw failure
+        } finally {
+            instrumentation.runOnMainSync { activity.finish() }
+            instrumentation.waitForIdleSync()
+        }
+    }
+
+    private fun captureQualityFailure(geometry: String) {
+        // This method is called only from the guarded disposable emulator test.
+        val automation = instrumentation.uiAutomation
+        runCatching {
+            val command = "screencap -p /data/local/tmp/craftplan-quality-qa.png"
+            ParcelFileDescriptor.AutoCloseInputStream(automation.executeShellCommand(command)).use { it.readBytes() }
+        }
+        runCatching {
+            val tree = nodes().joinToString("\n", prefix = "$geometry\n") { node ->
+                val bounds = Rect().also(node::getBoundsInScreen)
+                val tag = node.extras.getString("androidx.compose.ui.semantics.testTag")
+                "pkg=${node.packageName} visible=${node.isVisibleToUser} bounds=$bounds tag=$tag " +
+                    "id=${node.viewIdResourceName} " +
+                    "text=${node.text} description=${node.contentDescription}"
+            }
+            val (output, input) = automation.executeShellCommandRw("dd of=/data/local/tmp/craftplan-quality-qa.txt")
+            ParcelFileDescriptor.AutoCloseInputStream(output).use { response ->
+                ParcelFileDescriptor.AutoCloseOutputStream(input).bufferedWriter().use { it.write(tree) }
+                response.readBytes()
+            }
+        }
+    }
+
     private fun clickNode(label: String): Boolean {
-        val window = nodes()
+        val app = instrumentation.targetContext.packageName
+        val window = nodes().filter { it.packageName?.toString() == app }
         for (node in window) {
             if (node.isVisibleToUser && (node.text?.toString() == label ||
                     node.contentDescription?.toString() == label) && performClick(node)) return true

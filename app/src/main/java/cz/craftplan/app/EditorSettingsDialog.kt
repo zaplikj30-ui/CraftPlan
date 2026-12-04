@@ -25,6 +25,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -75,7 +77,10 @@ internal fun EditorSettingsDialog(state: PhotoEditorState, onDismiss: () -> Unit
                             Modifier.padding(top = 16.dp, bottom = 8.dp),
                             color = MaterialTheme.colorScheme.primary,
                             style = MaterialTheme.typography.titleSmall)
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Column(
+                            modifier = Modifier.semantics { testTagsAsResourceId = BuildConfig.ENABLE_STRESS_TOOLS },
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
                             for (forCamera in listOf(true, false)) {
                                 val label = stringResource(if (forCamera) R.string.photo_quality_camera_default
                                     else R.string.photo_quality_import_default)
@@ -85,7 +90,10 @@ internal fun EditorSettingsDialog(state: PhotoEditorState, onDismiss: () -> Unit
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
                                     PhotoQualityPicker(current, enabled = true,
-                                        select = { state.setDefaultPhotoQuality(forCamera, it) }, label = label)
+                                        select = { state.setDefaultPhotoQuality(forCamera, it) }, label = label,
+                                        buttonTestTag = if (!BuildConfig.ENABLE_STRESS_TOOLS) null
+                                            else if (forCamera) "settings_camera_quality" else "settings_import_quality",
+                                    )
                                 }
                             }
                         }

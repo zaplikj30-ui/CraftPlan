@@ -134,10 +134,12 @@ if [[ -n ${1:-} ]]; then
     save_ui_evidence=()
     if [[ $1 == --save-ui-qa || $1 == --save-recovery-qa || $1 == --saving-safety-qa ]]; then
       save_ui_evidence=(craftplan-save-ui-failure.png craftplan-save-ui-tree.txt)
-      for evidence in "${save_ui_evidence[@]}"; do
-        timeout 10 "$adb" shell rm -f "/data/local/tmp/$evidence"
-      done
+    elif [[ $1 == --f39-isolation-qa ]]; then
+      save_ui_evidence=(craftplan-quality-qa.png craftplan-quality-qa.txt)
     fi
+    for evidence in "${save_ui_evidence[@]}"; do
+      timeout 10 "$adb" shell rm -f "/data/local/tmp/$evidence"
+    done
     status=0
     ./gradlew --no-daemon --dependency-verification strict --no-build-cache --max-workers=2 -Dorg.gradle.jvmargs='-Xmx4g -XX:MaxMetaspaceSize=1g' -PcraftplanAndroidQa=true -Pandroid.testInstrumentationRunnerArguments.craftplanDisposableQa=true "-Pandroid.testInstrumentationRunnerArguments.class=$classes" :app:connectedDebugAndroidTest 2>&1 | tee "$report/android-test.log" || status=$?
     if (( status != 0 )); then
@@ -147,7 +149,7 @@ if [[ -n ${1:-} ]]; then
           sha256sum "$report/$evidence"
         else
           rm -f "$report/$evidence"
-          printf 'Save UI failure evidence unavailable: %s\n' "$evidence"
+          printf 'UI failure evidence unavailable: %s\n' "$evidence"
         fi
       done
     fi
