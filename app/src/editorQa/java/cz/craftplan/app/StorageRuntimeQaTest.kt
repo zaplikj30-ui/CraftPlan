@@ -290,7 +290,7 @@ class StorageRuntimeQaTest {
     }
 
     @Test
-    fun m2BatchMovePreservesMediaAndExactRevisionAcrossReopen() = isolated {
+    fun m2BatchMovePreservesMediaAndExactRevisionAcrossReopen() = isolated(allowIsolatedM2Tablet = true) {
         val loose = PhotoId(UUID.randomUUID().toString())
         val original = seedV2Photo(loose)
         lateinit var placed: OpenDocument
@@ -364,6 +364,104 @@ class StorageRuntimeQaTest {
             assertArrayEquals(photoBytes, reopened.photoBytes)
         }
     }
+
+    @Test
+    fun crossDeviceBackupExport() = isolated(crossDeviceRole = "SM-S928B") {
+        val token = crossDeviceToken()
+        val out = File(context.filesDir, "backup-qa-out-$token.zip")
+        check(!out.exists())
+        val loose = PhotoId(UUID.randomUUID().toString())
+        seedV2Photo(loose)
+        val stage = withDatabase { db ->
+            val (organization, imports) = organizedImports(db)
+            val (customer, job) = organization.createJobWithCustomer(
+                UUID.randomUUID().toString(), listOf("Cvičný zákazník", "", ""),
+                UUID.randomUUID().toString(), "Cvičná zakázka", "", "",
+            )
+            val folder = organization.create(UUID.randomUUID().toString(), OrganizationKind.FOLDER,
+                job.id, "Cvičná složka", "", "")
+            val pixelTest = android.graphics.Bitmap.createBitmap(64, 48, android.graphics.Bitmap.Config.ARGB_8888)
+            val secondJpeg = java.io.ByteArrayOutputStream().use { buffer ->
+                try {
+                    pixelTest.eraseColor(android.graphics.Color.BLUE)
+                    check(pixelTest.compress(android.graphics.Bitmap.CompressFormat.JPEG, 92, buffer))
+                } finally {
+                    pixelTest.recycle()
+                }
+                buffer.toByteArray()
+            }
+            val candidate = imports.receiveInto(secondJpeg.inputStream(), null, PhotoQuality.FULL, job.id)
+            val preview = previewJpeg(candidate, secondJpeg, null)
+            preview.bitmap.recycle()
+            val opened = imports.confirm(candidate, preview.photo)
+            val exact = snapshot("137 mm").dimensions.single().copy(id = UUID.randomUUID(), photoId = candidate.photoId)
+            val measured = DocumentSave(opened.version, 2, opened.snapshot.copy(dimensions = listOf(exact)))
+            assertEquals(measured.ack, imports.save(measured))
+            assertEquals(customer.id, job.parentId)
+            assertEquals(listOf(candidate.photoId), imports.list().inOrganization(job.id))
+            organization.moveConfirmedPhotos(mapOf(loose to null, candidate.photoId to job.id), folder.id)
+            assertEquals(setOf(loose, candidate.photoId), imports.list().inOrganization(folder.id).toSet())
+            assertEquals(measured.snapshot, imports.open(candidate.photoId).snapshot)
+            backupStore(db, imports).exportToPrivateStage()
+        }
+        check(stage.length() in 1..16L * 1024 * 1024)
+        Files.move(stage.toPath(), out.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+        syncPrivateDirectory(context.filesDir)
+        val cut = PortableBackupArchive.read(out)
+        assertEquals(2, cut.documents.size)
+        println("CRAFTPLAN_CROSS_DEVICE_EXPORT " + sha256(out.readBytes()))
+    }
+
+    @Test
+    fun crossDeviceBackupRestore() = isolated(crossDeviceRole = "SM-X936B") {
+        val token = crossDeviceToken()
+        val archive = File(context.filesDir, "backup-qa-in-$token.zip")
+        val expected = checkNotNull(InstrumentationRegistry.getArguments().getString("craftplanCrossDeviceSha"))
+        check(expected.matches(Regex("[a-f0-9]{64}")))
+        assertTrue(Files.isRegularFile(archive.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS))
+        assertTrue(archive.length() in 1..16L * 1024 * 1024)
+        val bytes = archive.readBytes()
+        assertEquals(expected, sha256(bytes))
+        val media = mutableMapOf<PhotoId, ByteArray>()
+        val expectedCut = PortableBackupArchive.read(archive) { photo, content -> media[photo.id] = content }
+        assertEquals(2, expectedCut.documents.size)
+        assertEquals(2, media.values.map(::sha256).toSet().size)
+        assertEquals(3, expectedCut.nodes.size)
+        withDatabase { db ->
+            val (_, imports) = organizedImports(db)
+            assertFalse(db.backupCatalog().hasNonSyntheticWork())
+            val restore = backupStore(db, imports).restoreClean(bytes.inputStream())
+            assertEquals(expectedCut.backupId, restore.backupId)
+            assertEquals(expectedCut.snapshotCutId, restore.snapshotCutId)
+        }
+        withDatabase { db ->
+            val (organization, imports) = organizedImports(db)
+            assertEquals(expectedCut.nodes.associateBy { it.id }, organization.nodes().associateBy { it.id })
+            val folder = expectedCut.nodes.single { it.kind == OrganizationKind.FOLDER }
+            val ids = expectedCut.documents.map { PhotoId(it.head.documentId) }.toSet()
+            assertEquals(ids, imports.list().inOrganization(folder.id).toSet())
+            assertTrue(expectedCut.documents.all { it.nodeId == folder.id })
+            for (document in expectedCut.documents) {
+                val id = PhotoId(document.head.documentId)
+                val reopened = imports.open(id)
+                assertFalse(reopened.recovered)
+                assertEquals(DocumentVersion(document.head.storageGeneration, document.head.revisionId), reopened.version)
+                assertArrayEquals(media.getValue(id), reopened.photoBytes)
+                assertEquals(SnapshotCodec.decode(document.revisions.first().snapshot), reopened.snapshot)
+                assertEquals(document.revisions.size.toLong(), db.documents().revisionCount(id.name))
+                for (revision in document.revisions) {
+                    val row = checkNotNull(db.documents().revision(revision.revisionId))
+                    assertEquals(revision, row.copy(snapshot = revision.snapshot))
+                    assertArrayEquals(revision.snapshot, row.snapshot)
+                }
+            }
+        }
+        println("CRAFTPLAN_CROSS_DEVICE_RESTORED $expected")
+    }
+
+    private fun crossDeviceToken(): String = checkNotNull(
+        InstrumentationRegistry.getArguments().getString("craftplanCrossDeviceToken"),
+    ).also { check(it.matches(Regex("[a-f0-9]{32}"))) }
 
     @Test
     fun portableBackupRestoresExactPhotosAndPlacementIntoSeparateCleanWorkspace() = isolated(allowIsolatedM2Tablet = true) {
@@ -587,6 +685,7 @@ class StorageRuntimeQaTest {
 
     private fun isolated(
         allowIsolatedM2Tablet: Boolean = false,
+        crossDeviceRole: String? = null,
         test: suspend Fixture.() -> Unit,
     ) = runBlocking {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
@@ -596,7 +695,10 @@ class StorageRuntimeQaTest {
             Build.HARDWARE in setOf("ranchu", "goldfish")
         val verifiedTabletCopy = allowIsolatedM2Tablet && args.getString("craftplanIsolatedTabletQa") == "true" &&
             context.packageName == "cz.craftplan.app.m2qa" && Build.MODEL == "SM-X936B"
-        check(BuildConfig.DEBUG && BuildConfig.ENABLE_STRESS_TOOLS && (disposableEmulator || verifiedTabletCopy))
+        val verifiedTransferCopy = crossDeviceRole != null && Build.MODEL == crossDeviceRole &&
+            args.getString("craftplanCrossDeviceQa") == "true" && context.packageName == "cz.craftplan.app.m2qa"
+        check(BuildConfig.DEBUG && BuildConfig.ENABLE_STRESS_TOOLS &&
+            (disposableEmulator || verifiedTabletCopy || verifiedTransferCopy))
         val directory = Files.createTempDirectory(context.cacheDir.toPath(), "storage-qa-").toFile()
         try {
             syncPrivateDirectory(context.cacheDir)
