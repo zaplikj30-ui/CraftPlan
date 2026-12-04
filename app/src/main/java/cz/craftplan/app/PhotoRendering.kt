@@ -2,6 +2,8 @@ package cz.craftplan.app
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.ColorSpace
 import android.graphics.ImageDecoder
 import android.graphics.Matrix
@@ -41,6 +43,7 @@ internal fun sourceOrientation(tag: String?): Int? =
 internal enum class ImportRejection {
     CAMERA_OUTPUT_WRITING, CAMERA_OUTPUT_EMPTY, CAMERA_OUTPUT_CHANGED, CAMERA_SOURCE_PROTECTED, PHOTO_SIZE_LIMIT, PHOTO_PIXEL_LIMIT, STAGED_INTEGRITY, JPEG_SIGNATURE, JPEG_TRUNCATED,
     JPEG_HEADER_INVALID, JPEG_DECODE_MALFORMED, JPEG_DECODE_FAILED, JPEG_METADATA_INVALID,
+    UNSUPPORTED_PHOTO_FORMAT,
 }
 
 internal class ImportValidationFailure(
@@ -48,6 +51,17 @@ internal class ImportValidationFailure(
     val decoderConfirmedMalformed: Boolean = false,
     val decoderConfirmedIncomplete: Boolean = false,
 ) : IllegalArgumentException()
+
+internal enum class PhotoMediaFormat(val mime: String, val suffix: String) {
+    JPEG("image/jpeg", "jpg"), PNG("image/png", "png"), HEIF("image/heif", "heic");
+
+    companion object {
+        val pickerMimeTypes = arrayOf(JPEG.mime, PNG.mime, "image/heic", HEIF.mime)
+
+        fun fromMime(mime: String?): PhotoMediaFormat? =
+            if (mime == "image/heic") HEIF else entries.firstOrNull { it.mime == mime }
+    }
+}
 
 private data class DecodedJpeg(val bitmap: Bitmap, val partial: Boolean)
 
@@ -83,7 +97,12 @@ internal fun previewJpeg(
     return ImportPreview(candidate, photo, decoded.bitmap, decoded.partial)
 }
 
-internal fun decodeRecoveryPreview(copy: CaptureCopy, allowPartial: Boolean = false): RecoveryImage<Bitmap> {
+internal fun decodeRecoveryPreview(
+    copy: CaptureCopy, allowPartial: Boolean = false, allowStaticImport: Boolean = false,
+): RecoveryImage<Bitmap> {
+    if (allowStaticImport && !isJpegSource(copy.bytes)) {
+        return RecoveryImage(previewStaticImport(copy.candidate, copy.bytes, null, maximumEdge = 768).bitmap, false)
+    }
     val decoded = decodeJpeg(copy.bytes, inspectJpeg(copy.candidate, copy.bytes),
         maximumEdge = 768, allowPartial = allowPartial)
     return RecoveryImage(decoded.bitmap, decoded.partial)
@@ -100,15 +119,21 @@ private fun inspectJpeg(candidate: ImportCandidate, bytes: ByteArray): StoredPho
     } catch (_: IllegalArgumentException) {
         throw ImportValidationFailure(ImportRejection.JPEG_METADATA_INVALID)
     }
-    val mediaId = UUID.nameUUIDFromBytes("craftplan-photo:${candidate.photoId.name}".toByteArray(Charsets.US_ASCII))
+    val mediaId = photoMediaId(candidate.photoId)
     return StoredPhoto(candidate.photoId, mediaId, candidate.digest, bytes.size, bounds.outWidth, bounds.outHeight,
         orientation, 2, orientation ?: 1, "full", "image/jpeg")
 }
 
+internal fun photoMediaId(id: PhotoId): UUID =
+    UUID.nameUUIDFromBytes("craftplan-photo:${id.name}".toByteArray(Charsets.US_ASCII))
+
+internal fun isJpegSource(bytes: ByteArray): Boolean =
+    bytes.size >= 2 && bytes[0] == 0xff.toByte() && bytes[1] == 0xd8.toByte()
+
 internal fun decodePhoto(bytes: ByteArray, photo: StoredPhoto): Bitmap =
-    // Older versions accepted damaged images; preserve access to existing work.
+    // Older versions accepted damaged JPEGs; preserve access to existing work.
     if (photo.anchorMapVersion == 1) decodeLegacyPhoto(bytes, photo)
-    else decodeJpeg(bytes, photo, allowPartial = true).bitmap
+    else decodeJpeg(bytes, photo, allowPartial = photo.mimeType == PhotoMediaFormat.JPEG.mime).bitmap
 
 /** Maps extents between the raw JPEG axes and the canonical editor axes in either direction. */
 internal fun photoDimensions(width: Int, height: Int, orientation: Int): Pair<Int, Int> {
@@ -149,15 +174,27 @@ internal fun encodeReducedPhoto(source: File, output: File, photo: StoredPhoto, 
                     out.write(bytes, offset, length)
                 }
             }
-            if (!bitmap.compress(Bitmap.CompressFormat.JPEG, quality.jpegQuality, bounded)) {
-                throw IOException("JPEG encoding failed")
+            val flattened = if (photo.mimeType == PhotoMediaFormat.PNG.mime && bitmap.hasAlpha()) {
+                Bitmap.createBitmap(bitmap.width, bitmap.height, Bitmap.Config.ARGB_8888).apply {
+                    eraseColor(Color.WHITE)
+                    Canvas(this).drawBitmap(bitmap, 0f, 0f, null)
+                    setHasAlpha(false)
+                }
+            } else bitmap
+            try {
+                if (!flattened.compress(Bitmap.CompressFormat.JPEG, quality.jpegQuality, bounded)) {
+                    throw IOException("JPEG encoding failed")
+                }
+            } finally {
+                if (flattened !== bitmap) flattened.recycle()
             }
         }
     } finally {
         bitmap.recycle()
     }
-    val exif = ExifInterface(source.absolutePath)
-    val provenance = buildMap {
+    val exif = if (photo.mimeType == PhotoMediaFormat.JPEG.mime) ExifInterface(source.absolutePath)
+        else try { ExifInterface(source.absolutePath) } catch (_: IOException) { null }
+    val provenance = if (exif == null) emptyMap() else buildMap {
         for (tag in SourcePhotoTag.entries) {
             // AndroidX logs malformed GPS timestamp arrays when formatting them. The tag
             // must contain exactly three 8-byte rationals before invoking that formatter.
@@ -180,7 +217,8 @@ internal fun encodeReducedPhoto(source: File, output: File, photo: StoredPhoto, 
     }
     val result = photo.copy(sha256 = hash.digest().joinToString("") { "%02x".format(it) }, size = size,
         width = target.first, height = target.second, storedOrientation = 1, anchorMapVersion = 2,
-        quality = quality.storedName, sourceMetadata = provenance, sourceSha256 = photo.sha256)
+        quality = quality.storedName, mimeType = PhotoMediaFormat.JPEG.mime,
+        sourceMetadata = provenance, sourceSha256 = photo.sha256)
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeFile(output.absolutePath, bounds)
     require(bounds.outWidth == result.width && bounds.outHeight == result.height)
@@ -205,7 +243,12 @@ private fun decodeJpegSource(
     var partial = false
     val bitmap = try {
         ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
-            if (info.mimeType != "image/jpeg") throw ImportValidationFailure(ImportRejection.JPEG_SIGNATURE)
+            val expectedFormat = PhotoMediaFormat.fromMime(photo?.mimeType ?: PhotoMediaFormat.JPEG.mime)
+            if (PhotoMediaFormat.fromMime(info.mimeType) != expectedFormat ||
+                expectedFormat != PhotoMediaFormat.JPEG && info.isAnimated
+            ) {
+                throw ImportValidationFailure(ImportRejection.JPEG_SIGNATURE)
+            }
             val width = info.size.width
             val height = info.size.height
             if (photo != null && (photo.anchorMapVersion == 2 || targetSize != null) && expectedSize != (width to height)) {

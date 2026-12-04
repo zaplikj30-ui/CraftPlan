@@ -219,7 +219,8 @@ internal class PhotoEditorState(
         try {
             val result = withContext(Dispatchers.IO) {
                 storage.imports.inspectRecovery(case, { revokeCameraOutput(getApplication(), it) }) { copy ->
-                    decodeRecoveryPreview(copy, allowPartial = case is PhotoRecoveryCase.Saved)
+                    decodeRecoveryPreview(copy, allowPartial = case is PhotoRecoveryCase.Saved,
+                        allowStaticImport = case !is PhotoRecoveryCase.Camera)
                 }
             }
             return if (confirmationAttempts.any { it.photoId == case.id }) result?.copy(discardCandidate = null) else result

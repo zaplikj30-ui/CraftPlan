@@ -2,6 +2,13 @@
 
 ## Aktuální stav a další krok
 
+### M1 – statický import PNG a HEIC/HEIF (4. 12. 2026)
+
+- Statický PNG a jediný statický HEIC/HEIF přidáváme přes standardní [Android ImageDecoder](https://developer.android.com/reference/android/graphics/ImageDecoder); HEIF navíc musí prokázat jediný obraz metadaty [MediaMetadataRetriever](https://developer.android.com/reference/android/media/MediaMetadataRetriever). Podpora variant HEIF závisí na skutečném dekodéru zařízení, zejména u [10bitových obrazů](https://developer.android.com/media/platform/supported-formats). APNG (včetně `acTL` před `IDAT` dle [PNG specifikace](https://www.w3.org/TR/png-3/)), kolekce a neověřené formáty nejsou převáděny na první snímek. Limity 32 MiB/120 Mpx beze změny. Focení nadále JPEG.
+- Plná ukládá originální bajty, správný typ média a orientované souřadnice Androidu ve verzi snapshotu 5; starší JPEG verze, jména souborů a kotvy se nemění. Střední/Úsporná ukládá jeden JPEG podle stávajících profilů a kontroluje původní SHA-256. U průhledného PNG je před potvrzením výslovně uvedeno bílé pozadí u JPEG; volba Plná ponechá průhlednost. Externí soubor se nemění. Stejná cesta potvrzení, zápisu a ověření revize jako dosud.
+- Zkouška Android QA používá syntetický průhledný PNG a vlastní dvě malé HEVC/HEIF zkoušky (96 × 64; barvy vykreslené lokálně do umělého motivu, bez reálných fotek či EXIF). Ověřuje defer/reopen, kótu, jeden uložený soubor, shodu bajtů a odmítnutí kolekce. Referenční telefon, tablet a další formáty (WebP/BMP aj.) nejsou tímto automaticky potvrzeny. Brána M1 zůstává otevřená.
+- Lokálně 463/463 JVM PASS (0 chyb a přeskočení), Android QA zkompilována, 37 ověřovačů reportů PASS; samotný běh v Androidu zatím bez výsledku. Žádné nové distribuované APK.
+
 ### M1 – závěr nezávislé kontroly celého rozsahu (4. 12. 2026)
 
 **M1 zůstává otevřené.** Nezávislá kontrola zdroje, kontraktů a důkazů na [45a01e1](https://github.com/zaplikj30-ui/CraftPlan/commit/45a01e1e6e21c3d22803b4299f9e5cb4f65a2447) doporučila M1 neuzavřít. Zdroj APK 252 a audit se lišily pouze dokumentací. Čtení zdrojů a historie není nový běh testů. Audit v kontrolovaném rozsahu nedoložil ztrátu potvrzené revize ani přenos fotografií či kót; neprokazuje tím odolnost proti výpadku napájení ani nulový síťový provoz rukopisného SDK.

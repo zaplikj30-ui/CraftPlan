@@ -337,4 +337,5 @@
     <string name="product_diagnostics_save_description">Souhrn zůstane jen v telefonu, dokud ho sám nesdílíš.</string>
     <string name="product_diagnostics_confirm_delete">Smazat záznamy?</string>
     <string name="product_diagnostics_delete_description">Počet záznamů k odstranění: %1$d. Fotky a kóty zůstanou beze změny.</string>
+    <string name="photo_png_reduced_white">Při zmenšení do JPEG se průhlednost nahradí bílou. Kvalita Plná ji zachová.</string>
 </resources>

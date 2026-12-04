@@ -33,7 +33,7 @@ internal class PrivatePhotoStore(
         if (absent) {
             val bytes = readBundled()
             val staged = storagePhase(StoragePhase.PHOTO_STAGE_CREATE) {
-                Files.createTempFile(directory.toPath(), ".photo-staged-", ".jpg").toFile()
+                Files.createTempFile(directory.toPath(), ".photo-staged-", ".tmp").toFile()
             }
             try {
                 storagePhase(StoragePhase.PHOTO_STAGE_WRITE) {
@@ -95,5 +95,5 @@ internal class PrivatePhotoStore(
 internal fun StoredPhoto.mediaFileName(): String = if (id == PhotoId.SYNTHETIC_WORKBENCH) {
     "photo-$sha256.jpg"
 } else {
-    "photo-${id.name}-$sha256.jpg"
+    "photo-${id.name}-$sha256.${requireNotNull(PhotoMediaFormat.fromMime(mimeType)).suffix}"
 }

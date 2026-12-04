@@ -27,7 +27,12 @@ internal data class StoredPhoto(
         require(size in 1..MAX_PHOTO_BYTES && width > 0 && height > 0 &&
             width.toLong() * height <= MAX_PHOTO_PIXELS)
         require(sourceExifOrientation == null || sourceExifOrientation in 1..8)
-        require(anchorMapVersion in 1..2 && mimeType == "image/jpeg")
+        require(anchorMapVersion in 1..2 && PhotoMediaFormat.fromMime(mimeType)?.mime == mimeType)
+        // Non-JPEG originals use Android's displayed coordinate plane, not JPEG's raw EXIF plane.
+        if (mimeType != PhotoMediaFormat.JPEG.mime) {
+            require(anchorMapVersion == 2 && storedOrientation == 1 &&
+                sourceExifOrientation == null && quality == PhotoQuality.FULL.storedName)
+        }
         val profile = requireNotNull(PhotoQuality.fromStoredName(quality))
         if (profile == PhotoQuality.FULL) {
             require(storedOrientation == (sourceExifOrientation ?: 1) && sourceMetadata.isEmpty() && sourceSha256 == null)
@@ -69,6 +74,7 @@ internal object SnapshotCodec {
     private const val LEGACY_FORMAT_VERSION = 2
     private const val NATIVE_ORIENTATION_FORMAT_VERSION = 3
     private const val REDUCED_PHOTO_FORMAT_VERSION = 4
+    private const val STATIC_ORIGINAL_FORMAT_VERSION = 5
     private const val MEASUREMENT_VERSION = 1
     private const val MAX_DIMENSIONS = 20_000
 
@@ -79,6 +85,7 @@ internal object SnapshotCodec {
             val photo = snapshot.photo
             val version = when {
                 photo.quality != PhotoQuality.FULL.storedName -> REDUCED_PHOTO_FORMAT_VERSION
+                photo.mimeType != PhotoMediaFormat.JPEG.mime -> STATIC_ORIGINAL_FORMAT_VERSION
                 photo.anchorMapVersion == 1 -> LEGACY_FORMAT_VERSION
                 else -> NATIVE_ORIENTATION_FORMAT_VERSION
             }
@@ -99,12 +106,13 @@ internal object SnapshotCodec {
         require(bytes.size <= MAX_SNAPSHOT_BYTES)
         return DataInputStream(ByteArrayInputStream(bytes)).use { input ->
             val version = input.readInt()
-            require(version in 1..REDUCED_PHOTO_FORMAT_VERSION)
+            require(version in 1..STATIC_ORIGINAL_FORMAT_VERSION)
             require(input.readInt() == MEASUREMENT_VERSION)
             val photo = input.readPhoto(version)
             require(version != 1 || photo == StoredPhoto.synthetic)
             require((version >= NATIVE_ORIENTATION_FORMAT_VERSION) == (photo.anchorMapVersion == 2))
             require((version == REDUCED_PHOTO_FORMAT_VERSION) == (photo.quality != PhotoQuality.FULL.storedName))
+            require((version == STATIC_ORIGINAL_FORMAT_VERSION) == (photo.mimeType != PhotoMediaFormat.JPEG.mime))
             val showNotes = input.readFlag()
             val count = input.readInt()
             require(count in 0..MAX_DIMENSIONS)

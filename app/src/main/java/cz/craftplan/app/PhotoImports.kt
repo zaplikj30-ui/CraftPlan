@@ -458,8 +458,11 @@ internal class PhotoImports(
                 )
             } else {
                 val quality = if (existing != null) PhotoQuality.FULL else staging.quality(candidate.photoId)
-                previewJpeg(candidate, bytes, existing, verifyMalformedHeader = !newExternalImport)
-                    .copy(quality = quality)
+                val photo = if (existing?.mimeType == PhotoMediaFormat.JPEG.mime ||
+                    existing == null && (isJpegSource(bytes) || !newExternalImport && !captures.outputDefinitelyAbsent(candidate.photoId))
+                ) previewJpeg(candidate, bytes, existing, verifyMalformedHeader = !newExternalImport)
+                else previewStaticImport(candidate, bytes, existing)
+                photo.copy(quality = quality)
             }
         }
     }
@@ -674,7 +677,8 @@ internal class PhotoImports(
             failure.decoderConfirmedMalformed) ||
             (failure.reason == ImportRejection.JPEG_TRUNCATED && failure.decoderConfirmedIncomplete)
         val refusedExternal = freshExternal && (failure.reason == ImportRejection.JPEG_HEADER_INVALID ||
-            failure.reason == ImportRejection.JPEG_SIGNATURE)
+            failure.reason == ImportRejection.JPEG_SIGNATURE ||
+            failure.reason == ImportRejection.UNSUPPORTED_PHOTO_FORMAT)
         if (!contentDamage && !refusedExternal) return false
         if (hasConfirmationEvidence(candidate.photoId)) return false
         if (completedCamera) {

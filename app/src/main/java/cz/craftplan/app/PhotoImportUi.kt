@@ -275,7 +275,7 @@ internal fun PhotoImportControls(
         state.diagnostics.beginExternalImportPicker()
         var launched = false
         try {
-            picker.launch(arrayOf("image/jpeg"))
+            picker.launch(PhotoMediaFormat.pickerMimeTypes)
             launched = true
         } catch (_: ActivityNotFoundException) {
             Toast.makeText(pickerContext.applicationContext, R.string.photo_add_failed, Toast.LENGTH_SHORT).show()
@@ -556,6 +556,9 @@ internal fun PhotoImportControls(
                     ) {
                         PhotoQualityPicker(shown.quality, reviewEnabled && !state.retryingPhotoConfirmation,
                             { state.changeReviewQuality(shown.candidate, it) })
+                        if (shown.photo.mimeType == PhotoMediaFormat.PNG.mime && shown.bitmap.hasAlpha() &&
+                            shown.quality != PhotoQuality.FULL
+                        ) Text(stringResource(R.string.photo_png_reduced_white))
                     } else {
                         Text(stringResource(when {
                             recoveryOpen -> R.string.photo_recovery_heading
