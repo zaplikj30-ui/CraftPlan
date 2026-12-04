@@ -46,6 +46,12 @@ Stav k 4. 12. 2026. Tato mapa je orientační rozcestník a kontrola návaznost�
 - **F10/F13**: hlasové kótování po zahájení relace, více kót, společná následná kontrola „Potvrdit vše“ (UX-101). AI nesmí odhad vydávat za naměřenou délku. **F39** volitelná malá diagnostika od M1; plný automatický tester jen později v testovací sestavě. Rychlá spoušť vestavěného foťáku zůstala experimentem, nenahrazuje spolehlivou variantu.
 - **Nedořešené nebo pozdější:** poznámkový blok/checklist, výměna podkladové fotky a zachování kotev, barevné motivy a vzory, rozložení pro velké/skládací displeje, pero/myš/klávesnice, čeština a první další jazyk angličtina, čas práce, ceny/faktury, zákaznický režim a vědomé sdílení, QR platby, licence a případné zpoplatnění. **F31/F32 odloženo**, ne zrušeno. Konfigurátor–Nářezák a Převaděč spojitosti jsou samostatné, propojení jen po rozhodnutí. Výchozí barvy, styl a systémový režim viz UX-69–72/95–99; neodvozovat konečnou volbu ze zkušebního tmavého/světlého okna M1.
 
+### Budoucí vylepšení editoru – přeměření přímo na kótě (5. 12. 2026)
+
+- **Viditelně na fotce:** při vědomém přeměření téže kóty ukázat ve stávajícím popisku např. **605 → 597 mm**. Šipka od původní naměřené hodnoty k aktuální; aktuální hodnota zvýrazněná a dál jediná platná pro výpočty a běžné operace. Popisek nemá vyžadovat otevření dialogu ani samostatný štítek „Změněno“.
+- **Přeměření není oprava překlepu.** Vědomé přeměření uchová první a následná skutečná měření; po třetím přeměření popisek nadále porovnává výchozí hodnotu s aktuální. Oprava chybně zadané hodnoty sama nevytvoří změnu na zakázce. Neměnit ID kóty ani její kotvy; přesné hodnoty a jednotky uchovat odděleně od popisku.
+- **Rozsah:** nápad pro editor po M2, ne automatické porovnávání fotek, samostatný checklist před odjezdem ani plná historie celé zakázky F32. Podobu ovládání, případný export a datovou kompatibilitu ověřit před implementací; do té doby žádná změna aplikace.
+
 ### Pojistka před předěláváním
 
 Před každou další částí M2–M5 zkontrolovat odpovídající řádek matice a novější UX, přidat ověřovací scénář a doložit výsledek v README. Průběžně chránit stabilní ID a přesná měření; držet dokument a odvozené náhledy/výstupy odděleně, verzovat data zvlášť od aplikace, nevyvozovat kompatibilitu z čísla APK. Rozpor zapsat s oběma zdroji a rozhodnutím; chybějící důkaz označit NOT RUN, ne vynechat. V budoucnu tato mapa odkazuje na původní registr, nepřepisuje jeho 128 položek ani jednotlivé rozhodovací detaily.
