@@ -34,6 +34,7 @@ internal data class PhotoList(
     val confirmedWithRecoverySources: List<PhotoId> = emptyList(),
     // Presentation hint only: never permission to delete or hide a protected source.
     val emptyCaptureOnly: Set<PhotoId> = emptySet(),
+    val unconfirmedPublications: List<PhotoId> = emptyList(),
 )
 
 internal sealed interface CaptureSource {
@@ -123,8 +124,9 @@ internal class PhotoImports(
     private val captures = CameraCaptureStore(File(directory, CameraCaptureStore.DIRECTORY), syncDirectory)
 
     suspend fun list(): PhotoList {
-        // Listing is lightweight. Verify the reachable revision and media when a photo opens.
-        val confirmed = transactions.read { confirmedPhotoIds() }.mapNotNull { id ->
+        // Repair only proven completed receives; partial streams never become candidates.
+        staging.recoverCompletedExternalReceives()
+        val published = transactions.read { confirmedPhotoIds() }.mapNotNull { id ->
             try {
                 PhotoId(id).takeIf { it.documentId == id }
             } catch (_: IllegalArgumentException) {
@@ -132,14 +134,14 @@ internal class PhotoImports(
             }
         }
         val cameraAttempts = captures.attempts()
-        val committed = confirmed.toHashSet()
+        val committed = published.toHashSet()
         val staged = staging.candidates()
         val conflictingStages = staged.groupBy { it.photoId }.filterValues { it.size > 1 }.keys
         val publicationIds = staging.publicationIds()
         val stagedIds = staged.mapTo(hashSetOf()) { it.photoId }
         val pendingCaptures = (cameraAttempts + conflictingStages + publicationIds.filterNot { it in stagedIds })
             .distinct().filterNot { it in committed }
-        val represented = (confirmed + pendingCaptures).toHashSet()
+        val represented = (published + pendingCaptures).toHashSet()
         val recoveryIds = (cameraAttempts + stagedIds + publicationIds).toHashSet()
         val emptyCandidates = pendingCaptures.filter { it !in stagedIds && captures.isEmptyOutput(it) }
         val emptyCaptureOnly = if (emptyCandidates.isEmpty()) emptySet() else transactions.read {
@@ -147,8 +149,37 @@ internal class PhotoImports(
                 !staging.hasPublication(it) && head(it.documentId) == null && !hasRevisions(it.documentId) && !catalog.exists(it.name)
             }
         }
-        return PhotoList(confirmed, staged.filterNot { it.photoId in represented },
-            pendingCaptures, confirmed.filter { it in recoveryIds }, emptyCaptureOnly)
+        // A visible head can precede the directory ACK. Its private input is retained until
+        // confirmation succeeds. Re-prove only these exceptional rows, not every saved photo.
+        val withRecoverySources = published.filter { it in recoveryIds }
+        val uncertain = withRecoverySources.filterNot { hasDurableFirstPublication(it) }
+        return PhotoList(published - uncertain.toSet(), staged.filterNot { it.photoId in represented },
+            pendingCaptures, withRecoverySources, emptyCaptureOnly, uncertain)
+    }
+
+    private suspend fun hasDurableFirstPublication(id: PhotoId): Boolean = try {
+        val verified = DocumentRepository.openConfirmed(transactions, id, ::existingRepository)
+        val photo = verified.snapshot.photo
+        val initial = SnapshotCodec.encode(DocumentSnapshot(emptyList(), true, photo))
+        val initialDigest = sha256(initial)
+        val exact = !verified.recovered && photo.id == id && transactions.read {
+            val current = head(id.documentId)
+            val operation = operation(id.name)
+            current != null && current.storageGeneration == verified.version.storageGeneration &&
+                current.revisionId == verified.version.revisionId &&
+                operation != null && operation.documentId == id.documentId &&
+                operation.storageGeneration == verified.version.storageGeneration &&
+                operation.revisionId == photo.mediaId.toString() &&
+                operation.previousRevisionId == null && operation.editGeneration == 1L &&
+                operation.snapshotDigest == initialDigest && operation.snapshot.contentEquals(initial)
+        }
+        // openConfirmed already validates the media and re-establishes the media barriers.
+        if (exact) storagePhase(StoragePhase.DB_DIRECTORY_SYNC) { syncDirectory(directory) }
+        exact
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        false
     }
 
     fun receive(
@@ -157,10 +188,12 @@ internal class PhotoImports(
         val id = PhotoId(UUID.randomUUID().toString())
         if (quality != PhotoQuality.FULL) staging.recordQuality(id, quality)
         try {
-            staging.receive(input, id, timing = timing)
+            staging.receive(input, id, timing = timing, recoverCompletedExternalReceive = true)
         } catch (error: Exception) {
-            // A failed directory acknowledgement may still have left a recoverable ready file.
-            if (staging.candidates().none { it.photoId == id }) staging.clearDraftFiles(id)
+            // Preserve the draft quality with either a ready file or a complete-receive record.
+            if (!staging.hasCompletedExternalReceive(id) && staging.candidates().none { it.photoId == id }) {
+                staging.clearDraftFiles(id)
+            }
             throw error
         }
     }

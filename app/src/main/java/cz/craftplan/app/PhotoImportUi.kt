@@ -313,6 +313,11 @@ internal fun PhotoImportControls(
             stringResource(R.string.photo_list_saved, state.importedPhotos.confirmed.size)
             else stringResource(R.string.photo_list_saved_title))
     }
+    if (state.importedPhotos.unconfirmedPublications.isNotEmpty() && listStatus == PhotoListStatus.READY) {
+        TextButton(onClick = state::refreshImports, enabled = listEnabled) {
+            Text(stringResource(R.string.photo_unconfirmed_publications, state.importedPhotos.unconfirmedPublications.size))
+        }
+    }
     if (cases.isNotEmpty() && listStatus == PhotoListStatus.READY) {
         TextButton(onClick = {
             state.suppressAutomaticRecovery()

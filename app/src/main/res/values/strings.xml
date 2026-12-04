@@ -94,6 +94,7 @@
     <string name="camera_resume">Rozpracovaná fotografie %1$d</string>
     <string name="photo_list_saved">Uložené fotografie (%1$d)</string>
     <string name="photo_list_saved_title">Uložené fotografie</string>
+    <string name="photo_unconfirmed_publications">NEPOTVRZENO (%1$d) · Zkontrolovat znovu</string>
     <string name="photo_list_empty">Žádné fotografie</string>
     <string name="photo_list_loading">Načítám přehled fotografií…</string>
     <string name="photo_list_retry">Přehled se nepodařilo načíst. Zkusit znovu</string>

@@ -720,7 +720,8 @@ class PhotoImportTest {
 
         denyAck = true
         assertThrows(UncertainDocumentSave::class.java) { runBlocking { imports().confirm(candidate, photo) } }
-        assertEquals(listOf(id), imports().list().confirmed)
+        assertTrue(imports().list().confirmed.isEmpty())
+        assertEquals(listOf(id), imports().list().unconfirmedPublications)
         assertTrue(imports().list().captures.isEmpty())
         assertThrows(StorageFailure::class.java) { runBlocking { imports().stageCapture(id) } }
         assertThrows(StorageFailure::class.java) { runBlocking { imports().confirm(candidate, photo) } }
@@ -730,6 +731,8 @@ class PhotoImportTest {
         assertEquals(1, db.revisions.size)
 
         denyAck = false
+        assertEquals(listOf(id), imports().list().confirmed)
+        assertTrue(imports().list().unconfirmedPublications.isEmpty())
         assertArrayEquals(bytes, imports().open(id).photoBytes)
         assertFalse(raw.exists())
         assertTrue(staging(dir).candidates().isEmpty())
@@ -1194,6 +1197,63 @@ class PhotoImportTest {
         })
         assertThrows(IOException::class.java) { runBlocking { imports.open(photo.id) } }
         assertEquals(latestId, db.heads[photo.id.documentId]?.revisionId)
+    }
+
+    @Test
+    fun completedExternalReceiveRemainsRecoverableWhenReadyRenameDoesNotHappen() = runBlocking {
+        val dir = folder.newFolder()
+        val db = TestDocumentTransactions()
+        val catalog = TestCatalog(db)
+        val bytes = bundledSyntheticPhoto()
+        val failing = ImportStaging(dir, {}) { source, target ->
+            if (target.name.startsWith("import-") && target.name.endsWith(".ready")) {
+                throw IOException("Interrupted before publishing the verified ready file")
+            }
+            rename(source, target)
+        }
+        fun imports(files: ImportStaging) =
+            PhotoImports(dir, {}, files, db, catalog) { _, _ -> error("No publication expected") }
+        assertThrows(StorageFailure::class.java) {
+            imports(failing).receive(bytes.inputStream(), quality = PhotoQuality.MEDIUM)
+        }
+        val fresh = staging(dir)
+        val recovered = imports(fresh).list().pending.single()
+        assertEquals(sha256(bytes), recovered.digest)
+        assertArrayEquals(bytes, fresh.read(recovered))
+        assertEquals(PhotoQuality.MEDIUM, fresh.quality(recovered.photoId))
+        assertEquals(listOf(recovered), imports(staging(dir)).list().pending)
+    }
+
+    @Test
+    fun completedExternalReceiveDoesNotPromoteOrDeleteDamagedBytes() = runBlocking {
+        val dir = folder.newFolder()
+        val db = TestDocumentTransactions()
+        val catalog = TestCatalog(db)
+        val bytes = bundledSyntheticPhoto()
+        val interrupted = ImportStaging(dir, {}) { source, target ->
+            if (target.name.startsWith("import-") && target.name.endsWith(".ready")) throw IOException()
+            rename(source, target)
+        }
+        fun imports(files: ImportStaging) =
+            PhotoImports(dir, {}, files, db, catalog) { _, _ -> error("No publication expected") }
+        assertThrows(StorageFailure::class.java) { imports(interrupted).receive(bytes.inputStream()) }
+        val part = checkNotNull(dir.listFiles()).single { it.name.matches(Regex("[.]import-[0-9]+[.]part")) }
+        val damaged = bytes.copyOf().also { it[0] = (it[0].toInt() xor 1).toByte() }
+        part.writeBytes(damaged)
+        assertTrue(imports(staging(dir)).list().pending.isEmpty())
+        assertArrayEquals(damaged, part.readBytes())
+        assertTrue(db.revisions.isEmpty())
+    }
+
+    @Test
+    fun provenUnlaunchedCameraOutputCanBeRemoved() = runBlocking {
+        val dir = folder.newFolder()
+        val db = TestDocumentTransactions()
+        val imports = PhotoImports(dir, {}, staging(dir), db, TestCatalog(db)) { _, _ -> error("No publication") }
+        val id = imports.beginCapture()
+        imports.finishCanceledCapture(id, writerNeverStarted = true)
+        assertFalse(CameraCaptureStore.outputFile(dir, id).exists())
+        assertTrue(db.revisions.isEmpty())
     }
 
     @Test

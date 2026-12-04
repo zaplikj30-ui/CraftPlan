@@ -6,6 +6,8 @@ import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.io.FileInputStream
+import kotlinx.coroutines.CancellationException
 import java.io.InputStream
 import java.nio.file.Files
 import java.nio.file.LinkOption
@@ -42,19 +44,22 @@ internal class ImportStaging(
     private val syncDirectory: (File) -> Unit,
     private val rename: (File, File) -> Unit,
 ) {
+    @Synchronized
     fun receive(
         input: InputStream,
         photoId: PhotoId = PhotoId(UUID.randomUUID().toString()),
         timing: PhotoImportTiming? = null,
+        recoverCompletedExternalReceive: Boolean = false,
         beforePublish: (ImportCandidate) -> Unit = {},
     ): ImportCandidate {
         val tmp = Files.createTempFile(directory.toPath(), ".import-", ".part").toFile()
+        var proof: File? = null
         try {
             val digest = MessageDigest.getInstance("SHA-256")
-            FileOutputStream(tmp).use { output ->
+            var size = 0
+            val candidate = FileOutputStream(tmp).use { output ->
                 timing.measure(PhotoImportDiagnosticStage.STAGE_STREAM) {
                     val buffer = ByteArray(64 * 1024)
-                    var size = 0
                     while (true) {
                         val count = input.read(buffer)
                         if (count < 0) break
@@ -65,21 +70,80 @@ internal class ImportStaging(
                         output.write(buffer, 0, count)
                     }
                 }
+                val candidate = ImportCandidate(
+                    photoId, digest.digest().joinToString("") { "%02x".format(it) },
+                )
+                if (recoverCompletedExternalReceive && size > 0) {
+                    // Record EOF first. Recovery will only promote those exact bytes after
+                    // validating the length and digest and redoing the file barrier.
+                    val record = completedReceiveFile(candidate)
+                    check(Files.notExists(record.toPath(), LinkOption.NOFOLLOW_LINKS))
+                    proof = record
+                    writeSmallFile(record, "${tmp.name}:$size".toByteArray(Charsets.US_ASCII))
+                }
                 timing.measure(PhotoImportDiagnosticStage.STAGE_FILE_SYNC) { output.fd.sync() }
+                candidate
             }
-            val candidate = ImportCandidate(
-                photoId, digest.digest().joinToString("") { "%02x".format(it) },
-            )
             timing.measure(PhotoImportDiagnosticStage.STAGE_VERIFY) { verifyOnDisk(tmp, candidate) }
             beforePublish(candidate)
             val ready = File(directory, candidate.fileName)
             check(Files.notExists(ready.toPath(), LinkOption.NOFOLLOW_LINKS))
             timing.measure(PhotoImportDiagnosticStage.STAGE_RENAME) { rename(tmp, ready) }
             timing.measure(PhotoImportDiagnosticStage.STAGE_DIRECTORY_SYNC) { syncDirectory(directory) }
+            proof?.let(::removeCompletedReceiveProof)
             return candidate
         } finally {
-            tmp.delete()
+            // Once EOF is recorded, an I/O failure must not discard the only complete source.
+            if (proof?.let { !Files.notExists(it.toPath(), LinkOption.NOFOLLOW_LINKS) } != true) tmp.delete()
         }
+    }
+
+    private fun completedReceiveFile(candidate: ImportCandidate) =
+        File(directory, candidate.fileName.removeSuffix(".ready") + ".complete")
+
+    private fun parseCompletedReceive(name: String): ImportCandidate? =
+        if (name.endsWith(".complete")) parseCandidate(name.removeSuffix(".complete") + ".ready") else null
+
+    fun hasCompletedExternalReceive(id: PhotoId): Boolean =
+        checkNotNull(directory.list()).any { parseCompletedReceive(it)?.photoId == id }
+
+    @Synchronized
+    fun recoverCompletedExternalReceives() {
+        for (name in checkNotNull(directory.list())) {
+            val candidate = parseCompletedReceive(name) ?: continue
+            val proof = File(directory, name)
+            try {
+                val parts = readSmallFile(proof, 128).toString(Charsets.US_ASCII).split(':')
+                require(parts.size == 2 && parts[0].matches(Regex("[.]import-[0-9]+[.]part")))
+                val size = requireNotNull(parts[1].toIntOrNull())
+                require(size in 1..MAX_PHOTO_BYTES)
+                val part = File(directory, parts[0])
+                val ready = File(directory, candidate.fileName)
+                if (Files.notExists(ready.toPath(), LinkOption.NOFOLLOW_LINKS)) {
+                    verifyOnDisk(part, candidate, size)
+                    FileInputStream(part).use { it.fd.sync() }
+                    rename(part, ready)
+                } else {
+                    // The prior rename may already have completed. Never replace a ready file
+                    // or discard a second source whose existence we didn't expect.
+                    check(Files.notExists(part.toPath(), LinkOption.NOFOLLOW_LINKS))
+                    verifyOnDisk(ready, candidate, size)
+                    FileInputStream(ready).use { it.fd.sync() }
+                }
+                syncDirectory(directory)
+                removeCompletedReceiveProof(proof)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Incomplete, conflicting or unreadable records are not presented or deleted.
+            }
+        }
+    }
+
+    private fun removeCompletedReceiveProof(proof: File) {
+        // If deletion is lost, the already-verified ready file can resolve the marker again.
+        try { Files.deleteIfExists(proof.toPath()) } catch (_: java.io.IOException) { }
+        catch (_: SecurityException) { }
     }
 
     // Source candidates are the only files enumerated by candidates(). The derivative is
