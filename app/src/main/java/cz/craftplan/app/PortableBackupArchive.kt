@@ -127,6 +127,12 @@ internal object PortableBackupArchive {
         stageMedia: (StoredPhoto, ByteArray) -> Unit,
     ): BackupCut = readWithDirectoryPolicy(file, PortableBackupArchivePolicy.CLASSIC, stageMedia, beforeStagingMedia)
 
+    internal fun readZip64CandidateForRestore(
+        file: File,
+        beforeStagingMedia: (Long) -> Unit,
+        stageMedia: (StoredPhoto, ByteArray) -> Unit,
+    ): BackupCut = readWithDirectoryPolicy(file, PortableBackupArchivePolicy.ZIP64_CANDIDATE, stageMedia, beforeStagingMedia)
+
     private fun readWithDirectoryPolicy(
         file: File, policy: PortableBackupArchivePolicy, stageMedia: (StoredPhoto, ByteArray) -> Unit,
         beforeStagingMedia: (Long) -> Unit = {},

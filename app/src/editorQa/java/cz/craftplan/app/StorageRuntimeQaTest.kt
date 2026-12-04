@@ -869,7 +869,100 @@ class StorageRuntimeQaTest {
             val doc = cut.documents.single()
             assertEquals(expected.targetId, doc.head.revisionId)
             assertEquals(expected.snapshot, SnapshotCodec.decode(doc.revisions.first().snapshot))
+            val target = newBackupTarget()
+            target.withDatabase { db ->
+                val (_, imports) = target.organizedImports(db)
+                val backup = target.backupStore(db, imports)
+                assertTrue(archive.inputStream().use { runCatching { backup.restoreClean(it) } }.exceptionOrNull()
+                    is InvalidPortableBackup)
+                assertFalse(db.backupCatalog().hasNonSyntheticWork())
+                archive.inputStream().use { backup.restoreZip64CleanCandidate(it) }
+            }
+            target.withDatabase { db ->
+                val (_, imports) = target.organizedImports(db)
+                val reopened = imports.open(photoId)
+                assertFalse(reopened.recovered)
+                assertEquals(expected.version, reopened.version)
+                assertEquals(expected.snapshot, reopened.snapshot)
+                assertArrayEquals(photoBytes, reopened.photoBytes)
+            }
         }
+
+    @Test
+    fun restoresWideZip64IntoCleanRoomOnTablet() = isolated(allowIsolatedM2Tablet = true, timeoutMs = 600_000) {
+        val args = InstrumentationRegistry.getArguments()
+        check(args.getString("craftplanWideDiskQa") == "true" && context.packageName == "cz.craftplan.app.m2qa"
+            && Build.MODEL == "SM-X936B")
+        assertWideSpace()
+        val edge = 3072
+        val bitmap = android.graphics.Bitmap.createBitmap(edge, edge, android.graphics.Bitmap.Config.ARGB_8888)
+        val media = try {
+            val row = IntArray(edge)
+            val random = java.util.Random(417)
+            repeat(edge) { y ->
+                for (x in row.indices) row[x] = random.nextInt() or 0xff000000.toInt()
+                bitmap.setPixels(row, 0, edge, 0, y, edge, 1)
+            }
+            java.io.ByteArrayOutputStream().use { out ->
+                check(bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 98, out))
+                out.toByteArray()
+            }
+        } finally {
+            bitmap.recycle()
+        }
+        check(media.size in (4 * 1024 * 1024)..MAX_PHOTO_BYTES)
+        val hash = sha256(media)
+        val gib = 1024L * 1024 * 1024
+        val count = (4 * gib / media.size).toInt() + 2
+        check(count <= MAX_BACKUP_DOCUMENTS && count.toLong() * media.size < 5 * gib)
+        fun id() = UUID.randomUUID().toString()
+        val customer = OrganizationNode(id(), null, OrganizationKind.CUSTOMER.code, "Cvičný zákazník", "", "", 1)
+        val job = OrganizationNode(id(), customer.id, OrganizationKind.JOB.code, "Cvičná zakázka", "", "", 2)
+        val folder = OrganizationNode(id(), job.id, OrganizationKind.FOLDER.code, "Cvičná složka", "", "", 3)
+        val documents = List(count) {
+            val photo = StoredPhoto.synthetic.copy(id = PhotoId(id()), mediaId = UUID.randomUUID(), size = media.size,
+                sha256 = hash, width = edge, height = edge, anchorMapVersion = 2)
+            val dimension = snapshot("1/3 in").dimensions.single().copy(id = UUID.randomUUID(), photoId = photo.id)
+            val bytes = SnapshotCodec.encode(DocumentSnapshot(listOf(dimension), false, photo))
+            val revision = id()
+            val generation = id()
+            BackupDocument(DocumentHead(photo.id.name, generation, revision, null), folder.id,
+                listOf(DocumentRevision(revision, photo.id.name, generation, null, id(), 1, sha256(bytes), bytes)))
+        }
+        val cut = BackupCut(id(), id(), listOf(customer, job, folder), documents)
+        val archive = createWideFixture()
+        PortableBackupArchive.writeZip64Candidate(archive, cut) { media }
+        val size = archive.length()
+        assertTrue(size > 4 * gib && size < 5 * gib)
+        java.io.RandomAccessFile(archive, "r").use {
+            it.seek(size - 42)
+            assertEquals(0x504b0607, it.readInt())
+        }
+        val target = newBackupTarget()
+        val restored = target.withDatabase { db ->
+            val (_, imports) = target.organizedImports(db)
+            assertFalse(db.backupCatalog().hasNonSyntheticWork())
+            archive.inputStream().use { target.backupStore(db, imports).restoreZip64CleanCandidate(it) }
+        }
+        assertEquals(cut.snapshotCutId, restored.snapshotCutId)
+        assertEquals(size, archive.length())
+        assertTrue(target.restoreStageNames().isEmpty())
+        target.withDatabase { db ->
+            val (organization, imports) = target.organizedImports(db)
+            assertEquals(cut.nodes.associateBy { it.id }, organization.nodes().associateBy { it.id })
+            assertEquals(documents.map { PhotoId(it.head.documentId) }.toSet(),
+                imports.list().inOrganization(folder.id).toSet())
+            for (document in documents) {
+                val reopened = imports.open(PhotoId(document.head.documentId))
+                assertFalse(reopened.recovered)
+                assertEquals(DocumentVersion(document.head.storageGeneration, document.head.revisionId), reopened.version)
+                assertEquals(hash, sha256(reopened.photoBytes))
+                assertEquals(SnapshotCodec.decode(document.revisions.single().snapshot), reopened.snapshot)
+                assertEquals(1L, db.documents().revisionCount(document.head.documentId))
+            }
+        }
+        println("CRAFTPLAN_WIDE_TABLET_RESTORED bytes=$size photos=$count revisions=$count")
+    }
 
     @Test
     fun portableBackupRestoresExactPhotosAndPlacementIntoSeparateCleanWorkspace() = isolated(allowIsolatedM2Tablet = true) {
@@ -1118,6 +1211,7 @@ class StorageRuntimeQaTest {
     private fun isolated(
         allowIsolatedM2Tablet: Boolean = false,
         crossDeviceRole: String? = null,
+        timeoutMs: Long = 60_000,
         test: suspend Fixture.() -> Unit,
     ) = runBlocking {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
@@ -1134,7 +1228,7 @@ class StorageRuntimeQaTest {
         val directory = Files.createTempDirectory(context.cacheDir.toPath(), "storage-qa-").toFile()
         try {
             syncPrivateDirectory(context.cacheDir)
-            withTimeout(60_000) { Fixture(context, instrumentation.context, directory).test() }
+            withTimeout(timeoutMs) { Fixture(context, instrumentation.context, directory).test() }
         } finally {
             check(directory.deleteRecursively()) { "Could not remove the isolated QA directory" }
         }
@@ -1213,6 +1307,17 @@ class StorageRuntimeQaTest {
 
         fun hasPrivateBackupStage(): Boolean =
             checkNotNull(directory.list()).any { it.startsWith(".craftplan-backup-") }
+
+        fun assertWideSpace() {
+            // At most three copies of a <5 GiB fixture can coexist. Leave
+            // another 10 GiB available; never try to fill the device.
+            check(android.os.StatFs(directory.absolutePath).availableBytes >= 25L * 1024 * 1024 * 1024) {
+                "Wide QA requires 25 GiB free before generating disposable fixtures"
+            }
+        }
+
+        fun createWideFixture(): File =
+            Files.createTempFile(directory.toPath(), "wide-source-", ".zip").toFile()
 
         fun newBackupTarget(): Fixture = Fixture(context, testContext,
             Files.createTempDirectory(directory.toPath(), "backup-target-").toFile())

@@ -104,7 +104,14 @@ internal class PortableBackupStore(
 
     /** Input is copied into a bounded private stage. Decode/validation has no
      * effect on live data, and publication uses the existing FULL writer. */
-    suspend fun restoreClean(source: InputStream): BackupCut {
+    suspend fun restoreClean(source: InputStream): BackupCut =
+        restoreClean(source, PortableBackupArchivePolicy.CLASSIC)
+
+    /** Isolated QA entry point; no UI or document provider enables this profile. */
+    internal suspend fun restoreZip64CleanCandidate(source: InputStream): BackupCut =
+        restoreClean(source, PortableBackupArchivePolicy.ZIP64_CANDIDATE)
+
+    private suspend fun restoreClean(source: InputStream, policy: PortableBackupArchivePolicy): BackupCut {
         if (transactions.read { backupDao.hasNonSyntheticWork() } || !noRecoverableDrafts()) {
             throw BackupTargetNotEmpty()
         }
@@ -124,16 +131,17 @@ internal class PortableBackupStore(
                     context.ensureActive()
                     val n = source.read(buffer)
                     if (n < 0) break
+                    if (n.toLong() > policy.maxBytes - total) throw InvalidPortableBackup("Archive size limit")
                     total += n
-                    if (total > MAX_BACKUP_FILE_BYTES) throw InvalidPortableBackup("Archive size limit")
                     output.write(buffer, 0, n)
                 }
                 output.fd.sync()
             }
-            val cut = PortableBackupArchive.readForRestore(file, beforeStagingMedia = {
+            val beforeStagingMedia: (Long) -> Unit = {
                 context.ensureActive()
                 requireRestoreSpace(it)
-            }) { photo, bytes ->
+            }
+            val stageMedia: (StoredPhoto, ByteArray) -> Unit = { photo, bytes ->
                 context.ensureActive()
                 verifyPhoto(photo, bytes)
                 val privateFile = File(stage, photo.mediaId.toString())
@@ -142,6 +150,12 @@ internal class PortableBackupStore(
                     output.write(bytes)
                     output.fd.sync()
                 }
+            }
+            val cut = when (policy) {
+                PortableBackupArchivePolicy.CLASSIC ->
+                    PortableBackupArchive.readForRestore(file, beforeStagingMedia, stageMedia)
+                PortableBackupArchivePolicy.ZIP64_CANDIDATE ->
+                    PortableBackupArchive.readZip64CandidateForRestore(file, beforeStagingMedia, stageMedia)
             }
             // The archive is closed and every byte required for publication
             // was independently validated and synced in this private stage.
