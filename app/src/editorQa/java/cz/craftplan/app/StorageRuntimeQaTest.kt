@@ -894,7 +894,10 @@ class StorageRuntimeQaTest {
     @Test
     fun restoresWideZip64SelectedBySystemPickerOnTablet() = wideTabletRestore(viaPicker = true)
 
-    private fun wideTabletRestore(viaPicker: Boolean) = isolated(allowIsolatedM2Tablet = true, timeoutMs = 600_000) {
+    @Test
+    fun savesWideZip64UsingSystemDialogOnTablet() = wideTabletRestore(viaPicker = false, saveViaPicker = true)
+
+    private fun wideTabletRestore(viaPicker: Boolean, saveViaPicker: Boolean = false) = isolated(allowIsolatedM2Tablet = true, timeoutMs = 600_000) {
         val args = InstrumentationRegistry.getArguments()
         check(args.getString("craftplanWideDiskQa") == "true" && context.packageName == "cz.craftplan.app.m2qa"
             && Build.MODEL == "SM-X936B")
@@ -942,6 +945,12 @@ class StorageRuntimeQaTest {
         java.io.RandomAccessFile(archive, "r").use {
             it.seek(size - 42)
             assertEquals(0x504b0607, it.readInt())
+        }
+        if (saveViaPicker) {
+            val receipt = saveWideBackupToSystemDocument(context, archive)
+            assertEquals(size, receipt.bytes)
+            println("CRAFTPLAN_WIDE_TABLET_SAVED bytes=$size photos=$count sha256=${receipt.sha256}")
+            return@isolated
         }
         val target = newBackupTarget()
         suspend fun restoreVia(document: android.net.Uri?): BackupCut = target.withDatabase { db ->

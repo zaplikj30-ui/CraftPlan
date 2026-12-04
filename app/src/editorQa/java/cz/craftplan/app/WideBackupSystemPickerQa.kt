@@ -118,3 +118,88 @@ internal suspend fun <T> withWideBackupFromSystemPicker(
         check(resolver.delete(media, null, null) == 1) { "Synthetic Downloads row cleanup failed" }
     }
 }
+
+/** Actual CreateDocument with a unique, verifiably local, empty destination. */
+internal suspend fun saveWideBackupToSystemDocument(context: Context, archive: File): BackupHandoffReceipt {
+    val args = InstrumentationRegistry.getArguments()
+    check(BuildConfig.DEBUG && context.packageName == "cz.craftplan.app.m2qa" &&
+        args.getString("craftplanWideSystemSaveQa") == "true")
+    val inst = InstrumentationRegistry.getInstrumentation()
+    val name = "CraftPlan-QA-" + UUID.randomUUID().toString() + ".zip"
+    val provider = "com.android.externalstorage.documents"
+    val localDocumentId = "primary:Download/$name"
+    val create = ActivityResultContracts.CreateDocument(PortableBackupAndroidDocuments.ZIP_MIME_TYPE)
+    val intent = create.createIntent(context, name).apply {
+        putExtra(DocumentsContract.EXTRA_INITIAL_URI, DocumentsContract.buildDocumentUri(provider, "primary:Download"))
+    }
+    val activity = inst.startActivitySync(Intent(context, MainActivity::class.java)
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+    val selected = CompletableDeferred<Uri?>()
+    var launcher: androidx.activity.result.ActivityResultLauncher<Intent>? = null
+    var owned: Uri? = null
+    fun size(document: Uri): Long = checkNotNull(context.contentResolver.query(document,
+        arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)).use {
+        check(it.moveToFirst() && it.getString(0) == name && !it.isNull(1))
+        it.getLong(1)
+    }
+    val automation = inst.uiAutomation
+    val originalFlags = automation.serviceInfo.flags
+    try {
+        automation.serviceInfo = automation.serviceInfo.apply {
+            flags = originalFlags or android.accessibilityservice.AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
+        }
+        inst.runOnMainSync {
+            val registered = activity.activityResultRegistry.register("isolated-wide-save-qa",
+                ActivityResultContracts.StartActivityForResult()) {
+                selected.complete(create.parseResult(it.resultCode, it.data))
+            }
+            launcher = registered
+            registered.launch(intent)
+        }
+        val deadline = SystemClock.uptimeMillis() + 15_000
+        var clicked = false
+        while (!clicked && !selected.isCompleted && SystemClock.uptimeMillis() < deadline) {
+            currentCoroutineContext().ensureActive()
+            val root = automation.rootInActiveWindow
+            val pkg = root?.packageName?.toString()
+            if (root != null && pkg in setOf("com.android.documentsui", "com.google.android.documentsui")) {
+                val flags = context.packageManager.getApplicationInfo(checkNotNull(pkg), 0).flags
+                check(flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0)
+                val confirmedName = root.findAccessibilityNodeInfosByText(name).any {
+                    it.isVisibleToUser && it.isEditable &&
+                        it.text?.toString() in setOf(name, name.removeSuffix(".zip"))
+                }
+                // AOSP DocumentsUI save button. Search only these known resource IDs.
+                val button = listOf("android:id/button1", "$pkg:id/button1", "$pkg:id/save_button")
+                    .asSequence().flatMap { root.findAccessibilityNodeInfosByViewId(it).asSequence() }
+                    .firstOrNull { it.isVisibleToUser && it.isEnabled && it.isClickable &&
+                        it.packageName?.toString() == pkg }
+                if (confirmedName && button != null) clicked = button.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            }
+            if (!clicked) SystemClock.sleep(120)
+        }
+        check(clicked) { "Could not press Save for the exact synthetic file name in Android's picker" }
+        val document = checkNotNull(withTimeout(10_000) { selected.await() })
+        // Exact randomized file path under local Downloads; never write/delete a
+        // cloud document, an existing backup or an unexpected picker result.
+        check(DocumentsContract.isDocumentUri(context, document) && document.authority == provider &&
+            DocumentsContract.getDocumentId(document) == localDocumentId && size(document) == 0L)
+        owned = document
+        val receipt = PortableBackupAndroidDocuments(context).saveZip64CandidateDocument(archive, document)
+        check(size(document) == archive.length())
+        return receipt
+    } finally {
+        try {
+            owned?.let { check(DocumentsContract.deleteDocument(context.contentResolver, it)) }
+        } finally {
+            try {
+                automation.serviceInfo = automation.serviceInfo.apply { flags = originalFlags }
+            } finally {
+                inst.runOnMainSync {
+                    launcher?.unregister()
+                    activity.finish()
+                }
+            }
+        }
+    }
+}

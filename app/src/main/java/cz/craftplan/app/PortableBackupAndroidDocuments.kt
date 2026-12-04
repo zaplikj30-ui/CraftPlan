@@ -22,16 +22,26 @@ internal class PortableBackupAndroidDocuments(private val context: Context) {
 
     /** [createdDocument] comes ONLY from the user's CreateDocument result. */
     suspend fun saveNewDocument(privateZip: File, createdDocument: Uri): BackupHandoffReceipt =
-        withContext(Dispatchers.IO) {
-            requireSafDocument(createdDocument)
-            saveAndReadBackPortableBackup(privateZip, openNewDestination = {
-                resolver.openOutputStream(createdDocument, "wt")
-                    ?: throw IOException("The new document is not writable")
-            }, reopenDestination = {
-                resolver.openInputStream(createdDocument)
-                    ?: throw BackupHandoffUnverified()
-            })
+        saveDocument(privateZip, createdDocument, wideQa = false)
+
+    internal suspend fun saveZip64CandidateDocument(privateZip: File, createdDocument: Uri): BackupHandoffReceipt {
+        check(BuildConfig.DEBUG && context.packageName == "cz.craftplan.app.m2qa")
+        return saveDocument(privateZip, createdDocument, wideQa = true)
+    }
+
+    private suspend fun saveDocument(
+        privateZip: File, createdDocument: Uri, wideQa: Boolean,
+    ): BackupHandoffReceipt = withContext(Dispatchers.IO) {
+        requireSafDocument(createdDocument)
+        val write: () -> java.io.OutputStream = {
+            resolver.openOutputStream(createdDocument, "wt") ?: throw IOException("The new document is not writable")
         }
+        val read: () -> java.io.InputStream = {
+            resolver.openInputStream(createdDocument) ?: throw BackupHandoffUnverified()
+        }
+        if (wideQa) saveAndReadBackZip64Candidate(privateZip, write, read)
+        else saveAndReadBackPortableBackup(privateZip, write, read)
+    }
 
     /** Caller invokes only after a deliberate OpenDocument choice and confirmation. */
     suspend fun restoreFromDocument(store: PortableBackupStore, selectedDocument: Uri): BackupCut =

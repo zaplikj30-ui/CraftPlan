@@ -20,10 +20,20 @@ internal suspend fun saveAndReadBackPortableBackup(
     privateStage: File,
     openNewDestination: () -> OutputStream,
     reopenDestination: () -> InputStream,
+): BackupHandoffReceipt = copyAndReadBackPortableBackup(privateStage, MAX_BACKUP_FILE_BYTES,
+    openNewDestination, reopenDestination)
+
+internal suspend fun saveAndReadBackZip64Candidate(
+    privateStage: File, openNewDestination: () -> OutputStream, reopenDestination: () -> InputStream,
+): BackupHandoffReceipt = copyAndReadBackPortableBackup(privateStage, PortableBackupArchivePolicy.ZIP64_CANDIDATE.maxBytes,
+    openNewDestination, reopenDestination)
+
+private suspend fun copyAndReadBackPortableBackup(
+    privateStage: File, maxBytes: Long, openNewDestination: () -> OutputStream, reopenDestination: () -> InputStream,
 ): BackupHandoffReceipt {
     val context = currentCoroutineContext()
     val expectedLength = privateStage.length()
-    require(privateStage.isFile && expectedLength in 22..MAX_BACKUP_FILE_BYTES)
+    require(privateStage.isFile && expectedLength in 22..maxBytes)
     val digest = MessageDigest.getInstance("SHA-256")
     privateStage.inputStream().use { source ->
         val buffer = ByteArray(64 * 1024)
