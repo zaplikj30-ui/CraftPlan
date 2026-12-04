@@ -2,7 +2,7 @@
 
 ## Aktuální stav a další krok
 
-**Aktivní pracovní větev: `m2/organization`.** Interní milník M1 je po schválení vlastníka v `main` přes [PR #8](https://github.com/zaplikj30-ui/CraftPlan/pull/8), beze změny aplikace oproti APK 266. Historii M1 zachovává `m1/first-dimension`; další vývoj patří pouze na pracovní větev M2. První navržený funkční průchod: domluvená hlavní obrazovka, zákazník → zakázka → složka a správný cíl nové fotky při zachování fotek, kót a revizí M1. Programování M2 nezačalo. Skutečné zakázky až po prokázané přenosné záloze a obnově na jiném zařízení. Samotné sloučení nebylo vydáním ani instalací.
+**Aktivní pracovní větev: `m2/organization`.** Interní milník M1 je po schválení vlastníka v `main` přes [PR #8](https://github.com/zaplikj30-ui/CraftPlan/pull/8), beze změny aplikace oproti APK 266. Přesný zdroj APK 266 označuje ověřená značka [`m1-complete`](https://github.com/zaplikj30-ui/CraftPlan/tree/m1-complete); historii M1 zachovává `m1/first-dimension`. Další vývoj patří pouze na pracovní větev M2. První navržený funkční průchod: domluvená hlavní obrazovka, zákazník → zakázka → složka a správný cíl nové fotky při zachování fotek, kót a revizí M1. Programování M2 nezačalo. Skutečné zakázky až po prokázané přenosné záloze a obnově na jiném zařízení. Samotné sloučení nebylo vydáním ani instalací.
 
 **M1 UZAVŘEN jako interní testovací milník dne 4. 12. 2026 se souhlasem vlastníka.** Přijatý kandidát je podepsané APK 266 (`versionCode 1266`), zdroj `1eff20874e7779e1f4e42c5d8c2c4f6b2b85cfe5`. Zápis nemění aplikaci, nic nevydává a neslučuje do `main`. Toto schválení uzavřelo M1; implementaci M2 samo nepovolilo. Před používáním se skutečnými zakázkami musí M2 prokázat přenosnou zálohu a obnovu na jiném zařízení.
 
