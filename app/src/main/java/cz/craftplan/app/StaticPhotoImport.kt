@@ -217,14 +217,16 @@ internal fun hasNeutralHeifProperties(bytes: ByteArray): Boolean {
     var iprp = 0
     var ipco = 0
     val safe = children(0, bytes.size) { top, begin, end ->
-        if (top != 0x6d657461) true else if (++meta != 1 || end - begin < 4 || data.getInt(begin) != 0) false
+        if (top == 0x6d6f6f76) false // moov: only file-level still images in this dialect
+        else if (top != 0x6d657461) true else if (++meta != 1 || end - begin < 4 || data.getInt(begin) != 0) false
         else children(begin + 4, end) { item, sub, limit ->
             if (item != 0x69707270) true else if (++iprp != 1) false else children(sub, limit) { prop, from, until ->
                 if (prop != 0x6970636f) true else if (++ipco != 1) false else children(from, until) { type, payload, last ->
                     when (type) {
                         0x69726f74 -> last - payload == 1 && bytes[payload] == 0.toByte() // irot
-                        0x696d6972, 0x636c6170 -> false // imir, clean aperture
-                        else -> true
+                        0x68766343, 0x69737065, 0x70697869, 0x636f6c72 -> true // hvcC, ispe, pixi, colr
+                        // Includes imir, clap, iscl, and all unknown future properties.
+                        else -> false
                     }
                 }
             }

@@ -44,6 +44,11 @@ class StaticPhotoImportTest {
         assertFalse(hasNeutralHeifProperties(meta(box("irot", byteArrayOf(2)))))
         assertFalse(hasNeutralHeifProperties(meta(box("imir", byteArrayOf(0)))))
         assertFalse(hasNeutralHeifProperties(meta(box("clap", ByteArray(32)))))
+        assertFalse(hasNeutralHeifProperties(meta(box("iscl", ByteArray(16)))))
+        assertFalse(hasNeutralHeifProperties(meta(box("zzzz", ByteArray(4)))))
+        assertFalse(hasNeutralHeifProperties(meta(ByteArray(0)) + box("moov", ByteArray(0))))
+        assertTrue(hasNeutralHeifProperties(meta(box("hvcC", ByteArray(4)) + box("ispe", ByteArray(12)) +
+            box("pixi", ByteArray(7)) + box("colr", ByteArray(11)))))
         assertFalse(hasNeutralHeifProperties(meta(ByteArray(0)) + meta(ByteArray(0))))
         assertFalse(hasNeutralHeifProperties(meta(ByteArray(0)).copyOf(10)))
     }
