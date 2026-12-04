@@ -32,6 +32,10 @@
 
 - [Oprava cvičných dat](https://github.com/zaplikj30-ui/CraftPlan/commit/560b7a866a88f3b7f7ed62327220982074a1955b) dává nové kótě vlastní UUID a přidává regresní kontrolu odmítnutí společného ID napříč fotografiemi. **PASS 9/9** lokálních JVM testů, bez selhání nebo přeskočení, striktní kompilace debug a Android QA, čistý diff. [Stejná jediná Android zkouška včetně zpřísněného exportu](https://github.com/zaplikj30-ui/CraftPlan/actions/runs/47390172424) je spuštěná na `627b5e3e06ce017c6fa1c70708dca2590dbe4e8d`; bez instalace na zařízení vlastníka.
 
+#### M2 – kontrola místa při obnově na Androidu (4. 12. 2026)
+
+- [GitHub Actions 47390172424](https://github.com/zaplikj30-ui/CraftPlan/actions/runs/47390172424) na `627b5e3e06ce017c6fa1c70708dca2590dbe4e8d`: sestavení, Android 15 a SELinux Enforcing ověřeny, skutečný test selhal s `SecurityException: getFileStore`. Správné odlišné cvičné identity a export už prošly; Android odepřel dotaz NIO na souborový systém ještě před začátkem publikační transakce. Není to doklad chybného zápisu nebo ztráty dat. Oprava má použít `StatFs` již využívané při importu a zopakovat totéž včetně simulovaného nedostatku místa. Uživatelská nabídka je jen pracovní zkušební návrh, neinstalovat na osobní zařízení, dokud není základ ověřen.
+
 ### M2 – první funkční průchod (4. 12. 2026)
 
 - [Kód prvního průchodu](https://github.com/zaplikj30-ui/CraftPlan/commit/6cb9d6b745f092303f63f87832f6355c00ce2488): úvodní přehled zakázek a Rozpracovaného zaměření, zákazník → zakázka → složky/podsložky. Přidat a Opakovat jsou vlevo dole; opakování spouští dostupnou poslední akci jednou v aktuálním kontextu, bez automatického založení položky. Krátké klepnutí na fotku vede přímo do editoru, jeho zavření zachová otevřenou část. Založení nového zákazníka společně s jeho první zakázkou je jedna transakce. Galerii lze již procházet podle zdroje, zatím pouze v textovém přehledu. Nastavení fotoaparátu a obou kvalit je společné pro obě nové cesty.
