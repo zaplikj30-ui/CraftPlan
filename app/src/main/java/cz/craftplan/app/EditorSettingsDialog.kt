@@ -33,7 +33,9 @@ import androidx.compose.ui.window.DialogProperties
 
 // Keep the editor mounted while settings are open. Only app preferences change.
 @Composable
-internal fun EditorSettingsDialog(state: PhotoEditorState, onDismiss: () -> Unit) {
+internal fun EditorSettingsDialog(
+    state: PhotoEditorState, onOpenBackup: (() -> Unit)? = null, onDismiss: () -> Unit,
+) {
     var diagnosticHistoryOpen by rememberSaveable { mutableStateOf(false) }
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
@@ -46,6 +48,9 @@ internal fun EditorSettingsDialog(state: PhotoEditorState, onDismiss: () -> Unit
                         TextButton(onClick = onDismiss) { Text(stringResource(R.string.dimension_move_done)) }
                     }
                     Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+                        if (onOpenBackup != null) {
+                            TextButton(onClick = onOpenBackup) { Text(stringResource(R.string.backup_settings)) }
+                        }
                         Text(
                             stringResource(R.string.editor_status_bar_settings),
                             modifier = Modifier.padding(top = 16.dp, bottom = 8.dp),

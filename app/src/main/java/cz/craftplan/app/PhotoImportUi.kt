@@ -177,6 +177,7 @@ internal fun PhotoImportControls(
     onNewNode: (OrganizationAction) -> Unit,
     onPhotoSettings: () -> Unit,
     modifier: Modifier = Modifier,
+    allowAutomaticRecovery: Boolean = true,
 ) {
     val pickerContext = LocalContext.current
     var pickerNodeId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -329,7 +330,7 @@ internal fun PhotoImportControls(
     }
 
     val noReview = state.cameraPreviewId == null && state.importCandidate == null && !state.cameraReviewHidden
-    val canOffer = noReview && !recoveryOpen && !state.newPhotoFailed &&
+    val canOffer = allowAutomaticRecovery && noReview && !recoveryOpen && !state.newPhotoFailed &&
         listPage == null && listEnabled && listStatus == PhotoListStatus.READY
     fun openCase(case: PhotoRecoveryCase) {
         when (case) {

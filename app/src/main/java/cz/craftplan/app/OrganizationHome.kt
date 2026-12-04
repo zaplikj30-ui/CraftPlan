@@ -50,7 +50,7 @@ internal fun OrganizationHome(
     val current = nodes?.firstOrNull { it.id == state.organizationNodeId }
     val navigating = state.browsingCustomers
     val root = !navigating
-    val canNavigate = !state.organizationBusy && !state.importBusy && !state.openingPhoto &&
+    val canNavigate = !state.portableBackup.busy && !state.organizationBusy && !state.importBusy && !state.openingPhoto &&
         state.captureInFlight == null && state.cameraPreviewId == null && state.importCandidate == null &&
         state.cameraSeriesType == null
     val locationReady = state.organizationNodeId == null || current != null
@@ -59,6 +59,7 @@ internal fun OrganizationHome(
     var gallery by rememberSaveable { mutableStateOf<String?>(null) }
     var tools by rememberSaveable { mutableStateOf(false) }
     var settings by rememberSaveable { mutableStateOf(false) }
+    var backupSettings by rememberSaveable { mutableStateOf(false) }
     var photoSettings by rememberSaveable { mutableStateOf(false) }
     var selectCustomer by rememberSaveable { mutableStateOf(false) }
     var formKind by rememberSaveable { mutableStateOf<OrganizationKind?>(null) }
@@ -77,7 +78,12 @@ internal fun OrganizationHome(
     }
 
     BackHandler(enabled = (navigating || gallery != null) && canNavigate) { back() }
-    if (settings) EditorSettingsDialog(state) { settings = false }
+    if (settings) EditorSettingsDialog(state, onOpenBackup = if (BuildConfig.ENABLE_STRESS_TOOLS) {
+        { settings = false; backupSettings = true }
+    } else null) { settings = false }
+    if (backupSettings && BuildConfig.ENABLE_STRESS_TOOLS) {
+        PortableBackupDialog(state.portableBackup) { backupSettings = false; settings = true }
+    }
     if (photoSettings) OrganizationPhotoSettings(state) { photoSettings = false }
     if (selectCustomer) {
         AlertDialog(
@@ -252,7 +258,7 @@ internal fun OrganizationHome(
         }
         PhotoImportControls(
             state, onCapture, onBuiltInCapture, onCameraSeries, onStopCameraWait, current,
-            contextReady = gallery == null && (root || current != null),
+            contextReady = gallery == null && !backupSettings && (root || current != null),
             onNewNode = { action ->
                 when {
                     action == OrganizationAction.FOLDER && current != null -> create(OrganizationKind.FOLDER, current.id)
@@ -263,6 +269,7 @@ internal fun OrganizationHome(
             },
             onPhotoSettings = { photoSettings = true },
             modifier = Modifier.fillMaxWidth(),
+            allowAutomaticRecovery = !backupSettings,
         )
     }
 }

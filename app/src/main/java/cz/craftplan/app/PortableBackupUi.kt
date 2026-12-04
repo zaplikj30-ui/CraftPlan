@@ -1,0 +1,245 @@
+package cz.craftplan.app
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import java.io.File
+import java.time.LocalDate
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/** UI state stays with the editor ViewModel while a system picker is open.
+ * Until Android UI/restore QA passes, it is reachable only from test settings. */
+internal class PortableBackupUiState(
+    context: Context,
+    private val scope: CoroutineScope,
+    private val backupStore: () -> PortableBackupStore,
+    private val mayStart: () -> Boolean,
+    private val pausePhotoRefresh: suspend () -> Unit,
+    private val operationEnded: (restoreAttempt: Boolean) -> Unit,
+) {
+    private val documents = PortableBackupAndroidDocuments(context.applicationContext)
+    private var archive: File? = null
+    var prepared by mutableStateOf(false)
+        private set
+    var busy by mutableStateOf(false)
+        private set
+    var pickerOpen by mutableStateOf(false)
+        private set
+    var notice by mutableStateOf<Int?>(null)
+        private set
+    var chooser by mutableStateOf<Intent?>(null)
+        private set
+
+    fun prepare() {
+        if (archive != null) return
+        start(R.string.backup_working_prepare) {
+            var generated: File? = null
+            try {
+                withContext(Dispatchers.IO) { generated = backupStore().exportToPrivateStage() }
+                archive = generated
+                prepared = true
+                notice = R.string.backup_prepared
+            } finally {
+                val abandoned = generated?.takeIf { it != archive }
+                if (abandoned != null) withContext(NonCancellable + Dispatchers.IO) { abandoned.delete() }
+            }
+        }
+    }
+
+    fun openPicker(): Boolean {
+        if (busy || pickerOpen || !mayStart()) return false
+        pickerOpen = true
+        return true
+    }
+
+    fun pickerEnded() { pickerOpen = false }
+
+    fun saveSelected(uri: Uri?) {
+        pickerEnded()
+        if (uri == null) return
+        val source = archive ?: run {
+            notice = R.string.backup_operation_failed
+            return
+        }
+        start(R.string.backup_working_save) {
+            documents.saveNewDocument(source, uri)
+            notice = R.string.backup_saved_verified
+        }
+    }
+
+    fun prepareShare(title: String) {
+        val source = archive ?: return
+        start(R.string.backup_working_save) {
+            chooser = documents.prepareShareChooser(source, title)
+            notice = R.string.backup_share_waiting
+        }
+    }
+
+    fun consumeChooser(): Intent? = chooser.also { chooser = null }
+
+    fun restoreSelected(uri: Uri) {
+        start(R.string.backup_working_restore, refresh = true) {
+            val store = withContext(Dispatchers.IO) { backupStore() }
+            documents.restoreFromDocument(store, uri)
+            releasePrivateStage()
+            notice = R.string.backup_restored
+        }
+    }
+
+    fun reportPickerError() {
+        pickerEnded()
+        notice = R.string.backup_picker_failed
+    }
+
+    fun dismiss(): Boolean {
+        if (busy || pickerOpen) return false
+        releasePrivateStage()
+        notice = null
+        chooser = null
+        return true
+    }
+
+    private fun releasePrivateStage() {
+        val old = archive
+        archive = null
+        prepared = false
+        if (old != null) scope.launch(Dispatchers.IO) { old.delete() }
+    }
+
+    private fun start(working: Int, refresh: Boolean = false, action: suspend () -> Unit) {
+        if (busy || pickerOpen || !mayStart()) {
+            notice = R.string.backup_workspace_busy
+            return
+        }
+        busy = true
+        notice = working
+        scope.launch {
+            try {
+                pausePhotoRefresh()
+                action()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                notice = when (error) {
+                    is BackupTargetNotEmpty -> R.string.backup_target_not_empty
+                    is BackupSourceNeedsReview -> R.string.backup_pending_photos
+                    is BackupPublicationUncertain -> R.string.backup_restore_uncertain
+                    is InvalidPortableBackup, is ImportValidationFailure -> R.string.backup_archive_invalid
+                    is BackupHandoffUnverified -> R.string.backup_copy_unverified
+                    is PhotoSpaceUnavailable -> R.string.backup_no_space
+                    else -> if (working == R.string.backup_working_save) R.string.backup_copy_unverified
+                        else R.string.backup_operation_failed
+                }
+            } finally {
+                busy = false
+                operationEnded(refresh)
+            }
+        }
+    }
+}
+
+@Composable
+internal fun PortableBackupDialog(state: PortableBackupUiState, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    var candidate by rememberSaveable { mutableStateOf<Uri?>(null) }
+    val save = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument(PortableBackupAndroidDocuments.ZIP_MIME_TYPE),
+        onResult = state::saveSelected,
+    )
+    val open = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        state.pickerEnded()
+        candidate = uri
+    }
+    LaunchedEffect(state.chooser) {
+        val intent = state.consumeChooser() ?: return@LaunchedEffect
+        try {
+            context.startActivity(intent)
+        } catch (_: Exception) {
+            state.reportPickerError()
+        }
+    }
+    fun dismiss() {
+        if (state.dismiss()) onDismiss()
+    }
+    val interactive = !state.busy && !state.pickerOpen && candidate == null
+    val chooserTitle = stringResource(R.string.backup_share)
+    AlertDialog(
+        onDismissRequest = ::dismiss,
+        title = { Text(stringResource(R.string.backup_settings)) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(stringResource(R.string.backup_test_scope))
+                Text(stringResource(R.string.backup_unencrypted_notice))
+                Button(onClick = state::prepare, enabled = interactive && !state.prepared, modifier = Modifier.fillMaxWidth()) {
+                    Text(stringResource(R.string.backup_prepare))
+                }
+                if (state.prepared) {
+                    TextButton(onClick = {
+                        if (state.openPicker()) {
+                            try {
+                                save.launch("CraftPlan-zaloha-${LocalDate.now()}.zip")
+                            } catch (_: Exception) { state.reportPickerError() }
+                        }
+                    }, enabled = interactive) { Text(stringResource(R.string.backup_save)) }
+                    TextButton(onClick = { state.prepareShare(chooserTitle) }, enabled = interactive) {
+                        Text(stringResource(R.string.backup_share))
+                    }
+                }
+                TextButton(onClick = {
+                    if (state.openPicker()) {
+                        try {
+                            open.launch(arrayOf(PortableBackupAndroidDocuments.ZIP_MIME_TYPE, "application/x-zip-compressed"))
+                        } catch (_: Exception) { state.reportPickerError() }
+                    }
+                }, enabled = interactive) { Text(stringResource(R.string.backup_restore)) }
+                state.notice?.let { Text(stringResource(it)) }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = ::dismiss, enabled = interactive) {
+                Text(stringResource(R.string.backup_close))
+            }
+        },
+    )
+    candidate?.let { uri ->
+        AlertDialog(
+            onDismissRequest = { candidate = null },
+            title = { Text(stringResource(R.string.backup_restore_confirmation_title)) },
+            text = { Text(stringResource(R.string.backup_restore_confirmation)) },
+            confirmButton = {
+                Button(onClick = { candidate = null; state.restoreSelected(uri) }) {
+                    Text(stringResource(R.string.backup_restore_now))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { candidate = null }) { Text(stringResource(android.R.string.cancel)) }
+            },
+        )
+    }
+}

@@ -79,6 +79,24 @@ internal class PhotoEditorState(
     }
 
     private val storage get() = documentStorageOverride ?: AppDocumentStorage.get(getApplication())
+    val portableBackup = PortableBackupUiState(
+        application, viewModelScope, { checkNotNull(storage.backup) },
+        mayStart = {
+            !importBusy && !organizationBusy && !openingPhoto && photo == null &&
+                captureInFlight == null && cameraPreviewId == null && importCandidate == null &&
+                cameraSeriesType == null
+        },
+        pausePhotoRefresh = {
+            val pending = importRefresh
+            pending?.cancel()
+            pending?.join()
+        },
+        operationEnded = { restoreAttempt ->
+            if (restoreAttempt) refreshOrganization()
+            refreshImports()
+        },
+    )
+
     private val syntheticRepository get() = syntheticRepositoryOverride ?: storage.synthetic
     var lastOrganizationAction by mutableStateOf<OrganizationAction?>(null)
     var organizationNodes by mutableStateOf<List<OrganizationNode>?>(null)
@@ -133,7 +151,7 @@ internal class PhotoEditorState(
         id: String, kind: OrganizationKind, parentId: String?, name: String, address: String, note: String,
         newCustomer: List<String>?, completed: () -> Unit,
     ) {
-        if (organizationBusy || importBusy || openingPhoto || photo != null) return
+        if (portableBackup.busy || organizationBusy || importBusy || openingPhoto || photo != null) return
         organizationBusy = true
         val refresh = organizationRefresh
         viewModelScope.launch {
@@ -198,7 +216,7 @@ internal class PhotoEditorState(
     private var retainedHistoryVersion: DocumentVersion? = null
 
     fun openPhoto(id: PhotoId = PhotoId.SYNTHETIC_WORKBENCH) {
-        if (photo != null || openingPhoto || importBusy) return
+        if (photo != null || openingPhoto || importBusy || portableBackup.busy) return
         openingPhoto = true
         storageDiagnostic = null
         failedPhotoRecovery = null
@@ -255,7 +273,7 @@ internal class PhotoEditorState(
     }
 
     fun refreshImports() {
-        if (photo != null || importBusy) return
+        if (photo != null || importBusy || portableBackup.busy) return
         importRefresh?.cancel()
         photoListStatus = PhotoListStatus.LOADING
         importRefresh = viewModelScope.launch {
@@ -839,7 +857,7 @@ internal class PhotoEditorState(
         phase: StoragePhase, after: () -> Unit = {}, timing: PhotoImportTiming? = null,
         action: suspend () -> Unit,
     ) {
-        if (importBusy || openingPhoto || photo != null) return
+        if (importBusy || openingPhoto || photo != null || portableBackup.busy) return
         val refresh = importRefresh
         refresh?.cancel()
         importBusy = true

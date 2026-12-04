@@ -24,6 +24,15 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/camera_output_paths" />
         </provider>
+        <provider
+            android:name=".BackupShareProvider"
+            android:authorities="${applicationId}.backup-share"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/backup_share_paths" />
+        </provider>
         <activity
             android:name=".CameraPreviewActivity"
             android:screenOrientation="locked"

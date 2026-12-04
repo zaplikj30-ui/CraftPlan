@@ -1,0 +1,80 @@
+package cz.craftplan.app
+
+import android.content.ClipData
+import android.content.ContentResolver
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.provider.DocumentsContract
+import androidx.core.content.FileProvider
+import java.io.File
+import java.io.IOException
+import java.nio.file.Files
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+internal class BackupShareProvider : FileProvider()
+
+/** System file-picker bridge. No destination discovery, crash-prone replacement,
+ * arbitrary bridges to filesystem paths, or implicit external communication. */
+internal class PortableBackupAndroidDocuments(private val context: Context) {
+    private val resolver: ContentResolver get() = context.contentResolver
+
+    /** [createdDocument] comes ONLY from the user's CreateDocument result. */
+    suspend fun saveNewDocument(privateZip: File, createdDocument: Uri): BackupHandoffReceipt =
+        withContext(Dispatchers.IO) {
+            requireSafDocument(createdDocument)
+            saveAndReadBackPortableBackup(privateZip, openNewDestination = {
+                resolver.openOutputStream(createdDocument, "wt")
+                    ?: throw IOException("The new document is not writable")
+            }, reopenDestination = {
+                resolver.openInputStream(createdDocument)
+                    ?: throw BackupHandoffUnverified()
+            })
+        }
+
+    /** Caller invokes only after a deliberate OpenDocument choice and confirmation. */
+    suspend fun restoreFromDocument(store: PortableBackupStore, selectedDocument: Uri): BackupCut =
+        withContext(Dispatchers.IO) {
+            requireSafDocument(selectedDocument)
+            val source = resolver.openInputStream(selectedDocument)
+                ?: throw IOException("The selected document is not readable")
+            source.use { store.restoreClean(it) }
+        }
+
+    /** Caller shows the returned chooser only after the user chose Share.
+     * The cache copy is private until a read-only URI grant is issued by Android. */
+    suspend fun prepareShareChooser(privateZip: File, chooserTitle: String): Intent =
+        withContext(Dispatchers.IO) {
+            val root = File(context.cacheDir, BACKUP_SHARE_DIRECTORY)
+            Files.createDirectories(root.toPath())
+            val selectedShare = Files.createTempDirectory(root.toPath(), "share-").toFile()
+            val copy = File(selectedShare, "CraftPlan-zaloha.zip")
+            var retained = false
+            try {
+                saveAndReadBackPortableBackup(privateZip, copy::outputStream, copy::inputStream)
+                val uri = FileProvider.getUriForFile(context, "${context.packageName}.backup-share", copy)
+                val share = Intent(Intent.ACTION_SEND).apply {
+                    type = ZIP_MIME_TYPE
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    clipData = ClipData.newRawUri("CraftPlan", uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                Intent.createChooser(share, chooserTitle).also { retained = true }
+            } finally {
+                if (!retained) {
+                    copy.delete()
+                    selectedShare.delete()
+                }
+            }
+        }
+
+    private fun requireSafDocument(uri: Uri) {
+        require(uri.scheme == ContentResolver.SCHEME_CONTENT && DocumentsContract.isDocumentUri(context, uri))
+    }
+
+    companion object {
+        const val ZIP_MIME_TYPE = "application/zip"
+        private const val BACKUP_SHARE_DIRECTORY = "backup-share"
+    }
+}

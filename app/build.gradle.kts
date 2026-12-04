@@ -26,10 +26,15 @@ val verifiedBuildNumber = m1BuildNumber?.let {
 // Android instrumentation sources/dependencies are opt-in, never part of ordinary APK builds.
 val androidQaEnabled = providers.gradleProperty("craftplanAndroidQa").orNull == "true"
 val jvmCoverageEnabled = providers.gradleProperty("craftplanJvmCoverage").orNull == "true"
+val isolatedM2TabletQa = providers.gradleProperty("craftplanM2TabletQa").orNull == "true"
 // One-off, isolated release verification; never changes the normal M1 identity.
 val releaseCheck = providers.gradleProperty("craftplanReleaseCheck").orNull == "true"
 require(!releaseCheck || (!configureM1 && !androidQaEnabled && !jvmCoverageEnabled)) {
     "Release check must not use M1 signing, Android QA or coverage configuration."
+}
+
+require(!isolatedM2TabletQa || (androidQaEnabled && !configureM1 && !releaseCheck && !jvmCoverageEnabled)) {
+    "M2 tablet QA is a separate unsigned-for-distribution debug package with opt-in Android QA."
 }
 
 android {
@@ -59,7 +64,14 @@ android {
         }
     }
 
-    buildTypes.getByName("debug").buildConfigField("boolean", "ENABLE_STRESS_TOOLS", "true")
+    buildTypes.getByName("debug").apply {
+        buildConfigField("boolean", "ENABLE_STRESS_TOOLS", "true")
+        if (isolatedM2TabletQa) {
+            applicationIdSuffix = ".m2qa"
+            versionNameSuffix = "-m2-tablet-qa"
+            manifestPlaceholders["craftplanLauncherLabel"] = "CraftPlan M2 (test)"
+        }
+    }
     sourceSets.getByName("debug").assets.srcDir("src/stress/assets")
     sourceSets.getByName("debug").kotlin.srcDir("src/stress/java")
     sourceSets.getByName("debug").res.srcDir("src/stress/res")

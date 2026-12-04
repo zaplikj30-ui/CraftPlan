@@ -290,7 +290,7 @@ class StorageRuntimeQaTest {
     }
 
     @Test
-    fun portableBackupRestoresExactPhotosAndPlacementIntoSeparateCleanWorkspace() = isolated {
+    fun portableBackupRestoresExactPhotosAndPlacementIntoSeparateCleanWorkspace() = isolated(allowIsolatedM2Tablet = true) {
         val loose = PhotoId(UUID.randomUUID().toString())
         val old = seedV2Photo(loose)
         lateinit var placed: PhotoId
@@ -509,11 +509,18 @@ class StorageRuntimeQaTest {
         return Fixture(context, instrumentation.context, directory) to phase
     }
 
-    private fun isolated(test: suspend Fixture.() -> Unit) = runBlocking {
+    private fun isolated(
+        allowIsolatedM2Tablet: Boolean = false,
+        test: suspend Fixture.() -> Unit,
+    ) = runBlocking {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
-        check(InstrumentationRegistry.getArguments().getString("craftplanDisposableQa") == "true")
-        check(Build.HARDWARE in setOf("ranchu", "goldfish") && BuildConfig.DEBUG && BuildConfig.ENABLE_STRESS_TOOLS)
         val context = instrumentation.targetContext
+        val args = InstrumentationRegistry.getArguments()
+        val disposableEmulator = args.getString("craftplanDisposableQa") == "true" &&
+            Build.HARDWARE in setOf("ranchu", "goldfish")
+        val verifiedTabletCopy = allowIsolatedM2Tablet && args.getString("craftplanIsolatedTabletQa") == "true" &&
+            context.packageName == "cz.craftplan.app.m2qa" && Build.MODEL == "SM-X936B"
+        check(BuildConfig.DEBUG && BuildConfig.ENABLE_STRESS_TOOLS && (disposableEmulator || verifiedTabletCopy))
         val directory = Files.createTempDirectory(context.cacheDir.toPath(), "storage-qa-").toFile()
         try {
             syncPrivateDirectory(context.cacheDir)
