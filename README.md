@@ -2,6 +2,8 @@
 
 ## Aktuální stav a další krok
 
+- **Podepsané sestavení:** [běh 261](https://github.com/zaplikj30-ui/CraftPlan/actions/runs/47346044509) skončil při hledání pluginu Compose 2.4.21 ještě před testy; APK nevzniklo. Ruční opakování přeskočilo úlohu podle pravidla `run_attempt == 1`. Nový běh použije existující režim čisté Gradle cache bez změny zdrojů, verzí, podpisu nebo přísné kontroly SHA-256. Jde o ověření hypotézy o cache, nikoliv potvrzenou příčinu. Instalace zatím NOT RUN.
+
 ### M1 – kontrast systémového úchopu na tmavé úvodní obrazovce (4. 12. 2026)
 
 - Samsung kreslí horní úchop pro nabídku více oken. Vlastník pozoruje světlejší úchop v ChatGPT či X při stejně tmavém pozadí. Podle [Android dokumentace](https://developer.android.com/develop/adaptive-apps/guides/support-desktop-windowing#customize-the-header-bar) aplikace může u podporovaného okna volit kontrast prvků průhledné záhlavní lišty; [zdroj Androidu](https://android.googlesource.com/platform/frameworks/base/+/2d0b8f1d045351923326f480825ba2876890b07c/libs/WindowManager/Shell/src/com/android/wm/shell/windowdecor/viewholder/AppHandleViewHolder.kt#138) ukazuje, že konkrétní varianta úchopu může záviset i na vzhledu okna. Nejde o volbu libovolné barevné hodnoty ani potvrzení chování Samsungu.
