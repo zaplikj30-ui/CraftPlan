@@ -15,6 +15,12 @@
 **M1 UZAVŘEN jako interní testovací milník dne 4. 12. 2026 se souhlasem vlastníka.** Přijatý kandidát je podepsané APK 266 (`versionCode 1266`), zdroj `1eff20874e7779e1f4e42c5d8c2c4f6b2b85cfe5`. Zápis nemění aplikaci, nic nevydává a neslučuje do `main`. Toto schválení uzavřelo M1; implementaci M2 samo nepovolilo. Před používáním se skutečnými zakázkami musí M2 prokázat přenosnou zálohu a obnovu na jiném zařízení.
 
 
+### M2 – fyzický průchod systémovými dialogy na telefonu (4. 12. 2026)
+
+- **PASS na Galaxy S24 Ultra, výhradně v oddělené `cz.craftplan.app.m2qa`:** v systémovém výběru nalezen jednoznačný syntetický ZIP ze Stahování, po výslovném potvrzení CraftPlan ukázal „Záloha byla obnovena.“ Poté „Vytvořit zálohu“ → „Uložit ZIP“ → nový nepřekrývající se název ve Stahování → „ZIP uložen a ověřen znovu přečtením.“ Žádné automatické sdílení.
+- Ověřené dva cvičné archivy po **140 824 B**: vstup SHA-256 `7795eefd1e1f8fe6a84a3c7fd0949d6db4261dcd51865c9a7dca6f208298c4fd`, nově uložený SHA-256 `a71387eff377f8315a94f495085ae6cfa82aeb5b8319503bb62eefb8ed744355`. Validní ZIP/CRC a kontrolní součet manifestu u obou. Soubory obou rozdílných fotografií a všechny záznamy manifestu o objektech, zakázce, složce, vztazích, rozměrech a revizích jsou bajtově shodné. Změnily se pouze nově vytvořené identifikátory archivu a jeho řezu (a v důsledku toho průvodní kontrolní součet).
+- Otevření nově uloženého ZIP přes systémový dialog na tabletu je zatím **NOT RUN**: bezdrátové ladění tabletu přestalo odpovídat. Dříve prokázaný fyzický přenos a obnova jádra níže zůstávají platné. Dokud neprojde souvislá uživatelská cesta mezi zařízeními, dál používat jen cvičná data.
+
 ### M2 – fyzický přenos a obnova cvičné zálohy (4. 12. 2026)
 
 - **PASS 3/3 fyzické Android zkoušky** na aplikačním zdroji [2e49854](https://github.com/zaplikj30-ui/CraftPlan/commit/2e49854dbd1961a2f970578ac5a2c7368d9318ea), pouze v oddělené debug kopii `cz.craftplan.app.m2qa` s vlastními dočasnými databázemi: na Galaxy S24 Ultra `crossDeviceBackupExport` (0,401 s), na tabletu `crossDeviceBackupRestore` (0,180 s) a `m2BatchMovePreservesMediaAndExactRevisionAcrossReopen` (0,348 s). Všechny metody skutečně proběhly, `OK (1 test)`, stav metody 0. Původní aplikace na obou zařízeních beze změny.
