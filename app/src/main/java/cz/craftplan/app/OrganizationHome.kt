@@ -11,6 +11,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
@@ -56,6 +60,7 @@ internal fun OrganizationHome(
     val locationReady = state.organizationNodeId == null || current != null
     var menu by rememberSaveable { mutableStateOf(false) }
     var galleryMenu by rememberSaveable { mutableStateOf(false) }
+    val viewMode = state.organizationViewMode
     var gallery by rememberSaveable { mutableStateOf<String?>(null) }
     var tools by rememberSaveable { mutableStateOf(false) }
     var settings by rememberSaveable { mutableStateOf(false) }
@@ -164,6 +169,7 @@ internal fun OrganizationHome(
                 }, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge,
                 maxLines = 2,
             )
+            OrganizationViewMenu(viewMode, canNavigate, state::chooseOrganizationViewMode)
             if (root && gallery == null) {
                 Box {
                     IconButton(onClick = { galleryMenu = true }, enabled = canNavigate) {
@@ -193,62 +199,67 @@ internal fun OrganizationHome(
         }
         val candidates = when {
             gallery == "all" -> state.importedPhotos.confirmed
+            gallery == "loose" -> state.importedPhotos.inOrganization(null)
             navigating && current == null -> emptyList()
             else -> state.importedPhotos.inOrganization(current?.id)
         }
         val children = if (!navigating || gallery != null) emptyList()
             else if (!locationReady) emptyList() else nodes.orEmpty().filter { it.parentId == current?.id }
         var listLayoutRecorded by remember(state.photoListStatus, state.diagnosticsRecording) { mutableStateOf(false) }
-        LazyColumn(Modifier.fillMaxWidth().weight(1f).onGloballyPositioned {
-            if (state.diagnosticsRecording && state.photoListStatus == PhotoListStatus.READY && !listLayoutRecorded) {
-                listLayoutRecorded = true
-                state.diagnostics.photoListStage(PhotoListDiagnosticStage.LIST_LAYOUT)
-            }
-        }, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        LazyVerticalGrid(
+            columns = viewMode.minimumTileDp?.let { GridCells.Adaptive(it.dp) } ?: GridCells.Fixed(1),
+            modifier = Modifier.fillMaxWidth().weight(1f).onGloballyPositioned {
+                if (state.diagnosticsRecording && state.photoListStatus == PhotoListStatus.READY && !listLayoutRecorded) {
+                    listLayoutRecorded = true
+                    state.diagnostics.photoListStage(PhotoListDiagnosticStage.LIST_LAYOUT)
+                }
+            },
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
             if (root && gallery == null) {
-                item {
+                item(span = { GridItemSpan(maxLineSpan) }) {
                     Button(onClick = state::showCustomers, enabled = canNavigate) {
                         Text(stringResource(R.string.organization_jobs))
                     }
                 }
-                item {
+                item(span = { GridItemSpan(maxLineSpan) }) {
                     Text(stringResource(R.string.organization_drafts), style = MaterialTheme.typography.titleMedium)
                 }
             } else if (navigating && current == null && locationReady) {
-                item {
+                item(span = { GridItemSpan(maxLineSpan) }) {
                     Button(onClick = { create(OrganizationKind.CUSTOMER, null) }, enabled = canNavigate && nodes != null) {
                         Text(stringResource(R.string.organization_new_customer))
                     }
                 }
             }
             if (state.organizationFailed) {
-                item {
+                item(span = { GridItemSpan(maxLineSpan) }) {
                     TextButton(onClick = state::refreshOrganization, enabled = canNavigate) {
                         Text(stringResource(R.string.organization_load_failed))
                     }
                 }
             }
-            itemsIndexed(children, key = { _, node -> node.id }) { _, child ->
-                TextButton(onClick = { state.showOrganizationNode(child.id) }, enabled = canNavigate) {
-                    Text(nodeLabel(child))
-                }
+            itemsIndexed(children, key = { _, node -> "node:${node.id}" }) { _, child ->
+                OrganizationPreviewTile(nodeLabel(child), viewMode, canNavigate, { state.showOrganizationNode(child.id) },
+                    icon = R.drawable.ic_organization_folder)
             }
             val listReady = state.photoListStatus == PhotoListStatus.READY
             if (listReady && (root || current != null || gallery != null)) {
-                if (current?.kind == OrganizationKind.CUSTOMER && candidates.isNotEmpty()) item {
+                if (current?.kind == OrganizationKind.CUSTOMER && candidates.isNotEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
                     Text(stringResource(R.string.organization_unassigned), style = MaterialTheme.typography.titleMedium)
                 }
                 if (candidates.isEmpty() && (root || current?.kind != OrganizationKind.CUSTOMER)) {
-                    item { Text(stringResource(R.string.photo_list_empty)) }
+                    item(span = { GridItemSpan(maxLineSpan) }) { Text(stringResource(R.string.photo_list_empty)) }
                 }
-                itemsIndexed(candidates, key = { _, photo -> photo.name }) { index, photo ->
-                    TextButton(onClick = { state.openPhoto(photo) }, enabled = canNavigate) {
-                        Text(stringResource(R.string.import_open_confirmed, index + 1))
-                    }
+                itemsIndexed(candidates, key = { _, photo -> "photo:${photo.name}" }) { index, photo ->
+                    OrganizationPreviewTile(stringResource(R.string.import_open_confirmed, index + 1),
+                        viewMode, canNavigate, { state.openPhoto(photo) },
+                        icon = R.drawable.ic_home_gallery, photo = photo, thumbnails = state.organizationThumbnails)
                 }
             }
             if (root && gallery == null) {
-                item {
+                item(span = { GridItemSpan(maxLineSpan) }) {
                     InstalledVersionText()
                 }
             }

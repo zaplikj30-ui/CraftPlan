@@ -1089,6 +1089,10 @@ internal class PhotoEditorState(
     fun clearTestAppearances() {
         dimensionTestAppearances = DimensionTestAppearances()
     }
+    val organizationViewMode get() = editorPreferences.organizationViewMode
+    fun chooseOrganizationViewMode(mode: OrganizationViewMode) = editorPreferences.chooseOrganizationViewMode(mode)
+    val organizationThumbnails = OrganizationThumbnails { id -> storage.imports.loadOrganizationThumbnail(id) }
+
     val photoQualityPreferences get() = editorPreferences.photoQualityPreferences
     var oneShotCameraQuality by mutableStateOf<PhotoQuality?>(null)
     val photoCamera get() = editorPreferences.photoCamera

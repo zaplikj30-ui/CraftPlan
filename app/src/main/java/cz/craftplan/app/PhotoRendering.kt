@@ -137,6 +137,24 @@ internal fun decodePhoto(bytes: ByteArray, photo: StoredPhoto): Bitmap = when {
     else -> previewStaticImport(ImportCandidate(photo.id, photo.sha256), bytes, photo).bitmap
 }
 
+/** Small in-memory derivative. The legacy JPEG uses its stored orientation explicitly. */
+internal fun decodeOrganizationThumbnail(bytes: ByteArray, photo: StoredPhoto): Bitmap {
+    val edge = ORGANIZATION_THUMBNAIL_EDGE
+    if (photo.mimeType != PhotoMediaFormat.JPEG.mime) {
+        return previewStaticImport(ImportCandidate(photo.id, photo.sha256), bytes, photo, maximumEdge = edge).bitmap
+    }
+    if (photo.anchorMapVersion == 2) {
+        return decodeJpegSource(ImageDecoder.createSource(ByteBuffer.wrap(bytes)), photo, maximumEdge = edge).bitmap
+    }
+    val bounds = jpegBounds(bytes)
+    require(bounds.outWidth == photo.width && bounds.outHeight == photo.height)
+    val sample = legacyThumbnailSample(photo.width, photo.height, edge)
+    val options = BitmapFactory.Options().apply { inSampleSize = sample }
+    val raw = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+        ?: throw IOException("JPEG thumbnail cannot be decoded")
+    return applyPhotoOrientation(raw, photo.storedOrientation)
+}
+
 /** Maps extents between the raw JPEG axes and the canonical editor axes in either direction. */
 internal fun photoDimensions(width: Int, height: Int, orientation: Int): Pair<Int, Int> {
     require(orientation in 1..8)

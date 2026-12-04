@@ -10,6 +10,8 @@ internal class EditorPreferences {
     var preferences: SharedPreferences? = null
         private set
 
+    var organizationViewMode by mutableStateOf(OrganizationViewMode.NAMES)
+        private set
     var photoCamera by mutableStateOf<PhotoCamera?>(null)
         private set
     var photoQualityPreferences by mutableStateOf(PhotoQualityPreferences())
@@ -36,6 +38,7 @@ internal class EditorPreferences {
     fun restore(source: SharedPreferences, restoreDiagnostics: () -> Unit) {
         if (preferences != null) return
         preferences = source
+        organizationViewMode = OrganizationViewMode.fromPreference(source.all["organization_view_mode"] as? String)
         photoCamera = PhotoCamera.fromPreference(source.all["photo_camera"] as? String)
         photoQualityPreferences = PhotoQualityPreferences.fromPreferences(
             source.all["photo_camera_quality"] as? String, source.all["photo_import_quality"] as? String,
@@ -80,6 +83,11 @@ internal class EditorPreferences {
             portraitOverride = if (source.contains("status_bar_hide_portrait")) source.getBoolean("status_bar_hide_portrait", false) else null,
             landscapeOverride = if (source.contains("status_bar_hide_landscape")) source.getBoolean("status_bar_hide_landscape", false) else null,
         )
+    }
+
+    fun chooseOrganizationViewMode(mode: OrganizationViewMode) {
+        organizationViewMode = mode
+        preferences?.edit()?.putString("organization_view_mode", mode.preference)?.apply()
     }
 
     fun choosePhotoCamera(camera: PhotoCamera) {

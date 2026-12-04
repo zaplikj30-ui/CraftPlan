@@ -4,6 +4,8 @@ import android.graphics.Bitmap
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.InputStream
+import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.NoSuchFileException
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
@@ -767,6 +769,17 @@ internal class PhotoImports(
             staging.remove(candidate)
             staging.clearDraftFiles(id)
         }
+    }
+
+    /** Display derivative only. Never performs editor open/recovery or any write. */
+    suspend fun loadOrganizationThumbnail(id: PhotoId): Bitmap? {
+        val photo = catalogPhoto(id) ?: return null
+        val file = File(directory, photo.mediaFileName())
+        if (!Files.isRegularFile(file.toPath(), NOFOLLOW_LINKS) ||
+            file.length() != photo.size.toLong()) return null
+        val bytes = file.inputStream().use { it.readNBytes(photo.size + 1) }
+        if (bytes.size != photo.size || sha256(bytes) != photo.sha256) return null
+        return decodeOrganizationThumbnail(bytes, photo)
     }
 
     private suspend fun catalogPhoto(id: PhotoId): StoredPhoto? =

@@ -290,6 +290,28 @@ class StorageRuntimeQaTest {
     }
 
     @Test
+    fun m2ThumbnailIsSmallReadOnlyAndNeverPublishesAnImport() = isolated {
+        val oldId = PhotoId(UUID.randomUUID().toString())
+        val old = seedV2Photo(oldId)
+        withDatabase { db ->
+            val (_, imports) = organizedImports(db)
+            val staged = imports.receiveInto(photoBytes.inputStream(), null, PhotoQuality.FULL, null)
+            assertNull(imports.loadOrganizationThumbnail(staged.photoId))
+            val bitmap = checkNotNull(imports.loadOrganizationThumbnail(oldId))
+            try {
+                assertTrue(maxOf(bitmap.width, bitmap.height) <= ORGANIZATION_THUMBNAIL_EDGE)
+            } finally {
+                bitmap.recycle()
+            }
+            assertTrue(staged in imports.list().pending)
+            val reopened = imports.open(oldId)
+            assertEquals(old.version, reopened.version)
+            assertEquals(old.snapshot, reopened.snapshot)
+            assertArrayEquals(photoBytes, reopened.photoBytes)
+        }
+    }
+
+    @Test
     fun portableBackupRestoresExactPhotosAndPlacementIntoSeparateCleanWorkspace() = isolated(allowIsolatedM2Tablet = true) {
         val loose = PhotoId(UUID.randomUUID().toString())
         val old = seedV2Photo(loose)
