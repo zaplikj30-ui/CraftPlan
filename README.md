@@ -20,6 +20,11 @@
 - Připraven čistý výpočet nové identity u kopie: nový strom, fotky/média, konzistentní odkazy mezi revizemi, kótami a fotografiemi. Poznámky, přesná měření a hash obrazových bajtů se nemění. Žádné zveřejnění nebo zápis do obsazené instalace; takový import stále vyžaduje výslovnou volbu a transakci s kontrolou kolizí vůči skutečnému obsahu cíle.
 - **PASS 8/8** cílených lokálních JVM testů formátu, remapu a předání bez selhání nebo přeskočení; kompilace debug a kontrola diffu PASS. Nejde o ověření poskytovatele souborů na zařízení. Probíhající izolovaný Android test je na předchozí revizi a týká se jádra obnovy, nikoli nových pomocných funkcí.
 
+#### M2 – kontrola stejné čitelnosti fotek při exportu i obnově (4. 12. 2026)
+
+- [Oprava z kontroly kódu](https://github.com/zaplikj30-ui/CraftPlan/commit/93ed3a48d2384ca668075c9639d85710481a3845): kontrolní součet starého uloženého snímku sám nedokazuje jeho čitelnost stejnými pravidly jako při obnově. Export nyní používá totožný nativní validační krok jako obnova. Chybný podklad se nevynechá a původní data se nepřepisují; kandidát zálohy se při odmítnutí uklidí a export není úspěšný. Nejde o zjištění poškození snímků vlastníka; kontrola pracovala jen se zdrojovým kódem a cvičnou injekcí odmítnutí.
+- **PASS:** všech 8 cílených lokálních JVM testů, bez selhání a přeskočení, striktní kompilace debug a Android QA, čistý diff. Android test je rozšířen o odmítnutí při exportu a zachování původní fotografie. Dosavadní GitHub běh zálohy je zdrojově před touto opravou, takže rozšířenou zkoušku neprokazuje.
+
 ### M2 – první funkční průchod (4. 12. 2026)
 
 - [Kód prvního průchodu](https://github.com/zaplikj30-ui/CraftPlan/commit/6cb9d6b745f092303f63f87832f6355c00ce2488): úvodní přehled zakázek a Rozpracovaného zaměření, zákazník → zakázka → složky/podsložky. Přidat a Opakovat jsou vlevo dole; opakování spouští dostupnou poslední akci jednou v aktuálním kontextu, bez automatického založení položky. Krátké klepnutí na fotku vede přímo do editoru, jeho zavření zachová otevřenou část. Založení nového zákazníka společně s jeho první zakázkou je jedna transakce. Galerii lze již procházet podle zdroje, zatím pouze v textovém přehledu. Nastavení fotoaparátu a obou kvalit je společné pro obě nové cesty.
