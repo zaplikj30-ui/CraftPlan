@@ -65,6 +65,65 @@ class OrganizationPhotoCopyPlanTest {
     }
 
     @Test
+    fun pinnedOperationRebuildsTheSameHistoryAndTargetIdentitiesInAnySelectionOrder() {
+        val sources = listOf(document(id()), document(null))
+        val destination = job()
+        val previous = planOrganizationPhotoCopy(sources, destination)
+        val stored = OrganizationPhotoCopyIntentCodec.encode(previous.intent)
+        val recovered = OrganizationPhotoCopyIntentCodec.decode(stored)
+        assertArrayEquals(stored, OrganizationPhotoCopyIntentCodec.encode(recovered))
+        val again = planOrganizationPhotoCopy(recovered, sources.reversed(), destination)
+        assertEquals(previous.intent, again.intent)
+        assertEquals(previous.photos.size, again.photos.size)
+        val copyBySource = again.photos.associateBy { it.source.head.documentId }
+        for (original in previous.photos) {
+            val rebuilt = copyBySource.getValue(original.source.head.documentId)
+            assertEquals(original.target.head, rebuilt.target.head)
+            assertEquals(original.targetPhoto, rebuilt.targetPhoto)
+            for ((before, after) in original.target.revisions.zip(rebuilt.target.revisions)) {
+                assertEquals(before.copy(snapshot = after.snapshot), after)
+                assertArrayEquals(before.snapshot, after.snapshot)
+            }
+        }
+        val fresh = planOrganizationPhotoCopy(sources, destination)
+        assertTrue(previous.photos.map { it.target.head.documentId }.toSet()
+            .intersect(fresh.photos.map { it.target.head.documentId }.toSet()).isEmpty())
+    }
+
+    @Test
+    fun aRebuiltIntentNeverSubstitutesNewPlacementOrDestination() {
+        val initial = document(id())
+        val destination = job()
+        val old = planOrganizationPhotoCopy(listOf(initial), destination)
+        assertThrows(PhotoCopyConflict::class.java) {
+            planOrganizationPhotoCopy(old.intent, listOf(initial.copy(nodeId = id())), destination)
+        }
+        assertThrows(PhotoCopyConflict::class.java) {
+            planOrganizationPhotoCopy(old.intent, listOf(initial), destination.copy(id = id()))
+        }
+        assertThrows(PhotoCopyConflict::class.java) {
+            val changedHead = initial.head.copy(storageGeneration = id())
+            planOrganizationPhotoCopy(old.intent, listOf(initial.copy(head = changedHead)), destination)
+        }
+    }
+
+    @Test
+    fun copyRequestCodecRejectsCorruptOrUncanonicalReservations() {
+        val intent = planOrganizationPhotoCopy(listOf(document(id()), document(null)), job()).intent
+        val encoded = OrganizationPhotoCopyIntentCodec.encode(intent)
+        val unsupported = encoded.copyOf().apply { this[7] = 2 }
+        assertThrows(IllegalArgumentException::class.java) { OrganizationPhotoCopyIntentCodec.decode(unsupported) }
+        assertThrows(IllegalArgumentException::class.java) { OrganizationPhotoCopyIntentCodec.decode(encoded + byteArrayOf(0)) }
+        assertThrows(java.io.EOFException::class.java) { OrganizationPhotoCopyIntentCodec.decode(encoded.copyOf(encoded.size - 1)) }
+        assertThrows(IllegalArgumentException::class.java) {
+            OrganizationPhotoCopyIntentCodec.encode(intent.copy(sources = intent.sources.reversed()))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            OrganizationPhotoCopyIntentCodec.encode(intent.copy(sources = intent.sources + intent.sources.last()))
+        }
+    }
+
+    @Test
     fun malformedSourcesAndNonDestinationDoNotProduceACopyPlan() {
         val valid = document(id())
         val destination = job()

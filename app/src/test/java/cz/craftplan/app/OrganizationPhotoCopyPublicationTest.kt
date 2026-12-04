@@ -24,7 +24,7 @@ class OrganizationPhotoCopyPublicationTest {
     private val job = OrganizationNode(id(), id(), OrganizationKind.JOB.code, "Cvičná", null, null, 0)
     private val sources = listOf(document(id()), document(null))
     private val operation = UUID.randomUUID()
-    private val plan = planOrganizationPhotoCopy(sources, job)
+    private val plan = planOrganizationPhotoCopy(sources, job, operation)
 
     private class Database(private val destination: String, sources: List<BackupDocument>) : PhotoCopyDatabase {
         val sources = sources.associateBy { it.head.documentId }.toMutableMap()
@@ -71,11 +71,11 @@ class OrganizationPhotoCopyPublicationTest {
         val db = Database(job.id, sources)
         val store = OrganizationPhotoCopyPublication(db, { _, _ -> error("must not prepare any medium") }, {})
         db.acceptDestination = false
-        assertTrue(runCatching { store.publish(operation, plan) }.exceptionOrNull() is PhotoCopyConflict)
+        assertTrue(runCatching { store.publish(plan) }.exceptionOrNull() is PhotoCopyConflict)
         db.acceptDestination = true
         val changed = sources.last().copy(nodeId = id())
         db.sources[changed.head.documentId] = changed
-        assertTrue(runCatching { store.publish(operation, plan) }.exceptionOrNull() is PhotoCopyConflict)
+        assertTrue(runCatching { store.publish(plan) }.exceptionOrNull() is PhotoCopyConflict)
         assertTrue(db.copies.isEmpty() && db.receipts.isEmpty())
     }
 
@@ -89,11 +89,11 @@ class OrganizationPhotoCopyPublicationTest {
             if (media.size == 1 && fail) throw IOException("simulated ENOSPC")
             media.add(target.mediaId)
         }, {})
-        assertTrue(runCatching { store.publish(operation, plan) }.exceptionOrNull() is IOException)
+        assertTrue(runCatching { store.publish(plan) }.exceptionOrNull() is IOException)
         assertEquals(1, media.size)
         assertTrue(db.copies.isEmpty() && db.receipts.isEmpty())
         fail = false
-        val receipt = store.publish(operation, plan)
+        val receipt = store.publish(plan)
         assertEquals(2, media.size)
         assertEquals(plan.photos.map { it.target.head.documentId }.toSet(), db.copies.keys)
         assertEquals(sources.associateBy { it.head.documentId }, db.sources)
@@ -108,16 +108,16 @@ class OrganizationPhotoCopyPublicationTest {
         var barriers = 0
         val store = OrganizationPhotoCopyPublication(db, { _, _ -> writes++ }, { barriers++ })
         db.loseCommitAck = true
-        assertTrue(runCatching { store.publish(operation, plan) }.exceptionOrNull() is PhotoCopyNeedsVerification)
+        assertTrue(runCatching { store.publish(plan) }.exceptionOrNull() is PhotoCopyNeedsVerification)
         assertEquals(2, db.copies.size)
         assertEquals(0, barriers)
 
-        val saved = store.publish(operation, plan.copy(photos = plan.photos.reversed()))
+        val saved = store.publish(plan.copy(photos = plan.photos.reversed()))
         assertEquals(saved, db.receipts[operation])
         assertEquals(2, writes)
         assertEquals(1, barriers)
-        val differentPlan = planOrganizationPhotoCopy(sources, job)
-        assertTrue(runCatching { store.publish(operation, differentPlan) }.exceptionOrNull() is PhotoCopyConflict)
+        val differentPlan = planOrganizationPhotoCopy(sources, job.copy(id = id()), operation)
+        assertTrue(runCatching { store.publish(differentPlan) }.exceptionOrNull() is PhotoCopyConflict)
         assertEquals(2, db.copies.size)
     }
 
@@ -129,12 +129,12 @@ class OrganizationPhotoCopyPublicationTest {
         val store = OrganizationPhotoCopyPublication(db, { _, _ -> writes++ }, {
             if (fail) throw IOException("simulated directory fsync failure")
         })
-        assertTrue(runCatching { store.publish(operation, plan) }.exceptionOrNull() is PhotoCopyNeedsVerification)
+        assertTrue(runCatching { store.publish(plan) }.exceptionOrNull() is PhotoCopyNeedsVerification)
         fail = false
         db.hideReceiptRead = true
-        assertTrue(runCatching { store.publish(operation, plan) }.exceptionOrNull() is PhotoCopyNeedsVerification)
+        assertTrue(runCatching { store.publish(plan) }.exceptionOrNull() is PhotoCopyNeedsVerification)
         db.hideReceiptRead = false
-        assertEquals(db.receipts[operation], store.publish(operation, plan))
+        assertEquals(db.receipts[operation], store.publish(plan))
         assertEquals(2, writes)
     }
 }

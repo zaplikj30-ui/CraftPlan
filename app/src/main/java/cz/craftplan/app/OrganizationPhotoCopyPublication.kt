@@ -52,7 +52,8 @@ internal class OrganizationPhotoCopyPublication(
     private val prepareMedia: (source: StoredPhoto, target: StoredPhoto) -> Unit,
     private val syncDatabaseDirectory: () -> Unit,
 ) {
-    suspend fun publish(operationId: UUID, plan: OrganizationPhotoCopyPlan): PhotoCopyReceipt {
+    suspend fun publish(plan: OrganizationPhotoCopyPlan): PhotoCopyReceipt {
+        val operationId = plan.intent.operationId
         val expected = fingerprint(operationId, plan)
         val context = currentCoroutineContext()
         var mayHaveCommitted = false
@@ -96,6 +97,7 @@ internal class OrganizationPhotoCopyPublication(
         val targets = copies.map { it.target.head.documentId }.toSet()
         require(copies.isNotEmpty() && sources.size == copies.size && targets.size == copies.size)
         require(sources.intersect(targets).isEmpty())
+        require(plan.intent.sources == copies.map { PhotoCopySourcePin(it.source.head, it.source.nodeId) })
         val origins = mutableListOf<PhotoCopyOrigin>()
         val buffer = ByteArrayOutputStream()
         DataOutputStream(buffer).use { out ->

@@ -9,7 +9,10 @@ internal data class PortableBackupCopyPlan(
     val photosBySourceMediaId: Map<UUID, StoredPhoto>,
 )
 
-internal fun planPortableBackupCopy(source: BackupCut): PortableBackupCopyPlan {
+internal fun planPortableBackupCopy(
+    source: BackupCut,
+    nextIdentity: () -> UUID = UUID::randomUUID,
+): PortableBackupCopyPlan {
     val sourcePhotos = PortableBackupArchive.verifyManifest(source)
     val existingIds = hashSetOf(source.backupId, source.snapshotCutId)
     source.nodes.forEach { existingIds += it.id }
@@ -26,10 +29,11 @@ internal fun planPortableBackupCopy(source: BackupCut): PortableBackupCopyPlan {
         }
     }
     fun newId(): String {
-        while (true) {
-            val value = UUID.randomUUID().toString()
+        repeat(128) {
+            val value = nextIdentity().toString()
             if (existingIds.add(value)) return value
         }
+        error("Unable to allocate a disjoint copy identity")
     }
     val nodeIds = source.nodes.associate { it.id to newId() }
     val newNodes = source.nodes.map { node ->
