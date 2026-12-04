@@ -184,10 +184,11 @@ internal class PhotoImports(
         staging.recordQuality(candidate.photoId, quality)
     }
 
-    suspend fun finishCanceledCapture(id: PhotoId) = captureLock.withLock {
+    suspend fun finishCanceledCapture(id: PhotoId, writerNeverStarted: Boolean = false) = captureLock.withLock {
+        // CANCELED and revoking a FileProvider grant do not close already-open descriptors.
+        // Leave zero-byte reservations in technical inspection; late bytes remain recoverable.
+        if (!writerNeverStarted) return@withLock
         storagePhase(StoragePhase.CAMERA_CAPTURE) {
-            // Some camera apps write even when they return CANCELED. Keep any real output for
-            // an explicit recovery/discard decision, and never promote it from this callback.
             transactions.write {
                 if (!staging.hasPublication(id) && head(id.documentId) == null && !hasRevisions(id.documentId) && !catalog.exists(id.name) &&
                     staging.candidates().none { it.photoId == id } && staging.rejectedCapture(id) == null

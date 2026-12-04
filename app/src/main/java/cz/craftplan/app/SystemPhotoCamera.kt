@@ -100,7 +100,7 @@ internal class SystemPhotoCamera(
     ) {
         val zoom = zoomContinuation.take(builtIn, continuation)
         if (!activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
-            state.cameraLaunchFailed(id, "CAMERA_CAPTURE / LAUNCH_INTERRUPTED")
+            state.cameraLaunchFailed(id, "CAMERA_CAPTURE / LAUNCH_INTERRUPTED", writerNeverStarted = true)
             return
         }
         try {

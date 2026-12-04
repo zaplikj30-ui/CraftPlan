@@ -665,7 +665,7 @@ class PhotoImportTest {
     }
 
     @Test
-    fun canceledAndMissingCameraOutputNeverCreatesARevision() = runBlocking {
+    fun canceledExternalOutputSurvivesAWriterThatCompletesAfterTheCallback() = runBlocking {
         val dir = folder.newFolder()
         val db = TestDocumentTransactions()
         val imports = PhotoImports(dir, {}, staging(dir), db, TestCatalog(db)) { _, _ -> error("No revision expected") }
@@ -674,15 +674,18 @@ class PhotoImportTest {
         val error = assertThrows(StorageFailure::class.java) { runBlocking { imports.stageCapture(empty) } }
         assertEquals("CAMERA_CAPTURE / CAMERA_OUTPUT_EMPTY", storageFailureCode(error, StoragePhase.OPEN))
         imports.finishCanceledCapture(empty)
-        assertFalse(CameraCaptureStore.outputFile(dir, empty).exists())
-        val missing = assertThrows(StorageFailure::class.java) { runBlocking { imports.stageCapture(empty) } }
-        assertEquals("CAMERA_CAPTURE / FILE_UNAVAILABLE", storageFailureCode(missing, StoragePhase.OPEN))
+        assertTrue(CameraCaptureStore.outputFile(dir, empty).exists())
+        assertTrue(imports.list().recoveryCases(null, null).isEmpty())
+        assertEquals(listOf(empty), imports.list().emptyTechnicalCaptures(null, null))
+        assertTrue(db.revisions.isEmpty())
+        CameraCaptureStore.outputFile(dir, empty).writeBytes(byteArrayOf(9, 8, 7))
+        assertEquals(listOf(PhotoRecoveryCase.Camera(empty)), imports.list().recoveryCases(null, null))
 
         val written = imports.beginCapture()
         val output = CameraCaptureStore.outputFile(dir, written)
         output.writeBytes(byteArrayOf(1, 2, 3))
         imports.finishCanceledCapture(written)
-        assertEquals(listOf(written), imports.list().captures)
+        assertEquals(setOf(empty, written), imports.list().captures.toSet())
         assertTrue(staging(dir).candidates().isEmpty())
         val candidate = imports.stageCapture(written)
         File(dir, candidate.fileName).writeBytes(byteArrayOf(3, 2, 1))

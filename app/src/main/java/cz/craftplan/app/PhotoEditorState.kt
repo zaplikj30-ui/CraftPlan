@@ -377,7 +377,7 @@ internal class PhotoEditorState(
                 if (series != null && series === cameraSeries) stopCameraSeries()
             } else if (series != null && (series !== cameraSeries || importDiagnostic != null)) {
                 if (series === cameraSeries) stopCameraSeries()
-                cameraLaunchFailed(prepared, "CAMERA_CAPTURE / SERIES_INTERRUPTED")
+                cameraLaunchFailed(prepared, "CAMERA_CAPTURE / SERIES_INTERRUPTED", writerNeverStarted = true)
             } else {
                 if (previous == null) oneShotCameraQuality = null
                 series?.bind(prepared)
@@ -398,12 +398,12 @@ internal class PhotoEditorState(
         }
     }
 
-    fun cameraLaunchFailed(id: PhotoId, code: String) {
+    fun cameraLaunchFailed(id: PhotoId, code: String, writerNeverStarted: Boolean = false) {
         if (cameraSeries?.matches(id) == true) stopCameraSeries()
         runImport(StoragePhase.CAMERA_CAPTURE) {
             withContext(Dispatchers.IO) {
                 revokeCameraOutput(getApplication(), id)
-                storage.imports.finishCanceledCapture(id)
+                storage.imports.finishCanceledCapture(id, writerNeverStarted)
             }
             importDiagnostic = code
         }
