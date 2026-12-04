@@ -222,6 +222,7 @@
     <string name="dimension_approximate_display">Zobrazení je zaokrouhlené, uložený rozměr zůstává přesný.</string>
     <string name="cancel_value">Zrušit</string>
     <string name="confirm_value">Uložit</string>
+    <string name="about_app">O aplikaci</string>
     <string name="installed_version">Verze %1$s · sestavení %2$d</string>
     <string name="dimension_quick_key_empty">Volná rychlá klávesa – vybrat symbol</string>
     <string name="dimension_quick_key_value">Rychlá klávesa: %1$s</string>

@@ -51,7 +51,7 @@ android {
         minSdk = 33
         targetSdk = 36
         versionCode = 1
-        versionName = "0.1.0-test"
+        versionName = "0.2.0-test"
         buildConfigField("boolean", "ENABLE_STRESS_TOOLS", "false")
         buildConfigField("boolean", "USE_LEGACY_EDITOR_DEFAULTS", "false")
         buildConfigField("int", "M1_BUILD_NUMBER", "0")

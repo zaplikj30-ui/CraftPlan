@@ -249,10 +249,7 @@ internal fun OrganizationHome(
             }
             if (root && gallery == null) {
                 item {
-                    val number = BuildConfig.M1_BUILD_NUMBER
-                    Text(if (number > 0) stringResource(R.string.installed_version, BuildConfig.VERSION_NAME, number)
-                        else stringResource(R.string.installed_local_version, BuildConfig.VERSION_NAME),
-                        style = MaterialTheme.typography.bodySmall)
+                    InstalledVersionText()
                 }
             }
         }

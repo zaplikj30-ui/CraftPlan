@@ -148,6 +148,13 @@ internal fun EditorSettingsDialog(
                         ) {
                             Text(stringResource(R.string.editor_settings_toolbar_reset))
                         }
+                        Text(
+                            stringResource(R.string.about_app),
+                            Modifier.padding(top = 16.dp, bottom = 8.dp),
+                            color = MaterialTheme.colorScheme.primary,
+                            style = MaterialTheme.typography.titleSmall,
+                        )
+                        InstalledVersionText(Modifier.padding(bottom = 16.dp))
                     }
                 }
             }
@@ -156,6 +163,17 @@ internal fun EditorSettingsDialog(
     if (diagnosticHistoryOpen) {
         ProductDiagnosticHistoryDialog(state) { diagnosticHistoryOpen = false }
     }
+}
+
+@Composable
+internal fun InstalledVersionText(modifier: Modifier = Modifier) {
+    val number = BuildConfig.M1_BUILD_NUMBER
+    val label = if (number > 0) {
+        stringResource(R.string.installed_version, BuildConfig.VERSION_NAME, number)
+    } else {
+        stringResource(R.string.installed_local_version, BuildConfig.VERSION_NAME)
+    }
+    Text(label, modifier = modifier, style = MaterialTheme.typography.bodySmall)
 }
 
 @Composable
