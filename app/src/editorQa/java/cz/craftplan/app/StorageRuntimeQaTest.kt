@@ -313,6 +313,15 @@ class StorageRuntimeQaTest {
             measured = DocumentSave(opened.version, 2, opened.snapshot.copy(dimensions = listOf(exact)))
             assertEquals(measured.ack, imports.save(measured))
             assertEquals(3, organization.nodes().size)
+            var inspected = false
+            val rejected = backupStore(db, imports) { _, _ ->
+                inspected = true
+                throw InvalidPortableBackup("qa rejects a photo during export")
+            }
+            assertTrue(runCatching { rejected.exportToPrivateStage() }.exceptionOrNull() is InvalidPortableBackup)
+            assertTrue(inspected)
+            assertFalse(hasPrivateBackupStage())
+            assertEquals(measured.snapshot, imports.open(placed).snapshot)
             val backup = backupStore(db, imports)
             backup.exportToPrivateStage().also { file ->
                 assertTrue(file.isFile)
@@ -574,16 +583,22 @@ class StorageRuntimeQaTest {
 
         fun hasRestoredMedia(): Boolean = checkNotNull(directory.list()).any { it.startsWith("photo-") }
 
+        fun hasPrivateBackupStage(): Boolean =
+            checkNotNull(directory.list()).any { it.startsWith(".craftplan-backup-") }
+
         fun newBackupTarget(): Fixture = Fixture(context, testContext,
             Files.createTempDirectory(directory.toPath(), "backup-target-").toFile())
 
-        fun backupStore(db: DocumentDatabase, imports: PhotoImports): PortableBackupStore {
+        fun backupStore(
+            db: DocumentDatabase, imports: PhotoImports,
+            verify: (StoredPhoto, ByteArray) -> Unit = { photo, bytes ->
+                previewJpeg(ImportCandidate(photo.id, photo.sha256), bytes, photo).bitmap.recycle()
+            },
+        ): PortableBackupStore {
             val sync = ::syncPrivateDirectory
             return PortableBackupStore(directory, sync, { stage, final -> Os.rename(stage.path, final.path) },
                 RoomDocumentTransactions(db), db.organization(), db.photoImports(), db.backupCatalog(),
-                { !imports.hasBackupDrafts() }) { photo, bytes ->
-                previewJpeg(ImportCandidate(photo.id, photo.sha256), bytes, photo).bitmap.recycle()
-            }
+                { !imports.hasBackupDrafts() }, verify)
         }
 
         fun organizedImports(db: DocumentDatabase): Pair<OrganizationStore, PhotoImports> {

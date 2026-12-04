@@ -74,7 +74,10 @@ internal class PortableBackupStore(
         try {
             PortableBackupArchive.write(stage, cut) { photo ->
                 context.ensureActive()
-                store(photo).readConfirmed()
+                // A legacy confirmed JPG can still be viewable in the editor even
+                // though its bytes fail strict admission. Do not promise that a
+                // backup can be restored unless export uses the same media gate.
+                store(photo).readConfirmed().also { verifyPhoto(photo, it) }
             }
             context.ensureActive()
             completed = true
