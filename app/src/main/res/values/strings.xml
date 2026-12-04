@@ -128,7 +128,7 @@
     <string name="camera_recovery_stage">Náhled pracovní kopie %1$d</string>
     <string name="camera_recovery_save">Zachránit jako novou fotografii</string>
     <string name="camera_failed">Snímek ze systémového fotoaparátu se nepodařilo převzít.</string>
-    <string name="import_photo">Importovat fotografii JPEG</string>
+    <string name="import_photo">Importovat fotografii</string>
     <string name="import_resume">Rozpracovaná fotografie %1$d (import)</string>
     <string name="import_open_confirmed">Otevřít fotografii %1$d</string>
     <string name="import_working">Zpracovávám fotografii…</string>
