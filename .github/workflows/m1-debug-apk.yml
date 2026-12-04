@@ -88,6 +88,15 @@ jobs:
           # The approved M1 branch is not the default branch. Persist dependency cache here.
           cache-read-only: false
 
+      - name: Stage the verified Compose marker from Maven Central
+        if: contains(github.event.head_commit.message, '[clean gradle cache]')
+        shell: bash
+        run: |
+          set -euo pipefail
+          marker_dir="$RUNNER_TEMP/craftplan-verified-compose-marker"
+          python3 .github/scripts/stage-m1-compose-marker.py "$marker_dir"
+          printf 'CRAFTPLAN_MAVEN_CACHE=%s\n' "$marker_dir" >> "$GITHUB_ENV"
+
       - name: JVM tests and lint
         run: ./gradlew --no-daemon --dependency-verification=strict --max-workers=2 -Dorg.gradle.jvmargs="-Xmx4g -XX:MaxMetaspaceSize=1g" :app:testDebugUnitTest :app:lintDebug
 

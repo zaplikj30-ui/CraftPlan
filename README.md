@@ -6,6 +6,8 @@
 
 - **Podepsané sestavení:** [běh 261](https://github.com/zaplikj30-ui/CraftPlan/actions/runs/47346044509) skončil při hledání pluginu Compose 2.4.21 ještě před testy; APK nevzniklo. Ruční opakování přeskočilo úlohu podle pravidla `run_attempt == 1`. Nový běh použije existující režim čisté Gradle cache bez změny zdrojů, verzí, podpisu nebo přísné kontroly SHA-256. Jde o ověření hypotézy o cache, nikoliv potvrzenou příčinu. Instalace zatím NOT RUN.
 
+- **Sestavení 265 FAIL před podpisem:** [log](https://github.com/zaplikj30-ui/CraftPlan/actions/runs/47352283570) hlásí nedostupný marker Compose 2.4.21 i s čistou cache. Sestavení 262 ve stejném režimu prošlo a přesný marker je z Maven Central samostatně dosažitelný a shodný s existujícím schváleným SHA-256. Nový čistý podepisovací běh předem stáhne a ověří pouze tento POM, s omezeným opakováním. Využije stávající lokální Maven vstup Gradlu jen pro tento soubor, na dočasném runneru. Ostatní zdroje, verze, striktní kontrola závislostí a podpis beze změny. Tím oddělíme konkrétní síťovou nebo kontrolní chybu od obecného nenalezení pluginu.
+
 ### M1 – kontrast systémového úchopu také v editoru (4. 12. 2026)
 
 - **[Finální Android QA 20/20 PASS](https://github.com/zaplikj30-ui/CraftPlan/actions/runs/47349265391)** na `a3a0c0f54702ca5f3d58e6960b6f1ebad0453ddb`. Ověřen SHA-256 archivu a skutečný XML výsledek bez selhání, chyb či přeskočení; nový test ověřil světlé ovladače záhlaví ve skutečném okně editoru a zachování kontrastu běžné stavové lišty. Tento zápis nemění aplikační kód. Fyzický vzhled nového APK zatím NOT RUN.
