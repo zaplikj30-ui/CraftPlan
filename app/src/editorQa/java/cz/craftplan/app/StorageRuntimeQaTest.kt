@@ -889,7 +889,12 @@ class StorageRuntimeQaTest {
         }
 
     @Test
-    fun restoresWideZip64IntoCleanRoomOnTablet() = isolated(allowIsolatedM2Tablet = true, timeoutMs = 600_000) {
+    fun restoresWideZip64IntoCleanRoomOnTablet() = wideTabletRestore(viaPicker = false)
+
+    @Test
+    fun restoresWideZip64SelectedBySystemPickerOnTablet() = wideTabletRestore(viaPicker = true)
+
+    private fun wideTabletRestore(viaPicker: Boolean) = isolated(allowIsolatedM2Tablet = true, timeoutMs = 600_000) {
         val args = InstrumentationRegistry.getArguments()
         check(args.getString("craftplanWideDiskQa") == "true" && context.packageName == "cz.craftplan.app.m2qa"
             && Build.MODEL == "SM-X936B")
@@ -939,11 +944,17 @@ class StorageRuntimeQaTest {
             assertEquals(0x504b0607, it.readInt())
         }
         val target = newBackupTarget()
-        val restored = target.withDatabase { db ->
+        suspend fun restoreVia(document: android.net.Uri?): BackupCut = target.withDatabase { db ->
             val (_, imports) = target.organizedImports(db)
             assertFalse(db.backupCatalog().hasNonSyntheticWork())
-            archive.inputStream().use { target.backupStore(db, imports).restoreZip64CleanCandidate(it) }
+            val backup = target.backupStore(db, imports)
+            if (document == null) {
+                archive.inputStream().use { backup.restoreZip64CleanCandidate(it) }
+            } else {
+                PortableBackupAndroidDocuments(context).restoreZip64CandidateFromDocument(backup, document)
+            }
         }
+        val restored = if (viaPicker) withWideBackupFromSystemPicker(context, archive, ::restoreVia) else restoreVia(null)
         assertEquals(cut.snapshotCutId, restored.snapshotCutId)
         assertEquals(size, archive.length())
         assertTrue(target.restoreStageNames().isEmpty())
@@ -961,7 +972,7 @@ class StorageRuntimeQaTest {
                 assertEquals(1L, db.documents().revisionCount(document.head.documentId))
             }
         }
-        println("CRAFTPLAN_WIDE_TABLET_RESTORED bytes=$size photos=$count revisions=$count")
+        println("CRAFTPLAN_WIDE_TABLET_RESTORED bytes=$size photos=$count revisions=$count systemPicker=$viaPicker")
     }
 
     @Test
@@ -1309,10 +1320,10 @@ class StorageRuntimeQaTest {
             checkNotNull(directory.list()).any { it.startsWith(".craftplan-backup-") }
 
         fun assertWideSpace() {
-            // At most three copies of a <5 GiB fixture can coexist. Leave
-            // another 10 GiB available; never try to fill the device.
-            check(android.os.StatFs(directory.absolutePath).availableBytes >= 25L * 1024 * 1024 * 1024) {
-                "Wide QA requires 25 GiB free before generating disposable fixtures"
+            // Allow up to four <5 GiB copies with the system picker, plus
+            // a 10 GiB margin; never try to fill the device.
+            check(android.os.StatFs(directory.absolutePath).availableBytes >= 30L * 1024 * 1024 * 1024) {
+                "Wide QA requires 30 GiB free before generating disposable fixtures"
             }
         }
 

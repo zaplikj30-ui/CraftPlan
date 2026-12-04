@@ -35,12 +35,24 @@ internal class PortableBackupAndroidDocuments(private val context: Context) {
 
     /** Caller invokes only after a deliberate OpenDocument choice and confirmation. */
     suspend fun restoreFromDocument(store: PortableBackupStore, selectedDocument: Uri): BackupCut =
-        withContext(Dispatchers.IO) {
-            requireSafDocument(selectedDocument)
-            val source = resolver.openInputStream(selectedDocument)
-                ?: throw IOException("The selected document is not readable")
-            source.use { store.restoreClean(it) }
-        }
+        readSelectedDocument(selectedDocument, store::restoreClean)
+
+    /** Only the separately packaged tablet QA may exercise the wide transport path. */
+    internal suspend fun restoreZip64CandidateFromDocument(
+        store: PortableBackupStore, selectedDocument: Uri,
+    ): BackupCut {
+        check(BuildConfig.DEBUG && context.packageName == "cz.craftplan.app.m2qa")
+        return readSelectedDocument(selectedDocument, store::restoreZip64CleanCandidate)
+    }
+
+    private suspend fun readSelectedDocument(
+        selectedDocument: Uri, restore: suspend (java.io.InputStream) -> BackupCut,
+    ): BackupCut = withContext(Dispatchers.IO) {
+        requireSafDocument(selectedDocument)
+        val source = resolver.openInputStream(selectedDocument)
+            ?: throw IOException("The selected document is not readable")
+        source.use { restore(it) }
+    }
 
     /** Caller shows the returned chooser only after the user chose Share.
      * The cache copy is private until a read-only URI grant is issued by Android. */
