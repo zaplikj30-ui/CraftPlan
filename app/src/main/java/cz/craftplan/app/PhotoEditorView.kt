@@ -298,7 +298,9 @@ internal class PhotoEditorView(context: Context, photo: Bitmap, media: StoredPho
     }
 
     init {
-        contentDescription = context.getString(R.string.sample_description)
+        contentDescription = context.getString(
+            if (photoId == PhotoId.SYNTHETIC_WORKBENCH) R.string.sample_description else R.string.editor_photo_description,
+        )
     }
 
     override fun onSizeChanged(width: Int, height: Int, oldWidth: Int, oldHeight: Int) {
