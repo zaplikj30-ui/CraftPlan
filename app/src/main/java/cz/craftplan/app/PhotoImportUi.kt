@@ -153,11 +153,7 @@ private fun CameraOptions(selected: PhotoCamera, select: (PhotoCamera) -> Unit) 
             selected = selected == camera, role = Role.RadioButton, onClick = { select(camera) },
         ), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             RadioButton(selected = selected == camera, onClick = null)
-            Column {
-                Text(stringResource(camera.longLabel))
-                if (camera == PhotoCamera.CRAFTPLAN) Text(stringResource(R.string.photo_camera_recommended),
-                    style = MaterialTheme.typography.bodySmall)
-            }
+            Text(stringResource(camera.longLabel))
         }
     }
 }

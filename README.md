@@ -2,6 +2,13 @@
 
 ## Aktuální stav a další krok
 
+### M1 – stavy ukládání u rozbalovací lišty (4. 12. 2026)
+
+- Na pokyn vlastníka se celý blok stavů a testovacích údajů o fotografii přesouvá nad **pravý okraj spodní lišty**. Drží se nad ní jak sbalenou, tak s vysunutým řádkem; při otevřeném dialogu hodnoty se neschovává zároveň s nástroji a záchranný snímek bez lišty má varování u spodního okraje. Horní lupu, výřez, kotvy, stavový automat, příznak potvrzení a akci Zkusit znovu neměníme.
+- **ROZPRACOVÁNO, ULOŽENO i chybové stavy zůstávají vidět.** Až se bude ladit výsledný vzhled, lze zkrátit jen potvrzení skutečného uložení a technické údaje schovat do detailu; neskrývat rozpracovaný stav ani chybu. Reprodukce na APK 257/258 níže. Regrese porovnává skutečné umístění přístupných stavů v editoru při sbaleném i vysunutém řádku, včetně zachování rozpracovaného stavu.
+- Na pokyn vlastníka odstraněn štítek **Doporučeno** u fotoaparátu CraftPlan při prvním focení; obě volby, dosavadní předvýběr i potvrzení zůstávají. Regrese ověřuje obě volby v pravém dialogu a že zavření nic nevybere.
+- Lokálně 464/464 JVM testů, kompilace debug, release a Android QA se striktním ověřováním závislostí PASS. Samotný Android runtime a fyzický test výsledného rozložení zatím **NOT RUN**. Bez veřejného vydání.
+
 ### M1 – jednotná horní systémová lišta editoru (4. 12. 2026)
 
 - Na pokyn vlastníka je lišta s časem a baterií v editoru výchozí **skrytá v obou orientacích** na telefonu i tabletu. **Nastavení → Horní systémová lišta** má společné ovladače **Zobrazovat na výšku** a **Zobrazovat na šířku**. Zůstávají dostupné i z nastavení dialogu kóty. Výslovně uložené volby se nepřepisují; v editoru je lze nezávisle změnit. Domovská obrazovka, navigační lišta a fotoaparát se nemění. V režimu rozděleného okna má výslednou viditelnost systémové lišty pod kontrolou Android.

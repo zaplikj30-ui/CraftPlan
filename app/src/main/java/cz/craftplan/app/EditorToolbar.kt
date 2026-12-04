@@ -44,6 +44,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -89,27 +90,32 @@ internal fun EditorToolbar(
     state: PhotoEditorState, repeatHintOffset: Dp, modifier: Modifier = Modifier,
     onFixedToolbarTop: (Float) -> Unit = {},
     onGripRegion: (ToolbarGripRegion) -> Unit = {},
+    statusDock: @Composable () -> Unit = {},
 ) {
     val tool = state.scene.tool
     val sideGrip = !state.toolbarExpanded && !state.toolbarExtraExpanded
     Box(modifier.fillMaxWidth()) {
         Column(Modifier.fillMaxWidth()) {
-            if (tool != DimensionTool.SELECT) {
-                Surface(
-                    Modifier.align(Alignment.CenterHorizontally)
-                        .absoluteOffset(x = repeatHintOffset, y = if (sideGrip) 0.dp else gripTopOuterHitPadding)
-                        .padding(bottom = 4.dp, start = 4.dp, end = 4.dp),
-                    shape = toolbarShape,
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                ) {
-                    Text(
-                        stringResource(if (tool == DimensionTool.REPEAT) R.string.toolbar_repeat_active else R.string.drag_dimension_short),
-                        Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                        style = MaterialTheme.typography.labelSmall,
-                    )
+            Box(Modifier.align(Alignment.End)) { statusDock() }
+            // Hide tool controls during value entry without hiding the save state.
+            Column(Modifier.fillMaxWidth().alpha(if (state.valueDraft == null) 1f else 0f)) {
+                if (tool != DimensionTool.SELECT) {
+                    Surface(
+                        Modifier.align(Alignment.CenterHorizontally)
+                            .absoluteOffset(x = repeatHintOffset, y = if (sideGrip) 0.dp else gripTopOuterHitPadding)
+                            .padding(bottom = 4.dp, start = 4.dp, end = 4.dp),
+                        shape = toolbarShape,
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    ) {
+                        Text(
+                            stringResource(if (tool == DimensionTool.REPEAT) R.string.toolbar_repeat_active else R.string.drag_dimension_short),
+                            Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            style = MaterialTheme.typography.labelSmall,
+                        )
+                    }
                 }
+                EditorToolbarSurface(state, onFixedToolbarTop, onGripRegion)
             }
-            EditorToolbarSurface(state, onFixedToolbarTop, onGripRegion)
         }
         // Overlay only: transient feedback must not move the toolbar or the photo.
         // Leave the existing active drawing guidance intact.

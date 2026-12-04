@@ -52,7 +52,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -255,12 +254,13 @@ internal fun CraftPlan(
                             recoveredFromMedia = editorState.recoveredFromMedia)
                     },
                     toolbarState = editorState,
-                    toolbar = { modifier, onFixedToolbarTop, onGripRegion ->
-                        if (editorState.saveStatus != DocumentSaveStatus.RECOVERED) EditorToolbar(
+                    toolbar = { modifier, onFixedToolbarTop, onGripRegion, statusDock ->
+                        EditorToolbar(
                             editorState, repeatHintOffset,
-                            modifier.alpha(if (editorState.valueDraft == null) 1f else 0f),
+                            modifier,
                             onFixedToolbarTop = onFixedToolbarTop,
                             onGripRegion = onGripRegion,
+                            statusDock = statusDock,
                         )
                     },
                 )
@@ -408,7 +408,9 @@ private fun SamplePhoto(
     overlays: @Composable () -> Unit,
     storageStatus: @Composable () -> Unit,
     toolbarState: PhotoEditorState,
-    toolbar: @Composable (Modifier, (Float) -> Unit, (ToolbarGripRegion) -> Unit) -> Unit,
+    toolbar: @Composable (
+        Modifier, (Float) -> Unit, (ToolbarGripRegion) -> Unit, @Composable () -> Unit,
+    ) -> Unit,
 ) {
     var editorOrigin by remember { mutableStateOf<Offset?>(null) }
     var editorView by remember { mutableStateOf<PhotoEditorView?>(null) }
@@ -471,14 +473,22 @@ private fun SamplePhoto(
                 .height(with(density) { statusScrimHeightPx.toDp() })
                 .background(Color.Black.copy(alpha = 0.55f)))
         }
-        toolbar(Modifier.align(Alignment.BottomStart), { fixedToolbarTop = it }, { gripRegion = it })
-        Box(Modifier.align(Alignment.TopStart)
-            .padding(start = 4.dp, top = with(density) { safeOverlayTopPx.toDp() } + 4.dp)) {
-            Column {
+        val statusDock: @Composable () -> Unit = {
+            Column(
+                Modifier.padding(start = 4.dp, end = 8.dp, bottom = 4.dp),
+                horizontalAlignment = Alignment.End,
+            ) {
                 storageStatus()
                 EditorTestOverlayStatus(toolbarState)
                 SavedPhotoTestInfo(media)
             }
+        }
+        // Keep the entire status block out of both top magnifier corners.
+        // Recovered documents have no editing toolbar, but still need their warning.
+        if (editable) {
+            toolbar(Modifier.align(Alignment.BottomStart), { fixedToolbarTop = it }, { gripRegion = it }, statusDock)
+        } else {
+            Box(Modifier.align(Alignment.BottomEnd)) { statusDock() }
         }
         Box(Modifier.align(Alignment.TopEnd)
             .padding(top = with(density) { safeOverlayTopPx.toDp() })) { overlays() }
