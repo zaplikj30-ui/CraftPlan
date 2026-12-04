@@ -62,7 +62,7 @@ private fun openDocumentStorage(context: Context): DocumentStorage {
 internal fun openDocumentDatabase(context: Context, file: File): DocumentDatabase =
     Room.databaseBuilder<DocumentDatabase>(context, file.absolutePath)
         .setDriver(BundledSQLiteDriver())
-        .addMigrations(PHOTO_CATALOG_MIGRATION, ORGANIZATION_MIGRATION)
+        .addMigrations(PHOTO_CATALOG_MIGRATION, ORGANIZATION_MIGRATION, PHOTO_COPY_MIGRATION)
         .setJournalMode(RoomDatabase.JournalMode.TRUNCATE)
         .setQueryCoroutineContext(Dispatchers.IO)
         .build()

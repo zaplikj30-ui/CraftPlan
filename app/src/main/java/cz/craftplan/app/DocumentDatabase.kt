@@ -142,23 +142,47 @@ internal val ORGANIZATION_SCHEMA = listOf(
     "CREATE INDEX `index_photo_placement_nodeId` ON `photo_placement` (`nodeId`)",
 )
 
+internal val PHOTO_COPY_MIGRATION = object : Migration(3, 4) {
+    override suspend fun migrate(connection: SQLiteConnection) {
+        storagePhase(StoragePhase.DB_JOURNAL_MODE) {
+            check(connection.prepare("PRAGMA journal_mode").use { it.step() && it.getText(0) == "truncate" })
+        }
+        storagePhase(StoragePhase.DB_SYNC_MODE) {
+            check(connection.prepare("PRAGMA synchronous").use { it.step() && it.getLong(0) == 2L })
+        }
+        for (statement in PHOTO_COPY_SCHEMA) connection.executeSQL(statement)
+    }
+}
+
+internal val PHOTO_COPY_SCHEMA = listOf(
+    """CREATE TABLE `photo_copy_operation` (
+        `operationId` TEXT NOT NULL, `intent` BLOB NOT NULL, `fingerprint` TEXT,
+        PRIMARY KEY(`operationId`))""",
+    """CREATE TABLE `photo_copy_origin` (
+        `targetId` TEXT NOT NULL, `operationId` TEXT NOT NULL, `sourceId` TEXT NOT NULL,
+        `sourceRevision` TEXT NOT NULL, PRIMARY KEY(`targetId`),
+        FOREIGN KEY(`operationId`) REFERENCES `photo_copy_operation`(`operationId`) ON UPDATE NO ACTION ON DELETE NO ACTION)""",
+    "CREATE INDEX `index_photo_copy_origin_operationId` ON `photo_copy_origin` (`operationId`)",
+)
+
 @Dao
 internal interface BackupCatalogDao {
     @Query("""SELECT EXISTS(SELECT 1 FROM document_head WHERE documentId != '$SYNTHETIC_DOCUMENT_ID'
         UNION ALL SELECT 1 FROM document_revision WHERE documentId != '$SYNTHETIC_DOCUMENT_ID'
         UNION ALL SELECT 1 FROM photo_import UNION ALL SELECT 1 FROM organization_node
-        UNION ALL SELECT 1 FROM photo_placement)""")
+        UNION ALL SELECT 1 FROM photo_placement UNION ALL SELECT 1 FROM photo_copy_operation)""")
     suspend fun hasNonSyntheticWork(): Boolean
 }
 
 @Database(
     entities = [DocumentHead::class, DocumentRevision::class, PhotoImportRow::class,
-        OrganizationNode::class, PhotoPlacement::class],
-    version = 3,
+        OrganizationNode::class, PhotoPlacement::class, PhotoCopyOperationRow::class, PhotoCopyOriginRow::class],
+    version = 4,
 )
 internal abstract class DocumentDatabase : RoomDatabase() {
     abstract fun documents(): DocumentDao
     abstract fun photoImports(): PhotoImportDao
     abstract fun organization(): OrganizationDao
     abstract fun backupCatalog(): BackupCatalogDao
+    abstract fun photoCopies(): PhotoCopyDao
 }

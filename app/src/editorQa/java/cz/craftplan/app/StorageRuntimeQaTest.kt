@@ -219,7 +219,7 @@ class StorageRuntimeQaTest {
             db.useWriterConnection { writer ->
                 writer.usePrepared("PRAGMA user_version") {
                     assertTrue(it.step())
-                    assertEquals(3L, it.getLong(0))
+                    assertEquals(4L, it.getLong(0))
                 }
             }
         }
@@ -339,6 +339,89 @@ class StorageRuntimeQaTest {
                 assertEquals(snapshot, reopened.snapshot)
                 assertEquals(version, reopened.version)
                 assertArrayEquals(photoBytes, reopened.photoBytes)
+            }
+        }
+    }
+
+    @Test
+    fun m2CopyResumesV3MigrationAndFailuresWithoutPartialCopiesOrNewIds() = isolated(allowIsolatedM2Tablet = true) {
+        val firstId = PhotoId(UUID.randomUUID().toString())
+        val original = seedV2Photo(firstId, schemaVersion = 3)
+        val operation = UUID.randomUUID()
+        lateinit var intent: OrganizationPhotoCopyIntent
+        lateinit var destination: String
+        lateinit var secondId: PhotoId
+        lateinit var expectedTargets: Set<String>
+        withDatabase { db ->
+            val (organization, imports) = organizedImports(db)
+            val imported = imports.open(firstId)
+            assertEquals(original.snapshot, imported.snapshot)
+            val (_, job) = organization.createJobWithCustomer(
+                UUID.randomUUID().toString(), listOf("Cvičný zákazník", "", ""),
+                UUID.randomUUID().toString(), "Cvičná cílová zakázka", "", "",
+            )
+            destination = job.id
+            val staged = imports.receiveInto(photoBytes.inputStream(), null, PhotoQuality.FULL, null)
+            secondId = staged.photoId
+            imports.confirm(staged, StoredPhoto.synthetic.copy(id = secondId, mediaId = UUID.randomUUID()))
+            val saved = listOf(firstId, secondId).map { id ->
+                val head = checkNotNull(db.documents().head(id.documentId))
+                BackupDocument(head, null, listOf(checkNotNull(db.documents().revision(checkNotNull(head.revisionId)))))
+            }
+            val plan = planOrganizationPhotoCopy(saved, job, operation)
+            intent = plan.intent
+            expectedTargets = plan.photos.map { it.target.head.documentId }.toSet()
+            var mediaCalls = 0
+            val copy = copyStore(db, beforeMedia = {
+                if (++mediaCalls == 2) throw PhotoSpaceUnavailable()
+            })
+            copy.reserve(intent)
+            assertTrue(runCatching { copy.resume(operation) }.exceptionOrNull() is PhotoSpaceUnavailable)
+            assertEquals(2, mediaCalls)
+            assertEquals(setOf(firstId, secondId), imports.list().confirmed.toSet())
+            assertEquals(listOf(intent), copy.pending())
+            assertTrue(db.photoCopies().origins(operation.toString()).isEmpty())
+            for (id in expectedTargets) assertNull(db.documents().head(id))
+        }
+        withDatabase { db ->
+            var barriers = 0
+            val copy = copyStore(db, afterDirectorySync = {
+                if (++barriers == 2) throw IOException("QA loses the response after durable commit")
+            })
+            assertEquals(listOf(intent), copy.pending())
+            assertTrue(runCatching { copy.resume(operation) }.exceptionOrNull() is PhotoCopyNeedsVerification)
+            assertEquals(expectedTargets, db.photoCopies().origins(operation.toString()).map { it.targetId }.toSet())
+        }
+        withDatabase { db ->
+            val (_, imports) = organizedImports(db)
+            val copy = copyStore(db, beforeMedia = { error("The committed operation must not touch media again") })
+            val receipt = copy.resume(operation)
+            assertEquals(receipt, copy.resume(operation))
+            assertTrue(copy.pending().isEmpty())
+            assertEquals(expectedTargets, imports.list().inOrganization(destination).map { it.name }.toSet())
+            assertEquals(setOf(firstId, secondId), imports.list().inOrganization(null).toSet())
+            for (origin in receipt.origins) {
+                val source = imports.open(PhotoId(origin.sourceId))
+                val target = imports.open(PhotoId(origin.targetId))
+                assertEquals(source.version.revisionId, origin.sourceRevision)
+                assertFalse(target.recovered)
+                assertArrayEquals(source.photoBytes, target.photoBytes)
+                assertNotEquals(source.snapshot.photo.mediaId, target.snapshot.photo.mediaId)
+                assertEquals(source.snapshot.dimensions.size, target.snapshot.dimensions.size)
+                for ((a, b) in source.snapshot.dimensions.zip(target.snapshot.dimensions)) {
+                    assertNotEquals(a.id, b.id)
+                    assertEquals(a.copy(id = b.id, photoId = b.photoId), b)
+                }
+            }
+            assertEquals(original.version, imports.open(firstId).version)
+            assertEquals(original.snapshot, imports.open(firstId).snapshot)
+            // Read the migrated schema and the index/foreign-key relationship after reopen.
+            db.useWriterConnection { writer ->
+                writer.usePrepared("PRAGMA user_version") {
+                    assertTrue(it.step())
+                    assertEquals(4L, it.getLong(0))
+                }
+                writer.usePrepared("PRAGMA foreign_key_check") { assertFalse(it.step()) }
             }
         }
     }
@@ -808,7 +891,22 @@ class StorageRuntimeQaTest {
             }
         }
 
-        fun seedV2Photo(id: PhotoId): DocumentSave {
+        fun copyStore(
+            db: DocumentDatabase,
+            beforeMedia: () -> Unit = {},
+            afterDirectorySync: () -> Unit = {},
+        ): RoomPhotoCopyStore {
+            val media = OrganizationPhotoCopyMedia(directory, ::syncPrivateDirectory) { stage, final ->
+                Os.rename(stage.path, final.path)
+            }
+            return RoomPhotoCopyStore(RoomDocumentTransactions(db), db.organization(), db.photoImports(), db.photoCopies(),
+                { source, target -> beforeMedia(); media.prepare(source, target) },
+                { syncPrivateDirectory(directory); afterDirectorySync() },
+            )
+        }
+
+        fun seedV2Photo(id: PhotoId, schemaVersion: Int = 2): DocumentSave {
+            require(schemaVersion == 2 || schemaVersion == 3)
             val document = StoredPhoto.synthetic.copy(id = id, mediaId = UUID.randomUUID())
             PrivatePhotoStore(directory, ::syncPrivateDirectory, photo = document) { photoBytes }.prepareForNewRevision()
             val oldSnapshot = snapshot("1/3 in").let {
@@ -817,7 +915,7 @@ class StorageRuntimeQaTest {
             val old = DocumentSave(DocumentVersion(UUID.randomUUID().toString(), null), 1, oldSnapshot)
             val bytes = SnapshotCodec.encode(oldSnapshot)
             val catalog = SnapshotCodec.encode(DocumentSnapshot(emptyList(), true, document))
-            val schema = testContext.assets.open("2.json").bufferedReader().use {
+            val schema = testContext.assets.open("$schemaVersion.json").bufferedReader().use {
                 JSONObject(it.readText()).getJSONObject("database")
             }
             BundledSQLiteDriver().open(dbFile.absolutePath).use { db ->
@@ -836,7 +934,7 @@ class StorageRuntimeQaTest {
                 }
                 val setup = schema.getJSONArray("setupQueries")
                 for (i in 0 until setup.length()) db.execute(setup.getString(i))
-                db.execute("PRAGMA user_version = 2")
+                db.execute("PRAGMA user_version = $schemaVersion")
                 db.prepare("INSERT INTO photo_import VALUES (?, ?)").use {
                     it.bindText(1, id.name)
                     it.bindBlob(2, catalog)

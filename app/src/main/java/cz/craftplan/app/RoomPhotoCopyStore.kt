@@ -1,0 +1,248 @@
+package cz.craftplan.app
+
+import androidx.room3.Dao
+import androidx.room3.Entity
+import androidx.room3.ForeignKey
+import androidx.room3.Index
+import androidx.room3.Insert
+import androidx.room3.PrimaryKey
+import androidx.room3.Query
+import java.util.UUID
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+
+@Entity(tableName = "photo_copy_operation")
+internal data class PhotoCopyOperationRow(
+    @PrimaryKey val operationId: String,
+    val intent: ByteArray,
+    val fingerprint: String?,
+)
+
+@Entity(
+    tableName = "photo_copy_origin",
+    foreignKeys = [ForeignKey(entity = PhotoCopyOperationRow::class, parentColumns = ["operationId"],
+        childColumns = ["operationId"])],
+    indices = [Index("operationId")],
+)
+internal data class PhotoCopyOriginRow(
+    @PrimaryKey val targetId: String,
+    val operationId: String,
+    val sourceId: String,
+    val sourceRevision: String,
+)
+
+@Dao
+internal interface PhotoCopyDao {
+    @Query("""
+        SELECT * FROM photo_copy_operation
+        WHERE operationId = :id AND length(intent) <= 524288
+    """)
+    suspend fun operation(id: String): PhotoCopyOperationRow?
+
+    @Query("SELECT EXISTS(SELECT 1 FROM photo_copy_operation WHERE operationId = :id)")
+    suspend fun operationExists(id: String): Boolean
+
+    @Insert
+    suspend fun reserve(row: PhotoCopyOperationRow)
+
+    @Query("""
+        SELECT * FROM photo_copy_operation WHERE fingerprint IS NULL
+        AND length(intent) <= 524288 ORDER BY rowid LIMIT 20
+    """)
+    suspend fun pending(): List<PhotoCopyOperationRow>
+
+    @Query("SELECT * FROM photo_copy_origin WHERE operationId = :id ORDER BY sourceId, targetId LIMIT 2001")
+    suspend fun origins(id: String): List<PhotoCopyOriginRow>
+
+    @Query("SELECT EXISTS(SELECT 1 FROM photo_copy_origin WHERE targetId = :id)")
+    suspend fun originExists(id: String): Boolean
+
+    @Insert
+    suspend fun insertOrigin(row: PhotoCopyOriginRow)
+
+    @Query("UPDATE photo_copy_operation SET fingerprint = :digest WHERE operationId = :id AND fingerprint IS NULL")
+    suspend fun complete(id: String, digest: String): Int
+}
+
+/** Persist the original intent before touching media. This path is not a
+ * gallery action until migration, restart recovery and backup are exercised. */
+internal class RoomPhotoCopyStore(
+    private val transactions: DocumentTransactions,
+    private val organization: OrganizationDao,
+    private val catalog: PhotoImportDao,
+    private val journal: PhotoCopyDao,
+    private val prepareMedia: (StoredPhoto, StoredPhoto) -> Unit,
+    private val syncDatabaseDirectory: () -> Unit,
+) {
+    suspend fun reserve(intent: OrganizationPhotoCopyIntent) {
+        val token = intent.operationId.toString()
+        val bytes = OrganizationPhotoCopyIntentCodec.encode(intent)
+        transactions.write {
+            val existing = journal.operation(token)
+            if (existing != null) {
+                if (!existing.intent.contentEquals(bytes)) throw PhotoCopyConflict()
+            } else {
+                if (journal.operationExists(token)) throw PhotoCopyConflict()
+                verifyDestination(intent.destination)
+                for (pin in intent.sources) {
+                    if (head(pin.head.documentId) != pin.head ||
+                        organization.placement(pin.head.documentId) != pin.placement ||
+                        !catalog.exists(pin.head.documentId)) throw PhotoCopyConflict()
+                }
+                journal.reserve(PhotoCopyOperationRow(token, bytes, null))
+            }
+        }
+        // No media can be prepared until the reservation itself survives the barrier.
+        syncDatabaseDirectory()
+        transactions.read { requireReservation(intent) }
+    }
+
+    suspend fun pending(): List<OrganizationPhotoCopyIntent> = transactions.read {
+        journal.pending().map { row -> row.intentOf(UUID.fromString(row.operationId)) }
+    }
+
+    suspend fun resume(operationId: UUID): PhotoCopyReceipt {
+        val intent = transactions.read {
+            val row = journal.operation(operationId.toString()) ?: throw PhotoCopyConflict()
+            row.intentOf(operationId)
+        }
+        // Re-establish the reservation barrier even after an uncertain earlier ACK.
+        syncDatabaseDirectory()
+        val (confirmed, plan) = transactions.read {
+            val receipt = readReceipt(intent)
+            if (receipt != null) receipt to null
+            else receipt to planOrganizationPhotoCopy(intent, readSources(intent), verifyDestination(intent.destination))
+        }
+        if (confirmed != null) return confirmed
+        return OrganizationPhotoCopyPublication(databaseFor(intent), prepareMedia, syncDatabaseDirectory)
+            .publish(checkNotNull(plan))
+    }
+
+    private fun PhotoCopyOperationRow.intentOf(operationId: UUID): OrganizationPhotoCopyIntent =
+        OrganizationPhotoCopyIntentCodec.decode(intent).also {
+            if (it.operationId != operationId || this.operationId != operationId.toString()) throw PhotoCopyConflict()
+        }
+
+    private suspend fun requireReservation(intent: OrganizationPhotoCopyIntent): PhotoCopyOperationRow =
+        (journal.operation(intent.operationId.toString()) ?: throw PhotoCopyConflict()).also {
+            if (it.intentOf(intent.operationId) != intent) throw PhotoCopyConflict()
+        }
+
+    private suspend fun readReceipt(intent: OrganizationPhotoCopyIntent): PhotoCopyReceipt? {
+        val existing = requireReservation(intent)
+        val rows = journal.origins(existing.operationId)
+        val digest = existing.fingerprint
+        if (digest == null) {
+            if (rows.isNotEmpty()) throw PhotoCopyConflict()
+            return null
+        }
+        val originalVersions = intent.sources.map { it.head.documentId to it.head.revisionId }
+        val originalIds = originalVersions.mapTo(hashSetOf()) { it.first }
+        if (digest.length != 64 || digest.any { it !in '0'..'9' && it !in 'a'..'f' } ||
+            rows.map { it.sourceId to it.sourceRevision } != originalVersions ||
+            rows.any { it.targetId in originalIds || !isCopyUuid(it.targetId) }) throw PhotoCopyConflict()
+        return PhotoCopyReceipt(intent.operationId, digest, intent.destination, rows.map {
+            PhotoCopyOrigin(it.targetId, it.sourceId, it.sourceRevision)
+        })
+    }
+
+    private fun isCopyUuid(value: String): Boolean =
+        value.length == 36 && runCatching { UUID.fromString(value).toString() == value }.getOrDefault(false)
+
+    private suspend fun verifyDestination(id: String): OrganizationNode =
+        organization.node(id)?.takeIf { it.kind == OrganizationKind.JOB || it.kind == OrganizationKind.FOLDER }
+            ?: throw PhotoCopyConflict()
+
+    private suspend fun DocumentDao.readSources(intent: OrganizationPhotoCopyIntent): List<BackupDocument> {
+        var totalRows = 0
+        var totalBytes = 0L
+        return intent.sources.map { source ->
+            val h = source.head
+            if (head(h.documentId) != h || organization.placement(h.documentId) != source.placement) {
+                throw PhotoCopyConflict()
+            }
+            val chain = mutableListOf<DocumentRevision>()
+            val visited = hashSetOf<String>()
+            var revisionId = h.revisionId
+            while (revisionId != null) {
+                currentCoroutineContext().ensureActive()
+                val current = revisionId
+                if (!visited.add(current) || ++totalRows > MAX_BACKUP_REVISIONS) throw PhotoCopyConflict()
+                val row = revision(current) ?: throw PhotoCopyConflict()
+                totalBytes += row.snapshot.size
+                if (totalBytes > MAX_BACKUP_SNAPSHOT_BYTES) throw PhotoCopyConflict()
+                chain += row
+                revisionId = row.previousRevisionId
+            }
+            if (chain.isEmpty() || revisionCount(h.documentId) != chain.size.toLong()) throw PhotoCopyConflict()
+            val photo = SnapshotCodec.decode(chain.first().snapshot).photo
+            if (!catalogMatches(h.documentId, photo)) throw PhotoCopyConflict()
+            BackupDocument(h, source.placement, chain)
+        }
+    }
+
+    private suspend fun catalogMatches(id: String, expected: StoredPhoto): Boolean {
+        val row = catalog.find(id) ?: return false
+        val decoded = SnapshotCodec.decode(row.metadata)
+        return decoded.dimensions.isEmpty() && decoded.photo == expected
+    }
+
+    private fun databaseFor(intent: OrganizationPhotoCopyIntent): PhotoCopyDatabase = object : PhotoCopyDatabase {
+        override suspend fun <T> write(block: suspend PhotoCopyWriter.() -> T): T = transactions.write {
+            requireReservation(intent)
+            val documents = this
+            block(object : PhotoCopyWriter {
+                override suspend fun receipt(operationId: UUID): PhotoCopyReceipt? {
+                    if (operationId != intent.operationId) throw PhotoCopyConflict()
+                    return readReceipt(intent)
+                }
+
+                override suspend fun acceptsDestination(id: String): Boolean =
+                    id == intent.destination && organization.node(id)?.kind in setOf(OrganizationKind.JOB, OrganizationKind.FOLDER)
+
+                override suspend fun sourceIsUnchanged(source: BackupDocument, photo: StoredPhoto): Boolean {
+                    val id = source.head.documentId
+                    return documents.head(id) == source.head && organization.placement(id) == source.nodeId &&
+                        documents.revisionCount(id) == source.revisions.size.toLong() && catalogMatches(id, photo) &&
+                        source.revisions.all { expected ->
+                            val current = documents.revision(expected.revisionId) ?: return@all false
+                            current == expected.copy(snapshot = current.snapshot) && current.snapshot.contentEquals(expected.snapshot)
+                        }
+                }
+
+                override suspend fun targetIsUnused(id: String): Boolean =
+                    documents.head(id) == null && !documents.hasRevisions(id) && !catalog.exists(id) &&
+                        organization.placement(id) == null && !journal.originExists(id)
+
+                override suspend fun insertCopy(target: BackupDocument, photo: StoredPhoto) {
+                    if (target.nodeId != intent.destination || target.head.documentId != photo.id.documentId) {
+                        throw PhotoCopyConflict()
+                    }
+                    val id = target.head.documentId
+                    val metadata = SnapshotCodec.encode(DocumentSnapshot(emptyList(), true, photo))
+                    require(metadata.size <= MAX_IMPORT_CATALOG_BYTES)
+                    catalog.insert(PhotoImportRow(id, metadata))
+                    target.revisions.asReversed().forEach { documents.insertRevision(it) }
+                    documents.insertHead(target.head)
+                    organization.insertPlacement(PhotoPlacement(id, intent.destination))
+                }
+
+                override suspend fun insertReceipt(receipt: PhotoCopyReceipt) {
+                    if (receipt.operationId != intent.operationId || receipt.destination != intent.destination) {
+                        throw PhotoCopyConflict()
+                    }
+                    val op = intent.operationId.toString()
+                    for (origin in receipt.origins) {
+                        journal.insertOrigin(PhotoCopyOriginRow(origin.targetId, op, origin.sourceId, origin.sourceRevision))
+                    }
+                    if (journal.complete(op, receipt.fingerprint) != 1) throw PhotoCopyConflict()
+                }
+            })
+        }
+
+        override suspend fun receipt(operationId: UUID): PhotoCopyReceipt? = transactions.read {
+            if (operationId != intent.operationId) throw PhotoCopyConflict()
+            readReceipt(intent)
+        }
+    }
+}
