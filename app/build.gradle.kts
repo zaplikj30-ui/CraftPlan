@@ -72,6 +72,9 @@ android {
             manifestPlaceholders["craftplanLauncherLabel"] = "CraftPlan M2 (test)"
         }
     }
+    if (isolatedM2TabletQa) {
+        sourceSets.getByName("debug").manifest.srcFile("src/m2TabletQa/AndroidManifest.xml")
+    }
     sourceSets.getByName("debug").assets.srcDir("src/stress/assets")
     sourceSets.getByName("debug").kotlin.srcDir("src/stress/java")
     sourceSets.getByName("debug").res.srcDir("src/stress/res")
