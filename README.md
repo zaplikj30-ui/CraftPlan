@@ -8,6 +8,7 @@
 
 ### M1 – kontrast systémového úchopu také v editoru (4. 12. 2026)
 
+- **[Finální Android QA 20/20 PASS](https://github.com/zaplikj30-ui/CraftPlan/actions/runs/47349265391)** na `a3a0c0f54702ca5f3d58e6960b6f1ebad0453ddb`. Ověřen SHA-256 archivu a skutečný XML výsledek bez selhání, chyb či přeskočení; nový test ověřil světlé ovladače záhlaví ve skutečném okně editoru a zachování kontrastu běžné stavové lišty. Tento zápis nemění aplikační kód. Fyzický vzhled nového APK zatím NOT RUN.
 - Vlastník upřesnil, že kontrast je jednotný napříč aplikací. Společný motiv okna používají obě vlastní aktivity (hlavní rozhraní včetně nastavení/editoru i vestavěný fotoaparát). Nové obrazovky uvnitř těchto aktivit pravidlo zdědí; nová vlastní aktivita má použít stejný motiv. Světlé ovladače na tmavém, tmavé na světlém. Systémový fotoaparát, výběr fotografií a viditelnost úchopu řídí Android.
 - Navazuje na fyzické potvrzení APK 262: uživatel požádal o světlý úchop i v editoru. Stejná maska příznaků záhlaví Androidu 15+ je nyní aktivní i v editoru, kde má plátno tmavý podklad nezávisle na tématu. Orientaci, zobrazení stavové a navigační lišty, fotografii, kóty ani rozložení neměníme. Hlavní menu nadále volí kontrast podle tématu; chování starších Androidů a dialogů se nemění.
 - Regrese ověřuje volbu světlých prvků editoru i ve světlém tématu. Test v Androidu ověřuje příznaky skutečného okna editoru včetně zachování kontrastu běžné stavové lišty. Fyzickou barvu úchopu na Samsungu musí ověřit nový APK.
