@@ -14,7 +14,7 @@ import org.junit.rules.TemporaryFolder
 
 private fun syncJournalDir(path: File) = FileChannel.open(path.toPath(), READ).use { it.force(true) }
 private fun example() = PortableBackupRestoreJournal.Attempt(
-    UUID(1, 2), listOf(PortableBackupRestoreJournal.Media("photo-${UUID(3, 4)}-${"1".repeat(64)}.png", 37)),
+    UUID(1, 2), listOf(PortableBackupRestoreJournal.Media("photo-${UUID(3, 4)}-${"1".repeat(64)}.png", 37, "test-file-key")),
 )
 
 class PortableBackupRestoreJournalTest {
@@ -53,6 +53,36 @@ class PortableBackupRestoreJournalTest {
     }
 
     @Test
+    fun deletesOnlyExactMovedFileAndKeepsSameBytesWithAnotherIdentity() {
+        val scratch = folder.newFolder()
+        val destination = folder.newFolder()
+        val journal = PortableBackupRestoreJournal(scratch, ::syncJournalDir)
+        val bytes = "small disposable fixture".toByteArray()
+        val staged = File(scratch, "staged").apply { writeBytes(bytes) }
+        val name = "photo-${UUID(3, 4)}-${sha256(bytes)}.jpg"
+        val target = File(destination, name)
+        val attempt = PortableBackupRestoreJournal.Attempt(
+            UUID(1, 2), listOf(PortableBackupRestoreJournal.mediaForStage(name, bytes.size, staged)),
+        )
+        journal.reserve(attempt)
+        Files.move(staged.toPath(), target.toPath())
+        val replacement = File(destination, "other-file").apply { writeBytes(bytes) }
+        assertFalse(Files.isSameFile(replacement.toPath(), target.toPath()))
+        val original = File(destination, "hold-original-inode")
+        Files.move(target.toPath(), original.toPath())
+        Files.move(replacement.toPath(), target.toPath())
+        assertThrows(IOException::class.java) { journal.discardUncommitted(attempt, destination) }
+        assertArrayEquals(bytes, target.readBytes())
+        assertEquals(attempt, journal.read())
+        Files.move(target.toPath(), replacement.toPath())
+        Files.move(original.toPath(), target.toPath())
+        journal.discardUncommitted(attempt, destination)
+        assertFalse(target.exists())
+        assertArrayEquals(bytes, replacement.readBytes())
+        assertNull(journal.read())
+    }
+
+    @Test
     fun damagedRecordAndSymlinkAreNotTreatedAsAnAbsentJournal() {
         val root = folder.newFolder()
         val journal = PortableBackupRestoreJournal(root, ::syncJournalDir)
@@ -74,7 +104,7 @@ class PortableBackupRestoreJournalTest {
     fun failsBeforePublicationWhenJournalCannotBeSyncedAndRejectsUnsupportedEntries() {
         val root = folder.newFolder()
         val journal = PortableBackupRestoreJournal(root) { throw IOException("test directory sync fault") }
-        val invalid = example().copy(media = listOf(PortableBackupRestoreJournal.Media("../unrelated.jpg", 1)))
+        val invalid = example().copy(media = listOf(PortableBackupRestoreJournal.Media("../unrelated.jpg", 1, "test-key")))
         assertThrows(IOException::class.java) { journal.reserve(invalid) }
         assertNull(journal.read())
         assertThrows(IOException::class.java) { journal.reserve(example()) }

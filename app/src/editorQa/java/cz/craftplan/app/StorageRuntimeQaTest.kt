@@ -1253,6 +1253,130 @@ class StorageRuntimeQaTest {
     }
 
     @Test
+    fun candidateOrganizationOnlyRestoreLeavesNoMediaJournal() = isolated(allowIsolatedM2Tablet = true) {
+        val id = UUID.randomUUID().toString()
+        val node = OrganizationNode(id, null, OrganizationKind.CUSTOMER.code, "Cvičný", "", "", 1)
+        val cut = BackupCut(UUID.randomUUID().toString(), UUID.randomUUID().toString(), listOf(node), emptyList())
+        val archive = createWideFixture()
+        PortableBackupArchive.writeZip64Candidate(archive, cut) { error("Does not contain media") }
+        val target = newBackupTarget()
+        var observed = false
+        target.withDatabase { db ->
+            val (organization, imports) = target.organizedImports(db)
+            val backup = target.backupStore(db, imports, publication = { phase ->
+                assertEquals(PortableBackupStore.CandidatePublicationPoint.AFTER_DATABASE_COMMIT, phase)
+                assertNull(target.restoreJournal().read())
+                observed = true
+            })
+            archive.inputStream().use { backup.restoreZip64CleanCandidate(it) }
+            backup.reconcileZip64CandidatePublication()
+            assertEquals(node, organization.nodes().single())
+            assertNull(target.restoreJournal().read())
+        }
+        assertTrue(observed)
+    }
+
+    /** The runner must die at the actual Room publication boundary. Only the
+     * disposable tablet package may run this, never the product package. */
+    @Test
+    fun killCandidateRestoreProducer(): Unit = runBlocking {
+        val (root, phase) = candidateKillRoot(create = true)
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val testContext = InstrumentationRegistry.getInstrumentation().context
+        val source = Fixture(context, testContext, File(root, "source").apply { check(mkdir()) })
+        val target = Fixture(context, testContext, File(root, "target").apply { check(mkdir()) })
+        val id = PhotoId(UUID.randomUUID().toString())
+        val saved = source.seedV2Photo(id)
+        val archive = source.withDatabase { db ->
+            val (_, imports) = source.organizedImports(db)
+            source.backupStore(db, imports).exportToPrivateStage()
+        }
+        check(archive.renameTo(File(root, "fixture.zip")))
+        File(root, "foreign-sentinel").writeText("preserve")
+        File(root, "expected").writeText(listOf(id.name, saved.targetId).joinToString("\n"))
+        syncPrivateDirectory(root)
+        target.withDatabase { db ->
+            val (_, imports) = target.organizedImports(db)
+            val backup = target.backupStore(db, imports, publication = { point ->
+                val expected = if (phase == "before") PortableBackupStore.CandidatePublicationPoint.AFTER_MEDIA_RENAME
+                    else PortableBackupStore.CandidatePublicationPoint.AFTER_DATABASE_COMMIT
+                if (point == expected) {
+                    checkNotNull(target.restoreJournal().read())
+                    File(root, "kill-ready").outputStream().use { out ->
+                        out.write("$phase ${android.os.Process.myPid()}".toByteArray())
+                        out.fd.sync()
+                    }
+                    syncPrivateDirectory(root)
+                    android.os.Process.killProcess(android.os.Process.myPid())
+                    Thread.sleep(2_000)
+                    error("Process kill did not terminate the isolated test runner")
+                }
+            })
+            File(root, "fixture.zip").inputStream().use { backup.restoreZip64CleanCandidate(it) }
+        }
+        error("Restore did not reach the crash checkpoint")
+    }
+
+    @Test
+    fun verifyCandidateRestoreAfterKill(): Unit = runBlocking {
+        val (root, phase) = candidateKillRoot(create = false)
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val target = Fixture(instrumentation.targetContext, instrumentation.context, File(root, "target"))
+        try {
+            val (writtenPhase, previousPid) = File(root, "kill-ready").readText().split(" ")
+            assertEquals(phase, writtenPhase)
+            assertNotEquals(previousPid.toInt(), android.os.Process.myPid())
+            val (rawId, revisionId) = File(root, "expected").readLines()
+            val id = PhotoId(rawId)
+            val archived = File(root, "fixture.zip")
+            val archiveHash = sha256(archived.readBytes())
+            val pending = checkNotNull(target.restoreJournal().read())
+            val media = pending.media.single()
+            assertEquals(rawId, media.documentId)
+            assertTrue(File(target.dbFile.parentFile, media.canonicalName).isFile)
+            target.withDatabase { db ->
+                val (_, imports) = target.organizedImports(db)
+                val backup = target.backupStore(db, imports)
+                assertEquals(phase == "after", db.backupCatalog().hasNonSyntheticWork())
+                backup.reconcileZip64CandidatePublication()
+                assertNull(target.restoreJournal().read())
+                assertEquals(phase == "after", File(target.dbFile.parentFile, media.canonicalName).isFile)
+                if (phase == "before") {
+                    assertFalse(db.backupCatalog().hasNonSyntheticWork())
+                    archived.inputStream().use { backup.restoreZip64CleanCandidate(it) }
+                }
+            }
+            target.withDatabase { db ->
+                val (_, imports) = target.organizedImports(db)
+                val reopened = imports.open(id)
+                assertEquals(revisionId, reopened.version.revisionId)
+                assertEquals(media.sha256, sha256(reopened.photoBytes))
+                assertEquals(1L, db.documents().revisionCount(rawId))
+            }
+            assertEquals("preserve", File(root, "foreign-sentinel").readText())
+            assertEquals(archiveHash, sha256(archived.readBytes()))
+            println("CRAFTPLAN_CANDIDATE_KILL_OK phase=$phase producer=$previousPid verifier=${android.os.Process.myPid()}")
+        } finally {
+            check(root.deleteRecursively())
+        }
+    }
+
+    private fun candidateKillRoot(create: Boolean): Pair<File, String> {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        val args = InstrumentationRegistry.getArguments()
+        check(BuildConfig.DEBUG && BuildConfig.ENABLE_STRESS_TOOLS && Build.MODEL == "SM-X936B" &&
+            context.packageName == "cz.craftplan.app.m2qa" && args.getString("craftplanCandidateKillQa") == "true")
+        val nonce = checkNotNull(args.getString("craftplanCandidateKillNonce"))
+        check(nonce.matches(Regex("[a-f0-9]{32}")))
+        val phase = checkNotNull(args.getString("craftplanCandidateKillPhase"))
+        check(phase == "before" || phase == "after")
+        val root = File(context.cacheDir, "candidate-kill-$nonce")
+        if (create) check(root.mkdir()) else check(root.isDirectory)
+        return root to phase
+    }
+
+    @Test
     fun killProducer(): Unit = runBlocking {
         val (fixture, phase) = killFixture(producer = true)
         val marker = File(fixture.dbFile.parentFile, "state")
@@ -1470,6 +1594,7 @@ class StorageRuntimeQaTest {
         fun backupStore(
             db: DocumentDatabase, imports: PhotoImports, available: (() -> Long)? = null,
             beforeRename: (File) -> Unit = {},
+            publication: (PortableBackupStore.CandidatePublicationPoint) -> Unit = {},
             verify: (StoredPhoto, ByteArray) -> Unit = { photo, bytes ->
                 previewJpeg(ImportCandidate(photo.id, photo.sha256), bytes, photo).bitmap.recycle()
             },
@@ -1482,6 +1607,7 @@ class StorageRuntimeQaTest {
                 RoomDocumentTransactions(db), db.organization(), db.photoImports(), db.backupCatalog(), db.photoCopies(), db.photoTrash(),
                 { !imports.hasBackupDrafts() },
                 availableBytes = available,
+                candidateCheckpoint = publication,
                 verifyPhoto = verify)
         }
 

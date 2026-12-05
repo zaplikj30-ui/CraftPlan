@@ -6,6 +6,7 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.util.UUID
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
@@ -31,8 +32,44 @@ internal class PortableBackupStore(
     private val noRecoverableDrafts: suspend () -> Boolean,
     private val availableBytes: (() -> Long)? = null,
     private val scratchDirectory: () -> File = { directory },
+    private val candidateCheckpoint: (CandidatePublicationPoint) -> Unit = {},
     private val verifyPhoto: (StoredPhoto, ByteArray) -> Unit,
 ) {
+    internal enum class CandidatePublicationPoint { AFTER_MEDIA_RENAME, AFTER_DATABASE_COMMIT }
+
+    /** Candidate only. Process-wide scratch lease and the same IMMEDIATE writer
+     * serialize this with publication. We never infer ownership from a name alone. */
+    internal suspend fun reconcileZip64CandidatePublication() {
+        val journal = PortableBackupRestoreJournal(scratchDirectory(), syncDirectory)
+        transactions.write {
+            val pending = journal.read() ?: return@write
+            if (!noRecoverableDrafts()) throw IOException("Restore recovery found unresolved drafts")
+            if (!backupDao.hasNonSyntheticWork()) {
+                journal.discardUncommitted(pending, directory)
+                return@write
+            }
+            // An occupied target may be a committed restore. Prove every journaled
+            // object belongs to a current document before dropping the journal.
+            // This branch never unlinks a photo.
+            if (pending.media.isEmpty()) throw IOException("Restore outcome needs verification")
+            for (record in pending.media) {
+                val catalog = photoDao.find(record.documentId) ?: throw IOException("Restore result lacks photo catalog")
+                val photo = SnapshotCodec.decode(catalog.metadata).photo
+                val head = head(record.documentId) ?: throw IOException("Restore result lacks document head")
+                val revision = head.revisionId?.let { revision(it) } ?: throw IOException("Restore result lacks revision")
+                if (photo.mediaFileName() != record.canonicalName || photo.size != record.size ||
+                    revision.documentId != record.documentId || revision.storageGeneration != head.storageGeneration ||
+                    sha256(revision.snapshot) != revision.snapshotDigest ||
+                    SnapshotCodec.decode(revision.snapshot).photo != photo ||
+                    !journal.matches(File(directory, record.canonicalName), record, requireFileKey = false)) {
+                    throw IOException("Restore result needs reconciliation")
+                }
+            }
+            syncDirectory(directory)
+            journal.finish(pending)
+        }
+    }
+
     /** Make a single Room read snapshot. Existing confirmed media/revisions are
      * immutable; reversible trash only changes placement and its journal. Future purge must
      * coordinate an explicit pin before this reader transaction is released. */
@@ -132,6 +169,7 @@ internal class PortableBackupStore(
         withSource: ((InputStream) -> Unit) -> Unit,
     ): BackupCut {
         control?.checkpoint()
+        if (policy == PortableBackupArchivePolicy.ZIP64_CANDIDATE) reconcileZip64CandidatePublication()
         if (transactions.read { backupDao.hasNonSyntheticWork() } || !noRecoverableDrafts()) {
             throw BackupTargetNotEmpty()
         }
@@ -209,12 +247,14 @@ internal class PortableBackupStore(
                         val reserved = media.keys.mapNotNull { photo ->
                             val name = photo.mediaFileName()
                             if (Files.notExists(File(directory, name).toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS))
-                                PortableBackupRestoreJournal.Media(name, photo.size)
+                                PortableBackupRestoreJournal.mediaForStage(name, photo.size, media.getValue(photo))
                             else null
                         }
-                        val attempt = PortableBackupRestoreJournal.Attempt(UUID.randomUUID(), reserved)
-                        journal.reserve(attempt)
-                        journaled = attempt
+                        if (reserved.isNotEmpty()) {
+                            val attempt = PortableBackupRestoreJournal.Attempt(UUID.randomUUID(), reserved)
+                            journal.reserve(attempt)
+                            journaled = attempt
+                        }
                     }
                     // ZIP need not order parent before child. Validation already
                     // proved a finite acyclic graph; traverse indexed children once.
@@ -225,6 +265,7 @@ internal class PortableBackupStore(
                         organizationDao.insertNode(node)
                         queue.addAll(children[node.id].orEmpty())
                     }
+                    val reservedNames = journaled?.media?.associateBy { it.canonicalName }.orEmpty()
                     val photosById = media.keys.associateBy { it.id.name }
                     for (doc in cut.documents) {
                         context.ensureActive()
@@ -232,9 +273,24 @@ internal class PortableBackupStore(
                         val destination = File(directory, photo.mediaFileName())
                         val didNotExist = Files.notExists(destination.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)
                         // No overwriting an existing file: an unusable matching path safely blocks.
-                        if (didNotExist) prepared += destination
-                        store(photo) { media.getValue(photo).inputStream().use { it.readNBytes(photo.size + 1) } }
-                            .prepareForNewRevision()
+                        if (journal == null) {
+                            if (didNotExist) prepared += destination
+                            store(photo) { media.getValue(photo).inputStream().use { it.readNBytes(photo.size + 1) } }
+                                .prepareForNewRevision()
+                        } else {
+                            val record = reservedNames[destination.name]
+                            if ((record != null) != didNotExist) throw IOException("Restore target changed")
+                            if (record != null) {
+                                // Already validated/synced on the same filesystem. Move
+                                // that exact file, not a second untracked working copy.
+                                rename(media.getValue(photo), destination)
+                                candidateCheckpoint(CandidatePublicationPoint.AFTER_MEDIA_RENAME)
+                            }
+                            if (!Files.isRegularFile(destination.toPath(), NOFOLLOW_LINKS)) {
+                                throw IOException("Restore media destination is not a regular file")
+                            }
+                            store(photo).readAndSync()
+                        }
                         val catalog = SnapshotCodec.encode(DocumentSnapshot(emptyList(), true, photo))
                         require(catalog.size <= MAX_IMPORT_CATALOG_BYTES)
                         photoDao.insert(PhotoImportRow(doc.head.documentId, catalog))
@@ -255,6 +311,7 @@ internal class PortableBackupStore(
                         context.ensureActive()
                         trashDao.save(entry)
                     }
+                    if (journal != null) syncDirectory(stage)
                     context.ensureActive()
                     bodyReachedCommit = true
                 }
@@ -280,7 +337,16 @@ internal class PortableBackupStore(
             }
             try {
                 syncDirectory(directory)
-                if (journal != null) journal.finish(checkNotNull(journaled))
+                if (journal != null) {
+                    candidateCheckpoint(CandidatePublicationPoint.AFTER_DATABASE_COMMIT)
+                    journaled?.let { attempt ->
+                        // Another recovery may have already verified this committed
+                        // attempt. It holds the same writer lock, as does this check.
+                        transactions.write {
+                            if (journal.read() != null) journal.finish(attempt)
+                        }
+                    }
+                }
             } catch (error: Exception) {
                 throw BackupPublicationUncertain(error)
             }
