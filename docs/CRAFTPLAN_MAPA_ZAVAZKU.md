@@ -38,11 +38,11 @@ Potvrzení nyní vybraný ZIP uvolní až po skutečném přijetí obnovy. V odd
 - **Pořadí potvrzené 5. 12. 2026:** nejdřív vytvořit a prokázat obnovu velké zálohy do čisté aplikace, potom dopracovat a ověřit volbu Koše a samostatný import jako kopii. Upřesnění UX není implementace ani povolení vydání.
 - **[T33/T34 a K06: souběh a ochrana staré zálohy](https://github.com/zaplikj30-ui/CraftPlan/blob/a76abac67b2fc1162e65c11ceee398f36808f8a3/docs/CRAFTPLAN_M0A_NAVRH_KONTRAKTU.md#L372).** Velký export ověřit s úpravou/přesunem za běhu jako jeden potvrzený průřez. Export odděluje vytvořeno, předáno a ověřeno u cíle; chybný nebo přerušený zápis nesmí otevřít/přepsat jedinou starší platnou zálohu. Samotný PASS obnovy 121 MB není důkaz souběhu ani chování všech systémových poskytovatelů.
 
-### Návrh UX: přehled zálohy v Nastavení (5. 12. 2026)
+### Rozhodnutí UX: přehled zálohy v Nastavení (5. 12. 2026)
 
-- **Doporučeno pro M2:** v **Nastavení → Zálohování a obnova** ukazovat průběh dlouhého ukládání podle skutečně zapsaných bajtů (např. „42 z 90 GB“, jen pokud je známý celkový objem). Zpětné čtení zobrazit zvlášť jako „Ověřuji zálohu“. Po úspěchu ukázat místní přehled **Poslední ověřená záloha**: datum a čas ověření, skutečnou velikost archivu, počet fotografií a zda obsahuje Koš. Přerušený nebo neověřený pokus poslední úspěch nenahradí. Přehled dokládá úspěch v daném okamžiku, ne že je externí soubor stále na stejném místě nebo že obsahuje pozdější změny.
+- **Rozsah M2:** v **Nastavení → Zálohování a obnova** ukazovat průběh dlouhého ukládání podle skutečně zapsaných bajtů (např. „42 z 90 GB“, jen pokud je známý celkový objem). Zpětné čtení zobrazit zvlášť jako „Ověřuji zálohu“. Po úspěchu ukázat místní přehled **Poslední ověřená záloha**: datum a čas ověření, skutečnou velikost archivu, počet fotografií a zda obsahuje Koš. Přerušený nebo neověřený pokus poslední úspěch nenahradí. Přehled dokládá úspěch v daném okamžiku, ne že je externí soubor stále na stejném místě nebo že obsahuje pozdější změny.
 - **Pozdější rozšíření, neblokuje M2:** ukázat, co přibylo nebo se změnilo oproti přesnému stavu poslední ověřené zálohy (fotografie, kóty, zařazení a Koš podle rozsahu). Přesný počet slibovat až po spolehlivém porovnání; pokud stav není známý, neukazovat nulu.
-- Zapsáno jako návrh a doporučené pořadí, nikoli jako implementace, výsledek testu nebo povolení k vydání.
+- Rozsah určen po dohodě, že pořadí rozhodne Elizabeth. Průběh a přehled poslední ověřené zálohy spojit do jedné změny a ověřit v závěrečném interním sestavení M2. Počítadlo změn neblokuje uzavření; samotný záznam není implementace, výsledek testu ani povolení k vydání.
 
 ## Další etapy a jejich závislosti
 
