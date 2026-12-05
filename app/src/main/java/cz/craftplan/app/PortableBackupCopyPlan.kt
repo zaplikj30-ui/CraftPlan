@@ -9,15 +9,28 @@ internal data class PortableBackupCopyPlan(
     val photosBySourceMediaId: Map<UUID, StoredPhoto>,
 )
 
+internal enum class UnsupportedBackupCopyReason { COPY_PROVENANCE }
+
+internal class UnsupportedBackupCopy(val reason: UnsupportedBackupCopyReason) :
+    java.io.IOException("The backup cannot be safely imported as a copy: ${reason.name}")
+
 internal fun planPortableBackupCopy(
     source: BackupCut,
     nextIdentity: () -> UUID = UUID::randomUUID,
 ): PortableBackupCopyPlan {
-    // A copy must not silently convert a whole-workspace trash record into an active photo.
-    require(source.trashEntries.isEmpty())
+    // A completed copy fingerprint commits the original source and target snapshots.
+    // The full historical inputs are not required to be in the archive. Without
+    // a defined representation for remapped provenance, never drop or forge it.
+    if (source.copyOperations.isNotEmpty()) {
+        throw UnsupportedBackupCopy(UnsupportedBackupCopyReason.COPY_PROVENANCE)
+    }
     val sourcePhotos = PortableBackupArchive.verifyManifest(source)
     val existingIds = hashSetOf(source.backupId, source.snapshotCutId)
     source.nodes.forEach { existingIds += it.id }
+    source.trashEntries.forEach {
+        existingIds += it.token
+        it.originalNodeId?.let(existingIds::add)
+    }
     for (photo in sourcePhotos) {
         existingIds += photo.id.name
         existingIds += photo.mediaId.toString()
@@ -35,7 +48,7 @@ internal fun planPortableBackupCopy(
             val value = nextIdentity().toString()
             if (existingIds.add(value)) return value
         }
-        error("Unable to allocate a disjoint copy identity")
+        throw InvalidPortableBackup("Unable to allocate a disjoint copy identity")
     }
     val nodeIds = source.nodes.associate { it.id to newId() }
     val newNodes = source.nodes.map { node ->
@@ -67,7 +80,23 @@ internal fun planPortableBackupCopy(
         }
         BackupDocument(head, document.nodeId?.let(nodeIds::getValue), newRevisions)
     }
-    val remapped = BackupCut(newId(), newId(), newNodes, documents)
+    val newPhotoIds = source.documents.zip(documents).associate { (before, after) ->
+        before.head.documentId to after.head.documentId
+    }
+    val historicalNodeIds = mutableMapOf<String, String>()
+    val trashTokens = mutableMapOf<String, String>()
+    val trash = source.trashEntries.map { entry ->
+        entry.copy(
+            photoId = newPhotoIds.getValue(entry.photoId),
+            // Preserve a missing location as missing, rather than silently making
+            // this photo unassigned or linking it to an unrelated local folder.
+            originalNodeId = entry.originalNodeId?.let { original ->
+                nodeIds[original] ?: historicalNodeIds.getOrPut(original, ::newId)
+            },
+            token = trashTokens.getOrPut(entry.token, ::newId),
+        )
+    }
+    val remapped = BackupCut(newId(), newId(), newNodes, documents, trashEntries = trash, includesTrash = source.includesTrash)
     PortableBackupArchive.verifyManifest(remapped)
     return PortableBackupCopyPlan(remapped, photoMapping)
 }

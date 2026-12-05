@@ -309,6 +309,8 @@ class PortableBackupArchiveTest {
         val media = mutableMapOf<PhotoId, ByteArray>()
         val restored = PortableBackupArchive.read(file) { photo, bytes -> media[photo.id] = bytes }
         assertEquals(upgraded.copyOperations, restored.copyOperations)
+        assertEquals(UnsupportedBackupCopyReason.COPY_PROVENANCE,
+            assertThrows(UnsupportedBackupCopy::class.java) { planPortableBackupCopy(restored) }.reason)
         assertEquals(upgraded.documents.map { it.head }, restored.documents.map { it.head })
         assertEquals(4, media.size)
         media.values.forEach { assertArrayEquals(sample, it) }
@@ -363,7 +365,48 @@ class PortableBackupArchiveTest {
         val noCopyFile = folder.newFile()
         PortableBackupArchive.write(noCopyFile, withoutCopy) { sample }
         assertEquals(marked, PortableBackupArchive.read(noCopyFile).trashEntries)
-        assertThrows(IllegalArgumentException::class.java) { planPortableBackupCopy(withTrash) }
+        assertEquals(UnsupportedBackupCopyReason.COPY_PROVENANCE,
+            assertThrows(UnsupportedBackupCopy::class.java) { planPortableBackupCopy(withTrash) }.reason)
+
+        val copyPlan = planPortableBackupCopy(withoutCopy).remapped
+        val newTrash = copyPlan.trashEntries
+        assertEquals(marked.map { it.trashedAt }, newTrash.map { it.trashedAt })
+        assertEquals(marked.map { it.restoredToRecovery }, newTrash.map { it.restoredToRecovery })
+        assertEquals(copyPlan.documents.drop(1).map { it.head.documentId }, newTrash.map { it.photoId })
+        assertTrue(copyPlan.documents.drop(1).all { it.nodeId == null })
+        assertEquals(copyPlan.nodes.single { it.kind == OrganizationKind.FOLDER }.id, newTrash.first().originalNodeId)
+        assertTrue(newTrash.last().originalNodeId != null &&
+            copyPlan.nodes.none { it.id == newTrash.last().originalNodeId })
+        assertTrue(marked.map { it.token }.intersect(newTrash.map { it.token }.toSet()).isEmpty())
+
+        val copiedFile = folder.newFile()
+        PortableBackupArchive.write(copiedFile, copyPlan) { sample }
+        assertEquals(newTrash, PortableBackupArchive.read(copiedFile).trashEntries)
+    }
+
+    @Test
+    fun copyPlanPreservesSharedTrashEventAndMissingLocationWithoutIdentityAliasing() {
+        val base = cut()
+        val token = id()
+        val missing = id()
+        val unplaced = base.documents.map { it.copy(nodeId = null) }
+        val original = unplaced.map { PhotoTrashEntry(it.head.documentId, missing, token, 25) }
+        val supplied = sequenceOf(UUID.fromString(token), UUID.fromString(missing))
+            .plus(generateSequence { UUID.randomUUID() }).iterator()
+
+        val result = planPortableBackupCopy(base.copy(documents = unplaced, trashEntries = original),
+            supplied::next).remapped
+
+        val first = result.trashEntries.first()
+        assertNotEquals(token, first.token)
+        assertNotEquals(missing, first.originalNodeId)
+        assertEquals(1, result.trashEntries.map { it.token }.distinct().size)
+        assertEquals(1, result.trashEntries.map { it.originalNodeId }.distinct().size)
+        assertTrue(result.nodes.none { it.id == first.originalNodeId })
+        for (row in result.trashEntries) {
+            assertEquals(row.copy(restoredToRecovery = true),
+                planPhotoTrashRestore(row, null, row, originalExists = false).recovery)
+        }
     }
 
     @Test
