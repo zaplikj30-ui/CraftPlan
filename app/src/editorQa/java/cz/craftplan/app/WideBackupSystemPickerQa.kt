@@ -119,10 +119,29 @@ internal suspend fun <T> withWideBackupFromSystemPicker(
     }
 }
 
-/** Actual CreateDocument with a unique, verifiably local, empty destination. */
+/** Actual CreateDocument, production handoff, and verified length at the local destination. */
 internal suspend fun saveWideBackupToSystemDocument(
     context: Context, archive: File, afterSave: suspend (Uri) -> Unit = {},
-): BackupHandoffReceipt {
+): BackupHandoffReceipt = withNewWideBackupSystemDocument(context) { document ->
+    val receipt = PortableBackupAndroidDocuments(context).saveZip64CandidateDocument(archive, document)
+    check(wideBackupSystemDocumentSize(context, document) == archive.length())
+    afterSave(document)
+    check(wideBackupSystemDocumentSize(context, document) == receipt.bytes)
+    receipt
+}
+
+private fun wideBackupSystemDocumentSize(context: Context, document: Uri, name: String? = null): Long =
+    checkNotNull(context.contentResolver.query(document, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+        null, null, null)).use {
+        check(it.moveToFirst() && (name == null || it.getString(0) == name) && !it.isNull(1))
+        it.getLong(1)
+    }
+
+/** Runs [use] only for a newly allocated synthetic, local, empty destination.
+ * The callback never gets a cloud URI or an unexpected file. */
+internal suspend fun <T> withNewWideBackupSystemDocument(
+    context: Context, use: suspend (Uri) -> T,
+): T {
     val args = InstrumentationRegistry.getArguments()
     check(BuildConfig.DEBUG && context.packageName == "cz.craftplan.app.m2qa" &&
         args.getString("craftplanWideSystemSaveQa") == "true")
@@ -134,16 +153,13 @@ internal suspend fun saveWideBackupToSystemDocument(
     val intent = create.createIntent(context, name).apply {
         putExtra(DocumentsContract.EXTRA_INITIAL_URI, DocumentsContract.buildDocumentUri(provider, "primary:Download"))
     }
+    // Keep an older verified document's transient grant alive while the QA
+    // opens a second picker. Never reuse or finish that first Activity/task.
     val activity = inst.startActivitySync(Intent(context, MainActivity::class.java)
-        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK)) as MainActivity
     val selected = CompletableDeferred<Uri?>()
     var launcher: androidx.activity.result.ActivityResultLauncher<Intent>? = null
     var owned: Uri? = null
-    fun size(document: Uri): Long = checkNotNull(context.contentResolver.query(document,
-        arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)).use {
-        check(it.moveToFirst() && it.getString(0) == name && !it.isNull(1))
-        it.getLong(1)
-    }
     val automation = inst.uiAutomation
     val originalFlags = automation.serviceInfo.flags
     try {
@@ -185,13 +201,10 @@ internal suspend fun saveWideBackupToSystemDocument(
         // Exact randomized file path under local Downloads; never write/delete a
         // cloud document, an existing backup or an unexpected picker result.
         check(DocumentsContract.isDocumentUri(context, document) && document.authority == provider &&
-            DocumentsContract.getDocumentId(document) == localDocumentId && size(document) == 0L)
+            DocumentsContract.getDocumentId(document) == localDocumentId &&
+            wideBackupSystemDocumentSize(context, document, name) == 0L)
         owned = document
-        val receipt = PortableBackupAndroidDocuments(context).saveZip64CandidateDocument(archive, document)
-        check(size(document) == archive.length())
-        afterSave(document)
-        check(size(document) == receipt.bytes)
-        return receipt
+        return use(document)
     } finally {
         try {
             owned?.let { check(DocumentsContract.deleteDocument(context.contentResolver, it)) }
@@ -201,7 +214,7 @@ internal suspend fun saveWideBackupToSystemDocument(
             } finally {
                 inst.runOnMainSync {
                     launcher?.unregister()
-                    activity.finish()
+                    activity.finishAndRemoveTask()
                 }
             }
         }
