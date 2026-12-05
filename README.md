@@ -4,6 +4,12 @@
 
 **[Mapa závazků a dalších kroků M2–M5](docs/CRAFTPLAN_MAPA_ZAVAZKU.md)** propojuje hlavní plán, katalog požadavků, schválené UX a skutečné ověření. Je to rozcestník, nikoli nový rozsah vývoje.
 
+### M2: kontrola přesného rozsahu ručního výmazu z Koše (bez mazání)
+
+**PASS, 5. 12. 2026: 23 cílených JVM testů, z toho 8 nových pro rozsah; 3/3 scénáře snapshotu Room, editoru a obnovy zálohy na izolovaném fyzickém SM-X936B (6,006 s).** Náhled čte úplný ověřený katalog se stabilními ID a kontrolními součty všech dotčených revizí. Počítá jen skutečně vybrané fotografie a celé vybrané větve, beze změny původních bajtů, umístění a značek Koše. Odmítá neaktuální výběr, nevybranou samostatnou vnořenou značku, vazbu na historii kopie, sdílenou či poškozenou identitu nebo výslovně chráněný obsah. Samostatně uložená fotka mimo rozsah zůstává zachovaná, i pokud by ztratila původní místo. Na tabletu náhled nic nezměnil a po obnovení zakázky správně odmítl starý výběr. Běžný balíček zůstal shodný. APK QA `f7d34dda37b3ab54eb977ec89a75404be287b6a7466fdfc7b3b5c210bbcb3802`; Android QA `3179305266ced318165386e98bbca1d52b881dee0cb862137b7216ccb61660fb`.
+
+**Není to provádění výmazu ani uživatelské tlačítko.** Před nevratnou cestou: udržet společný zámek od čtení katalogu až po poslední čtení médií v běžící záloze, opakovat výpočet uvnitř výhradní Room transakce, oddělit trvalý výsledek od nedokončeného úklidu souborů pomocí trvalé evidence a ověřit pád/obnovu. Nelze použít starý náhled jako povolení k zápisu. Žádné automatické čištění, trvalé mazání ani změna běžné verze.
+
 ### M2: Koš chrání rozpracovanou editaci v jiné instanci aplikace
 
 **PASS, 5. 12. 2026: 15 cílených JVM testů a 5/5 testů (8,314 s) na fyzickém Samsung SM-X936B, izolovaný `cz.craftplan.app.m2qa`.** Ve dvou samostatných Activity v různých systémových úlohách (nikoli vedle sebe ve split-screen režimu) otevřený editor zablokoval přesun cvičné zakázky, dokud byla změna kóty rozpracovaná. Po potvrzení, skutečném uložení a zavření editoru se stejný výběr přesunul. Po obnově vybrané zakázky zůstal původní snímek bajtově identický, umístění i přesná kóta `597 mm` souhlasily a druhá zakázka zůstala v Koši. Ověřená také atomická dávka při chybě zápisu, odmítnutí zastaralých zápisů, obnova přes systémový dialog a volitelné vynechání Koše bez ztráty aktivních fotografií. Předchozí pokus o systémový dialog bez testovacího přepínače skončil na vstupní kontrole, nikoli při ukládání; opakování se správným opt-in prošlo.

@@ -1210,6 +1210,38 @@ class StorageRuntimeQaTest {
     }
 
     @Test
+    fun manualTrashPreviewIsReadOnlyAndRechecksTheMarkerInRoom() = isolated(allowIsolatedM2Tablet = true) {
+        val photo = PhotoId(UUID.randomUUID().toString())
+        val original = seedV2Photo(photo)
+        withDatabase { db ->
+            val tx = RoomDocumentTransactions(db)
+            val (organization, imports) = organizedImports(db, guardTreeTrash = true)
+            val (_, job) = organization.createJobWithCustomer(UUID.randomUUID().toString(),
+                listOf("Cvičný", "", ""), UUID.randomUUID().toString(), "Cvičná zakázka", "", "")
+            organization.moveConfirmedPhotos(mapOf(photo to null), job.id)
+            val tree = OrganizationTreeTrashStore(tx, db.organization(), db.organizationTreeTrash(),
+                db.photoCopies(), db.photoTrash(), { !imports.hasBackupDrafts() }, { syncPrivateDirectory(dbFile.parentFile!!) })
+            val marker = tree.put(job, UUID.randomUUID(), 1)
+            val selection = TrashPurgeSelection(emptyList(), listOf(marker))
+            val quiet = TrashPurgeProtection(false, false, emptySet(), emptySet(), emptySet())
+            val preview = backupStore(db, imports)
+            val result = preview.previewTrashPurgeFromWorkspace(selection, quiet) as TrashPurgePreview.Scope
+            assertEquals(listOf(job.id), result.nodes.map { it.id })
+            assertEquals(listOf(photo.name), result.documents.map { it.head.documentId })
+            assertEquals(listOf(marker), tree.entries())
+            assertEquals(job.id, organization.placement(photo))
+            assertTrue(imports.list().confirmed.isEmpty())
+            assertFalse(hasPrivateBackupStage())
+            tree.restore(marker)
+            assertEquals(TrashPurgePreview.Refused(TrashPurgeRefusal.STALE_SELECTION),
+                preview.previewTrashPurgeFromWorkspace(selection, quiet))
+            val opened = imports.open(photo)
+            assertEquals(original.snapshot, opened.snapshot)
+            assertArrayEquals(photoBytes, opened.photoBytes)
+        }
+    }
+
+    @Test
     fun organizationTreeTrashSiblingSelectionIsAtomicAndProjectsOneGraph() = isolated(allowIsolatedM2Tablet = true) {
         withDatabase { db ->
             val tx = RoomDocumentTransactions(db)

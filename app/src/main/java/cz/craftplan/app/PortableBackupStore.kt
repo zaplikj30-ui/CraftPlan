@@ -163,6 +163,28 @@ internal class PortableBackupStore(
             organizationTrash = organizationTrash)
     }
 
+    /** First read-only adapter for the Trash confirmation. Reuses the complete
+     * Room snapshot (including detached history, pending-work checks and both
+     * kinds of Trash). No archive or media is opened or written. Snapshot
+     * checks outside a future exclusive writer are for preview only. */
+    internal suspend fun previewTrashPurgeFromWorkspace(
+        selection: TrashPurgeSelection, protection: TrashPurgeProtection,
+    ): TrashPurgePreview {
+        if (protection.pendingWork || protection.backupOrRestoreActive) {
+            return TrashPurgePreview.Refused(TrashPurgeRefusal.WORKSPACE_BUSY)
+        }
+        val cut = try {
+            confirmedCut(allowOrganizationTrash = true)
+        } catch (_: BackupSourceNeedsReview) {
+            return TrashPurgePreview.Refused(TrashPurgeRefusal.WORKSPACE_BUSY)
+        } catch (_: InvalidPortableBackup) {
+            return TrashPurgePreview.Refused(TrashPurgeRefusal.INVALID_CATALOG)
+        } catch (_: IllegalArgumentException) {
+            return TrashPurgePreview.Refused(TrashPurgeRefusal.INVALID_CATALOG)
+        }
+        return previewTrashPurge(cut, selection, protection)
+    }
+
     /** Caller owns this private temporary file and must later copy or discard it.
      * Creating the archive never sends it or replaces a user's existing file. */
     suspend fun exportToPrivateStage(): File = exportToPrivateStage(wide = false)
