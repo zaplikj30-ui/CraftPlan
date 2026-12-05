@@ -14,7 +14,7 @@ internal enum class UnsupportedBackupCopyReason { COPY_PROVENANCE, ORGANIZATION_
 internal class UnsupportedBackupCopy(val reason: UnsupportedBackupCopyReason) :
     java.io.IOException("The backup cannot be safely imported as a copy: ${reason.name}")
 
-internal fun requireSupportedBackupCopyHistory(source: BackupCut) {
+internal fun requireSupportedBackupCopyHistory(source: BackupCut, allowOrganizationTrash: Boolean = false) {
     // A completed copy fingerprint commits the original source and target snapshots.
     // The full historical inputs are not required to be in the archive. Without
     // a defined representation for remapped provenance, never drop or forge it.
@@ -23,7 +23,7 @@ internal fun requireSupportedBackupCopyHistory(source: BackupCut) {
     }
     // Appending a V4 cut before the writer can persist organization markers
     // would silently reactivate the whole subtree.
-    if (source.organizationTrash.isNotEmpty()) {
+    if (!allowOrganizationTrash && source.organizationTrash.isNotEmpty()) {
         throw UnsupportedBackupCopy(UnsupportedBackupCopyReason.ORGANIZATION_TRASH)
     }
 }
@@ -32,11 +32,13 @@ internal fun planPortableBackupCopy(
     source: BackupCut,
     nextIdentity: () -> UUID = UUID::randomUUID,
     checkpoint: () -> Unit = {},
+    allowOrganizationTrash: Boolean = false,
 ): PortableBackupCopyPlan {
-    requireSupportedBackupCopyHistory(source)
+    requireSupportedBackupCopyHistory(source, allowOrganizationTrash)
     val sourcePhotos = PortableBackupArchive.verifyManifest(source)
     val existingIds = hashSetOf(source.backupId, source.snapshotCutId)
     source.nodes.forEach { existingIds += it.id }
+    source.organizationTrash.forEach { existingIds += it.token }
     source.trashEntries.forEach {
         existingIds += it.token
         it.originalNodeId?.let(existingIds::add)
@@ -109,7 +111,12 @@ internal fun planPortableBackupCopy(
             token = trashTokens.getOrPut(entry.token, ::newId),
         )
     }
-    val remapped = BackupCut(newId(), newId(), newNodes, documents, trashEntries = trash, includesTrash = source.includesTrash)
+    val treeTrash = source.organizationTrash.map { marker ->
+        marker.copy(rootId = nodeIds.getValue(marker.rootId),
+            originalParentId = nodeIds.getValue(marker.originalParentId), token = newId())
+    }
+    val remapped = BackupCut(newId(), newId(), newNodes, documents, trashEntries = trash,
+        includesTrash = source.includesTrash, organizationTrash = treeTrash)
     PortableBackupArchive.verifyManifest(remapped)
     return PortableBackupCopyPlan(remapped, photoMapping)
 }

@@ -102,6 +102,36 @@ class PortableBackupArchiveTest {
             assertThrows(UnsupportedBackupCopy::class.java) { planPortableBackupCopy(cut) }.reason)
     }
 
+    @Test
+    fun optedInCopyPlanRemapsBothNestedTrashMarkersAndNeverMakesTheirPhotosActive() {
+        val base = cut()
+        val job = base.nodes.single { it.kind == OrganizationKind.JOB }
+        val nested = base.nodes.single { it.kind == OrganizationKind.FOLDER }
+        val jobMarker = OrganizationTrashMarker(job.id, checkNotNull(job.parentId), id(), 10)
+        val nestedMarker = OrganizationTrashMarker(nested.id, job.id, id(), 5)
+        val original = base.copy(organizationTrash = listOf(jobMarker, nestedMarker))
+        val next = sequenceOf(UUID.fromString(jobMarker.token), UUID.fromString(nestedMarker.token))
+            .plus(generateSequence { UUID.randomUUID() }).iterator()
+        val plan = planPortableBackupCopy(original, next::next, allowOrganizationTrash = true).remapped
+        val newJob = plan.organizationTrash.single { it.trashedAt == 10L }
+        val newNested = plan.organizationTrash.single { it.trashedAt == 5L }
+        assertEquals(newJob.rootId, newNested.originalParentId)
+        assertTrue(plan.nodes.map { it.id }.intersect(base.nodes.map { it.id }.toSet()).isEmpty())
+        assertTrue(plan.organizationTrash.map { it.token }.intersect(listOf(jobMarker.token, nestedMarker.token).toSet()).isEmpty())
+        val hidden = OrganizationTrashTree.build(plan.nodes, plan.organizationTrash)
+        assertEquals(setOf(newJob.rootId, newNested.rootId), hidden.hiddenIds)
+        assertEquals(newNested.rootId, plan.documents.single { it.nodeId != null }.nodeId)
+        val afterParentReturns = OrganizationTrashTree.build(plan.nodes,
+            hidden.markersAfterRestore(newJob.rootId, newJob.token))
+        assertEquals(setOf(newNested.rootId), afterParentReturns.hiddenIds)
+        val zip = folder.newFile()
+        PortableBackupArchive.writeOrganizationTrashCandidate(zip, original) { sample }
+        val stage = folder.newFolder()
+        PortableBackupPreparedCopy.prepare(stage, { Long.MAX_VALUE }, { _, _ -> },
+            allowOrganizationTrash = true) { zip.inputStream() }.close()
+        assertTrue(stage.listFiles()!!.isEmpty())
+    }
+
     private fun assertCopyHistoryRefusedBeforeMedia(file: File, reason: UnsupportedBackupCopyReason) {
         assertEquals(reason, assertThrows(UnsupportedBackupCopy::class.java) {
             PortableBackupArchive.readZip64ForCopyPreparation(file,
@@ -483,6 +513,10 @@ class PortableBackupArchiveTest {
             }
             assertEquals(5, formatVersion(file))
             assertCopyHistoryRefusedBeforeMedia(file, UnsupportedBackupCopyReason.COPY_PROVENANCE)
+            assertEquals(UnsupportedBackupCopyReason.COPY_PROVENANCE, assertThrows(UnsupportedBackupCopy::class.java) {
+                PortableBackupArchive.readZip64ForCopyPreparation(file, { fail() }, { _, _ -> fail() }, {},
+                    allowOrganizationTrash = true)
+            }.reason)
             val restored = PortableBackupArchive.readRetiredCopyTargetCandidate(file)
             assertEquals(source.copyOperations, restored.copyOperations)
             assertEquals(surviving.map { it.head }, restored.documents.map { it.head })

@@ -41,6 +41,7 @@ internal class PortableBackupStore(
     private val candidateCheckpoint: (CandidatePublicationPoint) -> Unit = {},
     private val trashRetirementQa: TrashPhotoRetirementQa? = null,
     private val publicationJournalDirectory: File = directory,
+    private val allowOrganizationTrashForCopyFixture: Boolean = false,
     private val verifyPhoto: (StoredPhoto, ByteArray) -> Unit,
 ) {
     private val copyPreparationOwner = Any()
@@ -1084,6 +1085,7 @@ internal class PortableBackupStore(
             control = control,
             checkpoint = { context.ensureActive() },
             owner = copyPreparationOwner,
+            allowOrganizationTrash = allowOrganizationTrashForCopyFixture,
             openSource = openSource)
     }
 
@@ -1121,19 +1123,27 @@ internal class PortableBackupStore(
                         if (existing.archiveSha256 != prepared.archiveSha256) throw BackupCopyOperationConflict()
                         return@write existing to false
                     }
-                    if (backupDao.hasOrganizationTrash()) throw BackupOrganizationTrashNeedsSupport()
+                    if (!allowOrganizationTrashForCopyFixture && backupDao.hasOrganizationTrash()) {
+                        throw BackupOrganizationTrashNeedsSupport()
+                    }
                     if (!noRecoverableDrafts() || copyDao.hasPending()) throw BackupSourceNeedsReview()
                     if (journal.read() != null) throw IOException("Previous copy needs review")
                     val newNodes = cut.nodes.mapTo(hashSetOf()) { it.id }
                     val trash = trashDao.all()
                     val newTrashNodes = cut.trashEntries.mapNotNullTo(hashSetOf()) { it.originalNodeId }
                     val newTrashTokens = cut.trashEntries.mapTo(hashSetOf()) { it.token }
-                    if (organizationDao.nodes().any { it.id in newNodes || it.id in newTrashNodes } ||
+                    cut.organizationTrash.mapTo(newTrashTokens) { it.token }
+                    val currentNodes = organizationDao.nodes()
+                    if (currentNodes.any { it.id in newNodes || it.id in newTrashNodes } ||
                         trash.any { it.originalNodeId in newNodes || it.originalNodeId in newTrashNodes ||
                             it.token in newTrashTokens }) throw BackupCopyTargetChanged()
                     for (token in newTrashTokens) {
                         context.ensureActive()
                         if (organizationTrashDao.hasToken(token)) throw BackupCopyTargetChanged()
+                    }
+                    if (allowOrganizationTrashForCopyFixture) {
+                        OrganizationTrashTree.build(currentNodes + cut.nodes,
+                            organizationTrashDao.all() + cut.organizationTrash)
                     }
                     for (doc in cut.documents) {
                         context.ensureActive()
@@ -1191,6 +1201,10 @@ internal class PortableBackupStore(
                         doc.nodeId?.let { organizationDao.insertPlacement(PhotoPlacement(doc.head.documentId, it)) }
                     }
                     for (entry in cut.trashEntries) trashDao.save(entry)
+                    for (marker in cut.organizationTrash) {
+                        context.ensureActive()
+                        organizationTrashDao.insert(marker)
+                    }
                     if (records.isNotEmpty()) {
                         syncDirectory(directory)
                         syncDirectory(files.values.first().parentFile!!)

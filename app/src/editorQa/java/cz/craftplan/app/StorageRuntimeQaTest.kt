@@ -1093,6 +1093,86 @@ class StorageRuntimeQaTest {
     }
 
     @Test
+    fun isolatedCopyRetainsNestedJobTrashAndLeavesOccupiedTargetUnchangedOnFailure() =
+        isolated(allowIsolatedM2Tablet = true, timeoutMs = 120_000) {
+            val oldPhoto = PhotoId(UUID.randomUUID().toString())
+            val original = seedV2Photo(oldPhoto)
+            lateinit var sourceMarkers: List<OrganizationTrashMarker>
+            lateinit var archive: File
+            val operation = UUID.randomUUID()
+            withDatabase { db ->
+                val (organization, imports) = organizedImports(db, guardTreeTrash = true)
+                val (_, job) = organization.createJobWithCustomer(UUID.randomUUID().toString(),
+                    listOf("Cvičný", "", ""), UUID.randomUUID().toString(), "Cvičná zakázka", "", "")
+                val folder = organization.create(UUID.randomUUID().toString(), OrganizationKind.FOLDER,
+                    job.id, "Cvičná podsložka", "", "")
+                organization.moveConfirmedPhotos(mapOf(oldPhoto to null), folder.id)
+                val tree = OrganizationTreeTrashStore(RoomDocumentTransactions(db), db.organization(),
+                    db.organizationTreeTrash(), db.photoCopies(), db.photoTrash(),
+                    { !imports.hasBackupDrafts() }, { syncPrivateDirectory(dbFile.parentFile!!) })
+                sourceMarkers = listOf(tree.put(folder, UUID.randomUUID(), 1), tree.put(job, UUID.randomUUID(), 2))
+                archive = backupStore(db, imports).exportOrganizationTrashCandidateToPrivateStage()
+            }
+            val digest = sha256(archive.readBytes())
+            try {
+                withDatabase { db ->
+                    val (_, imports) = organizedImports(db, guardTreeTrash = true)
+                    val oldNodes = db.organization().nodes().toSet()
+                    val originalFiles = backupDirectoryForTest().list().orEmpty().filter { it.startsWith("photo-") }.toSet()
+                    val store = backupStore(db, imports, organizationTrashCopyFixture = true)
+                    assertTrue(runCatching {
+                        backupStore(db, imports).prepareZip64CopyCandidate { archive.inputStream() }.close()
+                    }.exceptionOrNull() is UnsupportedBackupCopy)
+                    db.command("""
+                        CREATE TRIGGER reject_imported_tree_marker BEFORE INSERT ON organization_tree_trash
+                        WHEN NEW.trashedAt = 2
+                        BEGIN SELECT RAISE(ABORT, 'qa rejects imported tree marker'); END
+                    """.trimIndent())
+                    val failure = runCatching { store.publishZip64CopyCandidate(operation,
+                        store.prepareZip64CopyCandidate { archive.inputStream() }) }.exceptionOrNull()
+                    assertTrue(generateSequence(failure) { it.cause }
+                        .any { it.message.orEmpty().contains("qa rejects imported tree marker") })
+                    assertNull(store.findZip64CopyReceipt(operation)) // Reconciles only proven orphan media.
+                    assertEquals(originalFiles,
+                        backupDirectoryForTest().list().orEmpty().filter { it.startsWith("photo-") }.toSet())
+                    assertEquals(oldNodes, db.organization().nodes().toSet())
+                    assertEquals(sourceMarkers, db.organizationTreeTrash().all())
+                    db.command("DROP TRIGGER reject_imported_tree_marker")
+                    val result = store.publishZip64CopyCandidate(operation,
+                        store.prepareZip64CopyCandidate { archive.inputStream() })
+                    assertEquals(BackupCopyReceipt(operation.toString(), digest, 1, 3), result)
+                }
+                withDatabase { db ->
+                    val (organization, imports) = organizedImports(db, guardTreeTrash = true)
+                    val tree = OrganizationTreeTrashStore(RoomDocumentTransactions(db), db.organization(),
+                        db.organizationTreeTrash(), db.photoCopies(), db.photoTrash(),
+                        { !imports.hasBackupDrafts() }, { syncPrivateDirectory(dbFile.parentFile!!) })
+                    val copyMarkers = tree.entries() - sourceMarkers.toSet()
+                    assertEquals(2, copyMarkers.size)
+                    assertTrue(copyMarkers.map { it.token }.intersect(sourceMarkers.map { it.token }.toSet()).isEmpty())
+                    assertTrue(copyMarkers.map { it.rootId }.intersect(sourceMarkers.map { it.rootId }.toSet()).isEmpty())
+                    val newFolder = copyMarkers.single { it.trashedAt == 1L }
+                    val newJob = copyMarkers.single { it.trashedAt == 2L }
+                    assertEquals(newJob.rootId, newFolder.originalParentId)
+                    assertTrue(imports.list().confirmed.isEmpty())
+                    tree.restore(newJob)
+                    assertTrue(imports.list().confirmed.isEmpty())
+                    tree.restore(newFolder)
+                    val copy = imports.list().confirmed.single()
+                    assertNotEquals(oldPhoto, copy)
+                    assertEquals(newFolder.rootId, organization.placement(copy))
+                    assertEquals(sourceMarkers, tree.entries())
+                    assertEquals(sourceMarkers.first().rootId, organization.placement(oldPhoto))
+                    val reopened = imports.open(copy)
+                    assertEquals(original.snapshot.dimensions.single().measurement,
+                        reopened.snapshot.dimensions.single().measurement)
+                    assertArrayEquals(photoBytes, reopened.photoBytes)
+                    assertEquals(digest, sha256(archive.readBytes()))
+                }
+            } finally { check(archive.delete()) }
+        }
+
+    @Test
     fun candidateCopyPreviewLeavesExistingRoomDocumentsUntouched() = isolated(allowIsolatedM2Tablet = true) {
         val existingId = PhotoId(UUID.randomUUID().toString())
         val saved = seedV2Photo(existingId)
@@ -3989,11 +4069,16 @@ class StorageRuntimeQaTest {
             publication: (PortableBackupStore.CandidatePublicationPoint) -> Unit = {},
             wideGuard: WideQaDiskGuard? = null,
             retirementQa: TrashPhotoRetirementQa? = null,
+            organizationTrashCopyFixture: Boolean = false,
             verify: (StoredPhoto, ByteArray) -> Unit = { photo, bytes ->
                 previewJpeg(ImportCandidate(photo.id, photo.sha256), bytes, photo).bitmap.recycle()
             },
         ): PortableBackupStore {
             check(retirementQa == null || context.wideBackupEnabled())
+            if (organizationTrashCopyFixture) {
+                check(context.wideBackupEnabled() && Build.MODEL == "SM-X936B" &&
+                    InstrumentationRegistry.getArguments().getString("craftplanOrganizationTrashCopyQa") == "true")
+            }
             val sync = ::syncPrivateDirectory
             return PortableBackupStore(directory, sync, { stage, final ->
                 beforeRename(final)
@@ -4007,6 +4092,7 @@ class StorageRuntimeQaTest {
                     publication(it)
                 },
                 trashRetirementQa = retirementQa,
+                allowOrganizationTrashForCopyFixture = organizationTrashCopyFixture,
                 verifyPhoto = { photo, bytes ->
                     verify(photo, bytes)
                     wideGuard?.checkpoint(bytes.size.toLong())

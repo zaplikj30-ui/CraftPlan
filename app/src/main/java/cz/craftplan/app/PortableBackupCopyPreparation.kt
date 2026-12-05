@@ -80,6 +80,7 @@ internal class PortableBackupPreparedCopy private constructor(
             control: PortableBackupRestoreControl? = null,
             checkpoint: () -> Unit = {},
             owner: Any? = null,
+            allowOrganizationTrash: Boolean = false,
             openSource: () -> InputStream,
         ): PortableBackupPreparedCopy {
             fun checkActive() {
@@ -116,10 +117,11 @@ internal class PortableBackupPreparedCopy private constructor(
                         output.write(bytes)
                         output.fd.sync()
                     }
-                }, checkpoint = ::checkActive)
+                }, checkpoint = ::checkActive, allowOrganizationTrash = allowOrganizationTrash)
                 Files.delete(zip.toPath())
                 checkActive()
-                val plan = planPortableBackupCopy(original, checkpoint = ::checkActive)
+                val plan = planPortableBackupCopy(original, checkpoint = ::checkActive,
+                    allowOrganizationTrash = allowOrganizationTrash)
                 val remapped = plan.remapped
                 val preview = PortableBackupCopyPreview(
                     customers = remapped.nodes.count { it.kind == OrganizationKind.CUSTOMER },

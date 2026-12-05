@@ -4,6 +4,12 @@
 
 **[Mapa závazků a dalších kroků M2–M5](docs/CRAFTPLAN_MAPA_ZAVAZKU.md)** propojuje hlavní plán, katalog požadavků, schválené UX a skutečné ověření. Je to rozcestník, nikoli nový rozsah vývoje.
 
+### M2: přenos zakázky i vnořené složky v Koši do neprázdné testovací databáze
+
+**PASS 5. 12. 2026: 69/69 striktních JVM, sestavení QA aplikace i runneru a 3/3 scénáře na izolovaném SM-X936B (2,274 s).** Testovací cesta pro ZIP bez historie předchozího kopírování přemapuje identitu zakázky, složky, jejich původních rodičů a samostatných značek Koše. Nový strom, média, revize, Koš a doklad importu se zapisují společně. Vyvolané selhání při vložení druhé značky nezanechalo novou zakázku, složku, značku, soubor ani doklad. Původní strom a Koš zůstaly stejné. Po úspěšném zápisu a opětovném otevření téže Room zůstaly obě nové položky skryté; návrat zakázky neobnovil samostatně vyhozenou podsložku. Až po návratu podsložky byla vidět kopie s přesnou kótou, stejným obrazem a správným umístěním. Původní Koš a bajty zdrojového ZIPu beze změny.
+
+Pouze izolovaná instrumentace má zapnutou tuto cestu; běžná obrazovka ani stávající ochrany se nemění. Testovací APK `3f4ca1daaaf79bf7ad3621c882d580ee01267ae41d1de1d7f6cf07506f9db79e`, runner `4537bd9ffbdc61c0df77ac3f4d67e79211312320e74ee4453858b4b390f2c82c`. **NOT RUN:** procesový restart pro tento vnořený Koš, skutečný dotykový tok, souběh s potvrzeným trvalým mazáním a druhé zařízení. Před napojením obrazovky jsou nutné jednoznačné počty položek Koše v náhledu, kontrola čekajícího výmazu v téže zapisovací transakci a ověření obou konců skutečného pádu procesu. Dřívější historie kopírování fotek zůstává samostatná blokace.
+
 ### M2: včasné a srozumitelné odmítnutí nepřenositelných položek při importu jako kopie
 
 **PASS 5. 12. 2026: 66/66 striktních offline JVM testů.** Po kontrole popisu archivu a jeho vazeb se import do obsazeného prostoru u záloh s historií Galerie nebo s celými zakázkami/složkami v Koši zastaví před rozbalováním a dekódováním fotek. Zkoušeno na archivu s dokladem kopie, v4 Koši zakázek a v5 s vyřazenými cíli (část i všechny cíle); nepoužitá soukromá příprava se uklidí. Platnost fotoobsahu odmítnuté zálohy se netvrdí. Aplikace má pro tyto případy odlišné vysvětlení místo obecné chyby. Úplná obnova do čistého prostoru a běžné čtečky se nemění, ZIP se stále nejprve přijímá do soukromého prostoru. **NOT RUN:** nové APK ani text hlášky na tabletu.

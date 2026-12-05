@@ -213,9 +213,10 @@ internal object PortableBackupArchive {
         beforeStagingMedia: (Long) -> Unit,
         stageMedia: (StoredPhoto, ByteArray) -> Unit,
         checkpoint: () -> Unit,
+        allowOrganizationTrash: Boolean = false,
     ): BackupCut = readWithDirectoryPolicy(file, PortableBackupArchivePolicy.ZIP64_CANDIDATE,
         stageMedia, beforeStagingMedia, checkpoint, allowOrganizationTrash = true,
-        allowRetiredCopyTargets = true, beforeMedia = ::requireSupportedBackupCopyHistory)
+        allowRetiredCopyTargets = true, beforeMedia = { requireSupportedBackupCopyHistory(it, allowOrganizationTrash) })
 
     private fun readWithDirectoryPolicy(
         file: File, policy: PortableBackupArchivePolicy, stageMedia: (StoredPhoto, ByteArray) -> Unit,
