@@ -327,7 +327,7 @@ private fun saveExactLocalQaDocument(
 
 
 /** Restrict navigation to the trusted system picker and an explicit on-device location. */
-private class QaLocalDocumentPicker(private val app: Application) {
+internal class QaLocalDocumentPicker(private val app: Application) {
     private val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
     private fun trustedRoot(): AccessibilityNodeInfo? {
         if (Build.VERSION.SDK_INT >= 34) automation.clearCache()
@@ -373,12 +373,29 @@ private class QaLocalDocumentPicker(private val app: Application) {
         it.isVisibleToUser && it.viewIdResourceName?.endsWith(":id/breadcrumb_text") == true &&
             it.text?.toString() in downloadsLabels
     }
+    fun enterExactProvider(label: String) {
+        val destination = waitNode("isolated provider or navigation drawer unavailable") { root ->
+            exact(root, label) ?: drawer(root)
+        }
+        if (destination.text?.toString() == label) {
+            // A matching breadcrumb already means the provider is open.
+            if (destination.viewIdResourceName?.endsWith(":id/breadcrumb_text") != true) click(destination)
+        } else {
+            click(destination)
+            click(waitNode("isolated provider unavailable") { root -> exact(root, label) })
+        }
+    }
+
+    private fun drawer(root: AccessibilityNodeInfo) = nodes(root).firstOrNull {
+        it.isVisibleToUser && (it.viewIdResourceName == "android:id/home" ||
+            it.contentDescription?.toString() in setOf("Show roots", "Open navigation drawer",
+                "Zobrazit kořeny", "Zobrazit umístění", "Otevřít navigační nabídku",
+                "Otevřít navigační panel", "Zobrazit další umístění"))
+    }
+
     fun enterDownloads() {
         val destination = waitNode("initial Downloads or navigation drawer unavailable") { root ->
-            if (inDownloads(root)) root else nodes(root).firstOrNull { it.isVisibleToUser &&
-                (it.viewIdResourceName == "android:id/home" || it.contentDescription?.toString() in
-                    setOf("Show roots", "Open navigation drawer", "Zobrazit kořeny", "Zobrazit umístění",
-                        "Otevřít navigační nabídku", "Otevřít navigační panel", "Zobrazit další umístění")) }
+            if (inDownloads(root)) root else drawer(root)
         }
         if (!inDownloads(destination)) {
             click(destination)

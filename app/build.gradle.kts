@@ -120,6 +120,11 @@ android {
         jacocoVersion = "0.8.15"
     }
 
+    if (androidQaEnabled && isolatedM2StandardQa) {
+        sourceSets.getByName("androidTest").manifest.srcFile("src/m2StandardQaTest/AndroidManifest.xml")
+        sourceSets.getByName("androidTest").java.srcDir("src/m2StandardQaTest/java")
+    }
+
     if (androidQaEnabled) {
         sourceSets.getByName("androidTest").kotlin.srcDir("src/editorQa/java")
         sourceSets.getByName("androidTest").assets.srcDir("schemas/cz.craftplan.app.DocumentDatabase")

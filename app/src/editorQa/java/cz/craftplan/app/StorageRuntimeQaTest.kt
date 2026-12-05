@@ -1989,6 +1989,22 @@ class StorageRuntimeQaTest {
         }
 
     @Test
+    fun slowAndroidBackupPickerCancelLeavesEmptyWorkspace() =
+        isolated(allowStandardM2Tablet = true, timeoutMs = 65_000) {
+            withDatabase { db ->
+                val (_, imports) = organizedImports(db)
+                val backup = backupStore(db, imports)
+                assertFalse(db.backupCatalog().hasNonSyntheticWork())
+                checkSlowRestoreFromAndroidPicker(backup)
+                assertFalse(db.backupCatalog().hasNonSyntheticWork())
+                assertFalse(imports.hasBackupDrafts())
+                assertFalse(hasRestoredMedia())
+                assertTrue(restoreStageNames().isEmpty())
+                assertNull(backup.directRestoreResult())
+            }
+        }
+
+    @Test
     fun cancelledBlockedBackupProviderReleasesRestoreWorkspaceWithoutPublishing() =
         isolated(allowStandardM2Tablet = true, timeoutMs = 45_000) {
             val photo = PhotoId(UUID.randomUUID().toString())
