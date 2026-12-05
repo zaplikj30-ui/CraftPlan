@@ -106,14 +106,30 @@ internal class PortableBackupStore(
     /** Input is copied into a bounded private stage. Decode/validation has no
      * effect on live data, and publication uses the existing FULL writer. */
     suspend fun restoreClean(source: InputStream, control: PortableBackupRestoreControl? = null): BackupCut =
-        restoreClean(source, PortableBackupArchivePolicy.CLASSIC, control)
+        restoreClean(PortableBackupArchivePolicy.CLASSIC, control) { receive -> receive(source) }
 
-    /** Isolated QA entry point; no UI or document provider enables this profile. */
+    /** The system document must close successfully before validation and publication.
+     * Local stream callers retain ownership of their supplied stream. */
+    suspend fun restoreFromDocument(
+        control: PortableBackupRestoreControl,
+        openSource: () -> InputStream,
+    ): BackupCut = restoreClean(PortableBackupArchivePolicy.CLASSIC, control) { receive ->
+        openSource().use(receive)
+    }
+
+    /** Isolated QA entry points; no regular UI enables this profile. */
     internal suspend fun restoreZip64CleanCandidate(source: InputStream): BackupCut =
-        restoreClean(source, PortableBackupArchivePolicy.ZIP64_CANDIDATE, control = null)
+        restoreClean(PortableBackupArchivePolicy.ZIP64_CANDIDATE, control = null) { receive -> receive(source) }
+
+    internal suspend fun restoreZip64CandidateFromDocument(openSource: () -> InputStream): BackupCut =
+        restoreClean(PortableBackupArchivePolicy.ZIP64_CANDIDATE, control = null) { receive ->
+            openSource().use(receive)
+        }
 
     private suspend fun restoreClean(
-        source: InputStream, policy: PortableBackupArchivePolicy, control: PortableBackupRestoreControl?,
+        policy: PortableBackupArchivePolicy,
+        control: PortableBackupRestoreControl?,
+        withSource: ((InputStream) -> Unit) -> Unit,
     ): BackupCut {
         control?.checkpoint()
         if (transactions.read { backupDao.hasNonSyntheticWork() } || !noRecoverableDrafts()) {
@@ -128,20 +144,22 @@ internal class PortableBackupStore(
         val prepared = linkedSetOf<File>()
         var bodyReachedCommit = false
         try {
-            FileOutputStream(file).use { output ->
-                val buffer = ByteArray(64 * 1024)
-                var total = 0L
-                while (true) {
-                    context.ensureActive()
-                    control?.checkpoint()
-                    val n = source.read(buffer)
-                    control?.checkpoint()
-                    if (n < 0) break
-                    if (n.toLong() > policy.maxBytes - total) throw InvalidPortableBackup("Archive size limit")
-                    total += n
-                    output.write(buffer, 0, n)
+            withSource { source ->
+                FileOutputStream(file).use { output ->
+                    val buffer = ByteArray(64 * 1024)
+                    var total = 0L
+                    while (true) {
+                        context.ensureActive()
+                        control?.checkpoint()
+                        val n = source.read(buffer)
+                        control?.checkpoint()
+                        if (n < 0) break
+                        if (n.toLong() > policy.maxBytes - total) throw InvalidPortableBackup("Archive size limit")
+                        total += n
+                        output.write(buffer, 0, n)
+                    }
+                    output.fd.sync()
                 }
-                output.fd.sync()
             }
             val beforeStagingMedia: (Long) -> Unit = {
                 context.ensureActive()

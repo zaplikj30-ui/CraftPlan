@@ -1059,6 +1059,26 @@ class StorageRuntimeQaTest {
             val invalid = archive.readBytes().let { it.copyOf(it.size - 1) }
             assertTrue(runCatching { backup.restoreClean(invalid.inputStream()) }.exceptionOrNull() is InvalidPortableBackup)
             assertFalse(db.backupCatalog().hasNonSyntheticWork())
+            val closeControl = PortableBackupRestoreControl()
+            val closeError = IOException("QA provider fails on close")
+            var closeCalls = 0
+            val rejectedClose = runCatching {
+                backup.restoreFromDocument(closeControl) {
+                    object : java.io.FilterInputStream(archive.inputStream()) {
+                        override fun close() {
+                            closeCalls++
+                            super.close()
+                            throw closeError
+                        }
+                    }
+                }
+            }.exceptionOrNull()
+            assertSame(closeError, rejectedClose)
+            assertEquals(1, closeCalls)
+            assertEquals(PortableBackupRestoreControl.Phase.PREPARING, closeControl.phase.value)
+            assertFalse(db.backupCatalog().hasNonSyntheticWork())
+            assertFalse(target.hasRestoredMedia())
+            assertTrue(target.restoreStageNames().isEmpty())
             var earlyChecks = 0
             val noSpace = target.backupStore(db, imports, available = {
                 earlyChecks++
@@ -1124,7 +1144,7 @@ class StorageRuntimeQaTest {
             assertFalse(target.hasRestoredMedia())
             db.command("DROP TRIGGER reject_backup_placement")
             val completing = PortableBackupRestoreControl()
-            val restored = archive.inputStream().use { backup.restoreClean(it, completing) }
+            val restored = backup.restoreFromDocument(completing) { archive.inputStream() }
             assertEquals(PortableBackupRestoreControl.Phase.FINALIZING, completing.phase.value)
             assertFalse(completing.requestCancellation())
             assertEquals(3, restored.nodes.size)
