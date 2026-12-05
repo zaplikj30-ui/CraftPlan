@@ -94,6 +94,8 @@ private fun openDocumentStorage(
         publicationJournalDirectory = File(privateDirectory, PortableBackupScratch.DIRECTORY_NAME),
         trashRetirementQa = retirement,
         allowOrganizationTrashCopy = practice == null && context.wideBackupEnabled(),
+        // User-facing trial only in the separately packaged CraftPlan M2.
+        allowCopyHistoryForFixture = practice == null && context.wideBackupEnabled(),
     ) { photo, bytes ->
         val candidate = ImportCandidate(photo.id, photo.sha256)
         val admitted = if (photo.mimeType == PhotoMediaFormat.JPEG.mime) previewJpeg(candidate, bytes, photo)

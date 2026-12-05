@@ -1072,9 +1072,10 @@ internal class PortableBackupStore(
     internal suspend fun exportZip64CandidateToPrivateStage(includeTrash: Boolean = true): File =
         exportToPrivateStage(wide = true, includeTrash = includeTrash)
 
-    // Distinct Room V4 path; dialog uses it only in the isolated QA package.
+    // Menu path used only in the isolated development app.
     internal suspend fun exportOrganizationTrashCandidateToPrivateStage(includeTrash: Boolean = true): File =
-        exportToPrivateStage(wide = true, includeTrash = includeTrash, allowOrganizationTrash = true)
+        exportToPrivateStage(wide = true, includeTrash = includeTrash, allowOrganizationTrash = true,
+            allowDetachedHistory = allowCopyHistoryForFixture)
 
     internal suspend fun exportImportedHistoryFixture(includeTrash: Boolean = true): File {
         check(allowCopyHistoryForFixture)
@@ -1365,8 +1366,9 @@ internal class PortableBackupStore(
     internal suspend fun restoreOrganizationTrashCandidateFromDocument(
         control: PortableBackupRestoreControl? = null,
         openSource: () -> InputStream,
-    ): BackupCut = restoreClean(PortableBackupArchivePolicy.ZIP64_CANDIDATE, control, allowOrganizationTrash = true) {
-        receive -> openSource().use(receive)
+    ): BackupCut = restoreClean(PortableBackupArchivePolicy.ZIP64_CANDIDATE, control, allowOrganizationTrash = true,
+        allowDetachedHistory = allowCopyHistoryForFixture) { receive ->
+        openSource().use(receive)
     }
 
     internal suspend fun restoreImportedHistoryFixture(source: InputStream): BackupCut {

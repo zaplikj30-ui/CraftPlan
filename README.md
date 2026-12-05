@@ -4,6 +4,12 @@
 
 **[Mapa závazků a dalších kroků M2–M5](docs/CRAFTPLAN_MAPA_ZAVAZKU.md)** propojuje hlavní plán, katalog požadavků, schválené UX a skutečné ověření. Je to rozcestník, nikoli nový rozsah vývoje.
 
+### M2: import V6 bez Koše z nabídky oddělené testovací verze
+
+**PASS 5. 12. 2026: 94/94 striktních offline JVM, striktní QA APK a runner, 3/3 tablet SM-X936B (8,965 s).** Skutečná cesta přes hlavní nabídku, Nastavení, Záloha, Importovat jako kopii a systémový výběr přesného syntetického souboru zobrazila správný počet položek a upozornění „Koš není součástí zálohy“. Před potvrzením se nic nezapsalo; po něm přibyla právě jedna fotka s přesnou kótou vedle původní. Koš a vynechaný snímek nepřibyly. Další dva běhy ověřily výběr starší zálohy a dosavadní volbu bez Koše. Export i obnova V6 jsou zapojené pouze pro oddělený vývojový balíček; standardní balíček byl na tabletu beze změny.
+
+Aktuální QA APK `f4727d80e5693fc69e4cd8db5c6060a01208f55178ab1ca3b02c4122bbfab950`, runner `3f69684b65a2a353eb76319d80cbd5da8d2f24e97b0db24b51e22c04421f23ab`. Tím není potvrzená celá M2. **NOT RUN:** ukončení skutečného procesu během V6 před a po potvrzení databáze; ověření V6 exportu a čisté obnovy dotykem přes systémový dialog (backend už prošel, odlišit od ověřeného dotykového importu); závěrečné brány v mapě závazků. Navazuje ověření přerušení zápisu a přímé čisté obnovy ze systémové nabídky na izolovaných datech.
+
 ### M2: záloha bez Koše zachovává pracovní data i po opakovaném importu
 
 **PASS 5. 12. 2026: 94/94 striktních offline JVM, striktní QA APK a runner, 2/2 tablet SM-X936B (3,272 s).** V izolovaném exportu V6 se do nového souboru záměrně nedostala fotografie v Koši ani její místní vazba. Obnova ukázala přesně pět ostatních fotek, původní revize i kóty zůstaly. Původní fotografie v Koši zůstala na zařízení beze změny. Archivní doklad rozlišuje vynechání na přání od trvalého výmazu a nikdy z něj nevznikne oprávnění k mazání. Zkouška JVM potvrdila také vynechání celé větve a další import bez jejího návratu. Stávající ochrana nativních živých vazeb se nemění: pokud by vynechání zasáhlo médium, na které odkazuje aktivní práce, export tento rozsah nepotvrdí.

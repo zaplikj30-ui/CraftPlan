@@ -28,6 +28,8 @@ internal suspend fun exerciseWideBackupCopyTouch(
     archive: File?,
     restartedWithCommit: Boolean? = null,
     expectedTreeTrash: Boolean = false,
+    expectedCounts: List<Int>? = null,
+    expectedWithoutTrash: Boolean = false,
     checkCopied: suspend () -> Unit,
 ) {
     val inst = InstrumentationRegistry.getInstrumentation()
@@ -138,12 +140,16 @@ internal suspend fun exerciseWideBackupCopyTouch(
         if (restartedWithCommit == null) {
             tapLabel(R.string.backup_import_copy)
             selectExactPickerRow()
-            if (expectedTreeTrash) {
+            if (expectedCounts != null) {
+                check(expectedCounts.size == 5)
+                find(app.getString(R.string.backup_import_copy_summary, *expectedCounts.toTypedArray()))
+            } else if (expectedTreeTrash) {
                 find(app.getString(R.string.backup_import_copy_summary, 1, 1, 1, 1, 1))
                 find(app.getString(R.string.backup_import_copy_trash, 1, 1, 1))
             } else {
                 find(app.getString(R.string.backup_import_copy_summary, 0, 0, 0, 1, 1))
             }
+            if (expectedWithoutTrash) find(app.getString(R.string.backup_trash_omitted))
             check(checkpoint.read() == null) // No confirmation or write at preflight.
             // Preflight already owns a verified private copy. Remove the exact
             // temporary public row before a test can kill this process.
@@ -154,7 +160,9 @@ internal suspend fun exerciseWideBackupCopyTouch(
         if (restartedWithCommit == false) {
             find(app.getString(R.string.backup_import_copy_not_done))
         } else {
-            find(app.getString(R.string.backup_import_copy_done, 1, if (expectedTreeTrash) 3 else 0))
+            val photoCount = expectedCounts?.get(3) ?: 1
+            val nodeCount = expectedCounts?.take(3)?.sum() ?: if (expectedTreeTrash) 3 else 0
+            find(app.getString(R.string.backup_import_copy_done, photoCount, nodeCount))
         }
         checkCopied()
         tapLabel(R.string.backup_import_copy_acknowledge)

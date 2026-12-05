@@ -1849,6 +1849,65 @@ class StorageRuntimeQaTest {
         }
 
     @Test
+    fun v6CopyWithoutTrashFromHomeThroughSettingsAndSystemPicker() =
+        isolated(allowIsolatedM2Tablet = true, timeoutMs = 90_000) {
+            val existing = PhotoId(UUID.randomUUID().toString())
+            val original = seedV2Photo(existing)
+            val source = newBackupTarget()
+            val photo = PhotoId(UUID.randomUUID().toString())
+            val seeded = source.seedV2Photo(photo)
+            val native = source.withDatabase { db ->
+                val (organization, imports) = source.organizedImports(db)
+                val (_, job) = organization.createJobWithCustomer(UUID.randomUUID().toString(),
+                    listOf("Cvičný", "", ""), UUID.randomUUID().toString(), "Cvičné", "", "")
+                val copy = source.copyStore(db)
+                val operation = UUID.randomUUID()
+                copy.reserve(copy.pin(operation, mapOf(photo to null), job.id))
+                copy.resume(operation)
+                source.backupStore(db, imports).exportZip64CandidateToPrivateStage()
+            }
+            val carrier = newBackupTarget()
+            try {
+                val v6 = carrier.withDatabase { db ->
+                    val (_, imports) = carrier.organizedImports(db)
+                    val store = carrier.backupStore(db, imports, copyHistoryFixture = true)
+                    val operation = UUID.randomUUID()
+                    store.publishZip64CopyCandidate(operation, store.prepareZip64CopyCandidate { native.inputStream() })
+                    val copy = checkNotNull(store.findImportedCopyHistoryForFixture(operation)).audit.single()
+                    val copiedPhoto = PhotoId(checkNotNull(copy.links.single().localTargetId))
+                    carrier.trashStore(db).trash(mapOf(copiedPhoto to PhotoTrashLocation(copy.localDestinationId)),
+                        UUID.randomUUID(), 1)
+                    // Same route as the Settings export button.
+                    store.exportOrganizationTrashCandidateToPrivateStage(includeTrash = false)
+                }
+                try {
+                    val archive = PortableBackupArchive.readImportedHistoryCandidate(v6)
+                    assertFalse(archive.cut.includesTrash)
+                    assertEquals(1, archive.cut.documents.size)
+                    assertEquals(1, archive.history.single().omittedArchiveTargets.size)
+                    withDatabase { db ->
+                        val (organization, imports) = organizedImports(db)
+                        val store = backupStore(db, imports, copyHistoryFixture = true)
+                        val checkpoint = PortableBackupCopyAttempt(dbFile.parentFile!!, ::syncPrivateDirectory)
+                        val storage = DocumentStorage(repository(db), imports, organization, store,
+                            backupStartup = PortableBackupStartup { store.reconcileZip64CandidatePublication() })
+                        exerciseWideBackupCopyTouch(storage, checkpoint, v6, expectedCounts =
+                            listOf(1, 1, 0, 1, 1), expectedWithoutTrash = true) {
+                            val imported = (imports.list().confirmed.toSet() - existing).single()
+                            assertArrayEquals(photoBytes, imports.open(imported).photoBytes)
+                            assertEquals(seeded.snapshot.dimensions.single().measurement,
+                                imports.open(imported).snapshot.dimensions.single().measurement)
+                            assertEquals(original.version, imports.open(existing).version)
+                            assertEquals(1, db.backupImportHistory().archivedBindings().size)
+                            assertTrue(db.photoTrash().all().isEmpty())
+                        }
+                        assertNull(checkpoint.read())
+                    }
+                } finally { check(v6.delete()) }
+            } finally { check(native.delete()) }
+        }
+
+    @Test
     fun copyConfirmationFromHomeThroughSettingsAndSystemPicker() =
         isolated(allowIsolatedM2Tablet = true, timeoutMs = 90_000) {
             check(InstrumentationRegistry.getArguments().getString("craftplanCopyTouchQa") == "true")
