@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   sign:
-    if: github.repository_id == '1466994998' && github.run_attempt == 1 && github.event.head_commit.message == '[sign m2 tablet 1268 protected Lenovo]'
+    if: github.repository_id == '1466994998' && github.run_attempt == 1 && github.event.head_commit.message == '[sign m2 tablet 1269 protected Lenovo]'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -31,7 +31,7 @@ jobs:
           sdkmanager --install 'platforms;android-37.1' 'build-tools;36.0.0'
           python3 .github/scripts/stage-m1-compose-marker.py "$RUNNER_TEMP/m2-compose-marker"
           export CRAFTPLAN_MAVEN_CACHE="$RUNNER_TEMP/m2-compose-marker"
-          ./gradlew --no-daemon --dependency-verification strict --max-workers=2 '-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g' -PcraftplanM2InternalVersionCode=1268 -PcraftplanM2InternalBackups=true :app:assembleRelease :app:lintVitalRelease
+          ./gradlew --no-daemon --dependency-verification strict --max-workers=2 '-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g' -PcraftplanM2InternalVersionCode=1269 -PcraftplanM2InternalBackups=true -PcraftplanM2InternalOrganization=true :app:assembleRelease :app:lintVitalRelease
       - name: Fetch and verify the accepted signed M1 baseline
         env:
           GH_TOKEN: ${{ github.token }}
@@ -112,7 +112,7 @@ jobs:
       - name: Transfer only encrypted APK
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: craftplan-m2-tablet-encrypted-1268
+          name: craftplan-m2-tablet-encrypted-1269
           path: ${{ runner.temp }}/signed-upgrade/m2-tablet.apk.cms
           if-no-files-found: error
           compression-level: 0
