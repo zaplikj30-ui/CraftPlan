@@ -31,7 +31,8 @@ import androidx.compose.ui.unit.dp
 @Composable
 internal fun OrganizationSelectionBar(
     count: Int, available: Int, enabled: Boolean, onClose: () -> Unit,
-    onSelectAll: () -> Unit, onMove: (() -> Unit)? = null, onCopy: (() -> Unit)? = null, onTrash: (() -> Unit)? = null,
+    onSelectAll: () -> Unit, onMove: (() -> Unit)? = null, onCopy: (() -> Unit)? = null,
+    onTrash: (() -> Unit)? = null, onPreview: (() -> Unit)? = null,
 ) {
     var actions by remember { mutableStateOf(false) }
     val actionLabel = stringResource(R.string.organization_selection_actions)
@@ -45,6 +46,10 @@ internal fun OrganizationSelectionBar(
                 DropdownMenuItem(text = { Text(stringResource(R.string.organization_select_all)) },
                     enabled = count < available,
                     onClick = { actions = false; onSelectAll() })
+                if (onPreview != null) DropdownMenuItem(
+                    text = { Text(stringResource(R.string.organization_photo_preview)) },
+                    onClick = { actions = false; onPreview() },
+                )
                 if (onMove != null) DropdownMenuItem(text = { Text(stringResource(R.string.organization_move_photos)) },
                     onClick = { actions = false; onMove() })
                 if (onCopy != null) {

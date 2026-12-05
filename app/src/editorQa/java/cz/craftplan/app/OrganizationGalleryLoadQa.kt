@@ -16,12 +16,14 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.ViewModelStore
 import androidx.test.platform.app.InstrumentationRegistry
+import java.io.File
+import java.nio.file.Files
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** Exercises the actual lazy grid and real thumbnail loader against a private QA Room workspace. */
 internal fun checkGalleryDeviceLoad(storage: DocumentStorage, count: Int, first: PhotoId,
-    expected: List<PhotoDimension>) {
+    expected: List<PhotoDimension>, firstMediaForMissingCheck: File? = null) {
     val inst = InstrumentationRegistry.getInstrumentation()
     val app = inst.targetContext.applicationContext as Application
     check(app.wideBackupEnabled() && Build.MODEL == "SM-X936B" &&
@@ -117,6 +119,44 @@ internal fun checkGalleryDeviceLoad(storage: DocumentStorage, count: Int, first:
             label(source)
             transitions[key] = SystemClock.elapsedRealtime() - begin
             modeId = to
+        }
+        if (firstMediaForMissingCheck != null) {
+            fun readOnlyPreview(result: Int) {
+                val longClick = AccessibilityNodeInfo.ACTION_LONG_CLICK
+                val tile = label(tile1)
+                var actionNode: AccessibilityNodeInfo? = tile
+                while (actionNode != null && actionNode.actionList.none { it.id == longClick }) {
+                    actionNode = actionNode.parent
+                }
+                val selectionTarget = checkNotNull(actionNode)
+                check(selectionTarget.packageName?.toString() == app.packageName &&
+                    selectionTarget.performAction(longClick))
+                click(label(app.getString(R.string.organization_selection_actions)))
+                click(label(app.getString(R.string.organization_photo_preview)))
+                label(app.getString(result))
+                check(onMain { state.currentPhoto == null })
+                click(label(app.getString(android.R.string.ok)))
+                click(label(app.getString(R.string.cancel_value)))
+                label(tile1)
+            }
+            val media = firstMediaForMissingCheck.toPath()
+            val withheld = media.resolveSibling(media.fileName.toString() + ".gallery-qa-withheld")
+            check(Files.isRegularFile(media) && !Files.exists(withheld))
+            val digest = sha256(Files.readAllBytes(media))
+            readOnlyPreview(R.string.organization_photo_preview_read_only)
+            Files.move(media, withheld)
+            try {
+                readOnlyPreview(R.string.organization_photo_preview_unavailable)
+                check(!Files.exists(media) && sha256(Files.readAllBytes(withheld)) == digest)
+                check(onMain { state.importedPhotos.confirmed.size == count })
+            } finally {
+                Files.move(withheld, media)
+            }
+            readOnlyPreview(R.string.organization_photo_preview_read_only)
+            check(sha256(Files.readAllBytes(media)) == digest)
+            inst.sendStatus(2, Bundle().apply {
+                putString("stream", "\nCRAFTPLAN_GALLERY_READ_ONLY_MISSING_VERIFIED\n")
+            })
         }
         click(label(tile1))
         val openDeadline = SystemClock.uptimeMillis() + 12_000

@@ -4,8 +4,6 @@ import android.graphics.Bitmap
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.InputStream
-import java.nio.file.Files
-import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.NoSuchFileException
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
@@ -798,17 +796,19 @@ internal class PhotoImports(
     suspend fun loadOrganizationTrashThumbnail(id: PhotoId): Bitmap? =
         loadOrganizationThumbnail(id, fromTrash = true)
 
-    private suspend fun loadOrganizationThumbnail(id: PhotoId, fromTrash: Boolean): Bitmap? {
+    /** Fresh, larger display-only derivative. Never enters the editor or finishes staging. */
+    suspend fun loadOrganizationPhotoPreview(id: PhotoId): Bitmap? =
+        loadOrganizationThumbnail(id, fromTrash = false, maximumEdge = ORGANIZATION_PREVIEW_EDGE)
+
+    private suspend fun loadOrganizationThumbnail(
+        id: PhotoId, fromTrash: Boolean, maximumEdge: Int = ORGANIZATION_THUMBNAIL_EDGE,
+    ): Bitmap? {
         val photo = transactions.read {
             if (isHiddenInTransaction(id) != fromTrash ||
                 fromTrash && head(id.documentId)?.revisionId == null) null else catalogPhoto(id)
         } ?: return null
-        val file = File(directory, photo.mediaFileName())
-        if (!Files.isRegularFile(file.toPath(), NOFOLLOW_LINKS) ||
-            file.length() != photo.size.toLong()) return null
-        val bytes = file.inputStream().use { it.readNBytes(photo.size + 1) }
-        if (bytes.size != photo.size || sha256(bytes) != photo.sha256) return null
-        return decodeOrganizationThumbnail(bytes, photo)
+        val bytes = readOrganizationDisplayMedia(directory, photo) ?: return null
+        return decodeOrganizationThumbnail(bytes, photo, maximumEdge)
     }
 
     private suspend fun isHiddenInTransaction(id: PhotoId): Boolean =

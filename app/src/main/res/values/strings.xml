@@ -538,4 +538,8 @@
     <string name="backup_summary_without_trash">Rozsah: bez Koše.</string>
     <string name="backup_summary_scope">Údaje platí k okamžiku ověření. Soubor ani pozdější změny se průběžně nekontrolují.</string>
     <string name="backup_summary_write_failed">Záloha je uložená a ověřená, ale její přehled se nepodařilo uložit.</string>
+    <string name="organization_photo_preview">Prohlédnout fotografii</string>
+    <string name="organization_photo_preview_loading">Načítám náhled…</string>
+    <string name="organization_photo_preview_unavailable">Fotografie chybí nebo ji nelze načíst. Nic se nezměnilo.</string>
+    <string name="organization_photo_preview_read_only">Pouze náhled fotografie bez kót a úprav.</string>
 </resources>

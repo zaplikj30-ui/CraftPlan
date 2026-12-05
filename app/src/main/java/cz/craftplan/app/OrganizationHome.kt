@@ -130,6 +130,15 @@ internal fun OrganizationHome(
     var copyFailed by remember(gallery, navigating, state.organizationNodeId) { mutableStateOf(false) }
     var copyStatusDialog by rememberSaveable { mutableStateOf(false) }
     val copyWork = state.organizationCopyWork
+    var previewId by remember(gallery, navigating, state.organizationNodeId) { mutableStateOf<PhotoId?>(null) }
+    previewId?.takeIf { it in eligible && canNavigate }?.let { id ->
+        key(id) {
+            OrganizationReadOnlyPreview(state, id, onDismiss = { previewId = null })
+        }
+    }
+    LaunchedEffect(previewId, eligible, canNavigate) {
+        if (previewId?.let { it !in eligible || !canNavigate } == true) previewId = null
+    }
 
     LaunchedEffect(copyWork) {
         if (copyWork == null) copyStatusDialog = false
@@ -390,6 +399,7 @@ internal fun OrganizationHome(
             OrganizationSelectionBar(selected.size, eligible.size, canNavigate,
                 onClose = { selectedIds = emptySet() },
                 onSelectAll = { selectedIds = eligible },
+                onPreview = selected.singleOrNull()?.let { id -> { previewId = id } },
                 onMove = { moveFailed = false; moveDialog = true },
                 onCopy = if (state.organizationCopyReady && copyWork == null && !state.organizationCopyCheckFailed) {
                     { copyFailed = false; copyDialog = true }

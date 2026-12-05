@@ -1,6 +1,7 @@
 package cz.craftplan.app
 
 internal const val ORGANIZATION_THUMBNAIL_EDGE = 256
+internal const val ORGANIZATION_PREVIEW_EDGE = 1600
 
 /** Local presentation setting, independent of gallery source and organizational context. */
 internal enum class OrganizationViewMode(val preference: String, val minimumTileDp: Int?) {

@@ -68,7 +68,8 @@ class StorageRuntimeQaTest {
                 assertNotNull(exact.measurement)
                 val edit = DocumentSave(photo.version, size.toLong(), photo.snapshot.copy(dimensions = listOf(exact)))
                 assertEquals(edit.ack, imports.save(edit))
-                checkGalleryDeviceLoad(storage, size, first, listOf(exact))
+                val firstMedia = File(dbFile.parentFile, photo.snapshot.photo.mediaFileName()).takeIf { size == 10 }
+                checkGalleryDeviceLoad(storage, size, first, listOf(exact), firstMedia)
                 assertEquals(edit.snapshot, imports.open(first).snapshot)
             } finally { bitmap.recycle() }
         }

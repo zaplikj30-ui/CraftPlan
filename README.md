@@ -2,6 +2,17 @@
 
 ## Aktuální stav a další krok
 
+### M2: náhled fotografie bez úprav a chybějící médium
+
+Krátký dotyk stále otevírá editor. Pro samotnou fotku bez kót a bez úprav podrž jednu fotografii a zvol ⋮ → **Prohlédnout fotografii**. Náhled čte ověřené médium z interního úložiště, nepoužívá zmenšeninu z cache a neotevírá editor, nepotvrzuje import ani nezapisuje revizi. Obrázek pro toto zobrazení má maximální delší stranu 1600 px. Chybějící, nečitelný nebo neodpovídající soubor zobrazí hlášku, neodstraní položku ani kóty.
+
+**PASS:** 30/30 cílených JVM testů v pěti sadách bez přeskočení (včetně tří zkoušek dostupnosti a ověření média) a strict offline kompilace `:app:compileDebugAndroidTestKotlin`.
+
+Cílená Android QA pro 10 položek v novém izolovaném prostoru: otevřít náhled, dočasně odložit pouze vlastní cvičný obraz, znovu otevřít náhled a ověřit hlášku a stejný seznam, vrátit obraz se stejným otiskem a otevřít původní přesnou kótu skutečnou cestou editoru. Předchozí fyzické zkoušky 10/100/1 000 položek zůstávají platné pro původní tok. **PASS na fyzickém SM-X936B: 2/2 v oddělené aplikaci .m2qa.** Galerie (7,455 s): všechny čtyři režimy, čtecí náhled před/po odložení cvičného JPEG, při nepřítomnosti hláška a nezměněných 10 položek, návrat shodných bajtů a opětovné otevření přesné kóty v editoru. Výstup CRAFTPLAN_GALLERY_READ_ONLY_MISSING_VERIFIED. Obnova (0,785 s): simulovaný nedostatek místa při rozbalování i těsně před zveřejněním obnovy neupravil zdroj ani cílové fotografie a po odstranění simulované překážky prošel normální zápis. Oba běhy OK (1 test), INSTRUMENTATION_CODE: -1.
+
+APK SHA-256 5f07ff6683e54c4a53b3d4b5b5a875ca4bc9bef02c4c29116bde470836722e8f; runner c326e7d1f5890726db7f2584bab1e7ba699aa4ed8e3c70d0a04926ad4bf85a82. Běžný CraftPlan 1269 má po zkouškách stejný otisk. **NOT RUN:** instalace náhledu do běžné verze, telefon a zkouška s reálně zaplněným tabletem. Tablet se záměrně nezaplňuje. Odmítnutí simulovaného nedostatku místa bez změny zdroje nebo cíle už bylo na Androidu ověřeno odděleně: [příjem a dialog](#m2-známá-velikost-zip-se-ověřuje-před-čtením), [obnova do čistého prostoru](https://github.com/zaplikj30-ui/CraftPlan/commit/7acdf85d30ef28ce66a764b171da2f286b6b6ce0).
+
+
 **Tablet 1268: záloha aktivní a ověřená v původním CraftPlanu.** [Podpis, lokální ZIP a odezva obnovy](docs/QA_M2_TABLET_UPGRADE_1267.md#aktivace-zálohování-v-původním-craftplanu-tablet-1267--1268). Tentýž ZIP prošel jako kopie v oddělené obsazené aplikaci (šest nových fotek, sedm po restartu, původní soubor nezměněn).
 
 **Tablet 1269: integrovaná interní zkouška prošla.** [Podpis, instalace bez mazání, náhled importu, vratný Koš a systémové sdílení](docs/QA_M2_TABLET_UPGRADE_1267.md#integrované-interní-m2-1269-na-fyzickém-tabletu). Původních šest fotek zůstalo; skutečný zápis kopií a čistá obnova bajtů a revizí stejného ZIPu prošly v oddělené zkoušce. Telefon nebyl aktualizován ani nic veřejně vydáno. Nejde o splnění nepokrytých výstupních kontrol M2.

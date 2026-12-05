@@ -138,8 +138,7 @@ internal fun decodePhoto(bytes: ByteArray, photo: StoredPhoto): Bitmap = when {
 }
 
 /** Small in-memory derivative. The legacy JPEG uses its stored orientation explicitly. */
-internal fun decodeOrganizationThumbnail(bytes: ByteArray, photo: StoredPhoto): Bitmap {
-    val edge = ORGANIZATION_THUMBNAIL_EDGE
+internal fun decodeOrganizationThumbnail(bytes: ByteArray, photo: StoredPhoto, edge: Int): Bitmap {
     if (photo.mimeType != PhotoMediaFormat.JPEG.mime) {
         return previewStaticImport(ImportCandidate(photo.id, photo.sha256), bytes, photo, maximumEdge = edge).bitmap
     }

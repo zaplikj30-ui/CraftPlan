@@ -1597,6 +1597,10 @@ internal class PhotoEditorState(
     fun clearTestAppearances() {
         dimensionTestAppearances = DimensionTestAppearances()
     }
+    suspend fun loadOrganizationPhotoPreview(id: PhotoId): Bitmap? = withContext(Dispatchers.IO) {
+        storage.imports.loadOrganizationPhotoPreview(id)
+    }
+
     val organizationViewMode get() = editorPreferences.organizationViewMode
     fun chooseOrganizationViewMode(mode: OrganizationViewMode) = editorPreferences.chooseOrganizationViewMode(mode)
     val organizationThumbnails = OrganizationThumbnails { id -> storage.imports.loadOrganizationThumbnail(id) }
