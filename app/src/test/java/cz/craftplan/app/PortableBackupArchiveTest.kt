@@ -513,6 +513,7 @@ class PortableBackupArchiveTest {
         val zip = zip64Fixture(original).first
         val scratch = folder.newFolder()
         var opens = 0
+        val selectedSha256 = sha256(zip.readBytes())
         val prepared = PortableBackupPreparedCopy.prepare(scratch, { Long.MAX_VALUE },
             { photo, bytes -> assertEquals(photo.sha256, sha256(bytes)) }) {
             opens++
@@ -521,6 +522,7 @@ class PortableBackupArchiveTest {
         assertEquals(PortableBackupCopyPreview(1, 1, 1, 2, 4, 0, true, 8,
             prepared.preview.revisionBytes), prepared.preview)
         assertTrue(prepared.preview.revisionBytes > 0)
+        assertEquals(selectedSha256, prepared.archiveSha256)
         zip.writeBytes(byteArrayOf(0)) // A provider can change after the preview.
         assertEquals("published", prepared.consume { graph, files ->
             assertTrue(original.documents.map { it.head.documentId }.intersect(

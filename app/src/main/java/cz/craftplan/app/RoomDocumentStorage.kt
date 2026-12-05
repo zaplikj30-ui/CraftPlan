@@ -58,7 +58,7 @@ private fun openDocumentStorage(context: Context): DocumentStorage {
     val backupScratch by lazy { PortableBackupScratch.acquire(privateDirectory) }
     val backup = PortableBackupStore(privateDirectory, sync, rename, transactions,
         database.organization(), database.photoImports(), database.backupCatalog(), database.photoCopies(),
-        database.photoTrash(), { !imports.hasBackupDrafts() },
+        database.photoTrash(), database.backupCopyReceipts(), { !imports.hasBackupDrafts() },
         scratchDirectory = { backupScratch.directory },
     ) { photo, bytes ->
         val candidate = ImportCandidate(photo.id, photo.sha256)
@@ -95,7 +95,8 @@ private fun openDocumentStorage(context: Context): DocumentStorage {
 internal fun openDocumentDatabase(context: Context, file: File): DocumentDatabase =
     Room.databaseBuilder<DocumentDatabase>(context, file.absolutePath)
         .setDriver(BundledSQLiteDriver())
-        .addMigrations(PHOTO_CATALOG_MIGRATION, ORGANIZATION_MIGRATION, PHOTO_COPY_MIGRATION, PHOTO_TRASH_MIGRATION)
+        .addMigrations(PHOTO_CATALOG_MIGRATION, ORGANIZATION_MIGRATION, PHOTO_COPY_MIGRATION,
+            PHOTO_TRASH_MIGRATION, BACKUP_COPY_RECEIPT_MIGRATION)
         .setJournalMode(RoomDatabase.JournalMode.TRUNCATE)
         .setQueryCoroutineContext(Dispatchers.IO)
         .build()

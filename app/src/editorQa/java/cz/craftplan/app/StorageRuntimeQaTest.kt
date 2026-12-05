@@ -220,7 +220,7 @@ class StorageRuntimeQaTest {
             db.useWriterConnection { writer ->
                 writer.usePrepared("PRAGMA user_version") {
                     assertTrue(it.step())
-                    assertEquals(5L, it.getLong(0))
+                    assertEquals(6L, it.getLong(0))
                 }
             }
         }
@@ -438,7 +438,7 @@ class StorageRuntimeQaTest {
             db.useWriterConnection { writer ->
                 writer.usePrepared("PRAGMA user_version") {
                     assertTrue(it.step())
-                    assertEquals(5L, it.getLong(0))
+                    assertEquals(6L, it.getLong(0))
                 }
                 writer.usePrepared("PRAGMA foreign_key_check") { assertFalse(it.step()) }
             }
@@ -806,7 +806,7 @@ class StorageRuntimeQaTest {
             try {
                 healthy.prepareZip64CopyCandidate { zip.inputStream() }.use { prepared ->
                     try {
-                        backupStore(db, imports).publishZip64CopyCandidate(prepared)
+                        backupStore(db, imports).publishZip64CopyCandidate(UUID.randomUUID(), prepared)
                         fail("a different store must not publish the prepared copy")
                     } catch (expected: IllegalStateException) {
                         assertTrue(expected.message.orEmpty().contains("different workspace"))
@@ -819,7 +819,7 @@ class StorageRuntimeQaTest {
                 freeBytes = 0L
                 pending.use {
                     try {
-                        shortOnSpace.publishZip64CopyCandidate(it)
+                        shortOnSpace.publishZip64CopyCandidate(UUID.randomUUID(), it)
                         fail("space exhaustion during publication must not write")
                     } catch (_: PhotoSpaceUnavailable) {
                         assertNull(journal.read())
@@ -835,8 +835,10 @@ class StorageRuntimeQaTest {
                             throw IOException("test copy interruption")
                         }
                     })
+                    val operation = UUID.randomUUID()
                     try {
-                        faulted.publishZip64CopyCandidate(faulted.prepareZip64CopyCandidate { zip.inputStream() })
+                        faulted.publishZip64CopyCandidate(operation,
+                            faulted.prepareZip64CopyCandidate { zip.inputStream() })
                         fail("Expected ambiguous copy after known fault")
                     } catch (expected: BackupPublicationUncertain) {
                         assertEquals("test copy interruption", expected.cause?.message)
@@ -859,7 +861,14 @@ class StorageRuntimeQaTest {
                     assertEquals(saved.snapshot, original.snapshot)
                     assertArrayEquals(photoBytes, original.photoBytes)
                     assertEquals(job.id, organization.placement(existingId))
+                    val receipt = healthy.findZip64CopyReceipt(operation)
+                    assertEquals(committed, receipt != null)
                     if (committed) {
+                        assertEquals(BackupCopyReceipt(operation.toString(), sha256(zip.readBytes()), 1, 2), receipt)
+                        assertEquals(receipt, healthy.publishZip64CopyCandidate(operation,
+                            healthy.prepareZip64CopyCandidate { zip.inputStream() }))
+                        assertEquals(ids, imports.list().confirmed.toSet())
+                        assertEquals(4, organization.nodes().size)
                         val copied = imports.open(copiedId)
                         assertArrayEquals(photoBytes, copied.photoBytes)
                         assertEquals(saved.snapshot.dimensions.single().measurement,
@@ -873,6 +882,86 @@ class StorageRuntimeQaTest {
             } finally {
                 check(zip.delete())
             }
+        }
+    }
+
+    @Test
+    fun copyReceiptMigrationKeepsV5PhotoIntact() = isolated(allowIsolatedM2Tablet = true) {
+        val originalId = PhotoId(UUID.randomUUID().toString())
+        val old = seedV2Photo(originalId, schemaVersion = 5)
+        val operation = UUID.randomUUID()
+        withDatabase { db ->
+            val (_, imports) = organizedImports(db)
+            val store = backupStore(db, imports)
+            assertNull(store.findZip64CopyReceipt(operation))
+            val opened = imports.open(originalId)
+            assertEquals(old.snapshot, opened.snapshot)
+            assertEquals(old.version, opened.version)
+            assertArrayEquals(photoBytes, opened.photoBytes)
+            db.useWriterConnection { writer ->
+                writer.usePrepared("PRAGMA user_version") {
+                    assertTrue(it.step())
+                    assertEquals(6L, it.getLong(0))
+                }
+                writer.usePrepared("PRAGMA foreign_key_check") { assertFalse(it.step()) }
+            }
+        }
+        withDatabase { db ->
+            assertNull(db.backupCopyReceipts().find(operation.toString()))
+            assertEquals(old.version, organizedImports(db).second.open(originalId).version)
+        }
+    }
+
+    @Test
+    fun copyReceiptSurvivesReopenWithoutMediaJournalAndDistinguishesIntent() = isolated(allowIsolatedM2Tablet = true) {
+        val operation = UUID.randomUUID()
+        lateinit var archive: File
+        withDatabase { db ->
+            val (organization, imports) = organizedImports(db)
+            organization.create(UUID.randomUUID().toString(), OrganizationKind.CUSTOMER, null,
+                "Cvičný zákazník", "", "")
+            val store = backupStore(db, imports)
+            archive = store.exportZip64CandidateToPrivateStage()
+            val interrupted = backupStore(db, imports, publication = {
+                if (it == PortableBackupStore.CandidatePublicationPoint.AFTER_DATABASE_COMMIT) {
+                    throw IOException("test acknowledgement lost without media")
+                }
+            })
+            try {
+                interrupted.publishZip64CopyCandidate(operation,
+                    interrupted.prepareZip64CopyCandidate { archive.inputStream() })
+                fail("expected lost acknowledgement")
+            } catch (_: BackupPublicationUncertain) {}
+            assertNull(PortableBackupRestoreJournal(backupDirectoryForTest(), ::syncPrivateDirectory,
+                PortableBackupRestoreJournal.Mode.COPY).read())
+        }
+        try {
+            withDatabase { db ->
+                val (organization, imports) = organizedImports(db)
+                val store = backupStore(db, imports)
+                val saved = store.findZip64CopyReceipt(operation)
+                assertEquals(BackupCopyReceipt(operation.toString(), sha256(archive.readBytes()), 0, 1), saved)
+                assertEquals(saved, store.publishZip64CopyCandidate(operation,
+                    store.prepareZip64CopyCandidate { archive.inputStream() }))
+                assertEquals(2, organization.nodes().size)
+                val different = store.exportZip64CandidateToPrivateStage()
+                try {
+                    store.publishZip64CopyCandidate(operation,
+                        store.prepareZip64CopyCandidate { different.inputStream() })
+                    fail("cannot rebind an operation to different archive bytes")
+                } catch (_: BackupCopyOperationConflict) {
+                    assertEquals(2, organization.nodes().size)
+                } finally {
+                    check(different.delete())
+                }
+                val intentional = store.publishZip64CopyCandidate(UUID.randomUUID(),
+                    store.prepareZip64CopyCandidate { archive.inputStream() })
+                assertNotEquals(checkNotNull(saved).operationId, intentional.operationId)
+                assertEquals(saved.archiveSha256, intentional.archiveSha256)
+                assertEquals(3, organization.nodes().size)
+            }
+        } finally {
+            check(archive.delete())
         }
     }
 
@@ -1616,7 +1705,8 @@ class StorageRuntimeQaTest {
         val target = Fixture(inst.targetContext, inst.context, File(root, "target").apply { check(mkdir()) })
         val id = PhotoId(UUID.randomUUID().toString())
         val saved = target.seedV2Photo(id)
-        File(root, "expected").writeText(listOf(id.name, saved.targetId).joinToString("\n"))
+        val operation = UUID.randomUUID()
+        File(root, "expected").writeText(listOf(id.name, saved.targetId, operation.toString()).joinToString("\n"))
         syncPrivateDirectory(root)
         target.withDatabase { db ->
             val (_, imports) = target.organizedImports(db)
@@ -1638,7 +1728,8 @@ class StorageRuntimeQaTest {
             })
             val zip = backup.exportZip64CandidateToPrivateStage()
             check(zip.renameTo(File(root, "fixture.zip")))
-            backup.publishZip64CopyCandidate(backup.prepareZip64CopyCandidate { File(root, "fixture.zip").inputStream() })
+            backup.publishZip64CopyCandidate(operation,
+                backup.prepareZip64CopyCandidate { File(root, "fixture.zip").inputStream() })
         }
         error("Copy did not reach the crash checkpoint")
     }
@@ -1653,7 +1744,8 @@ class StorageRuntimeQaTest {
             val (writtenPhase, previousPid) = File(root, "kill-ready").readText().split(" ")
             assertEquals(phase, writtenPhase)
             assertNotEquals(previousPid.toInt(), android.os.Process.myPid())
-            val (originalId, originalRevision) = File(root, "expected").readLines()
+            val (originalId, originalRevision, expectedOperation) = File(root, "expected").readLines()
+            val operation = UUID.fromString(expectedOperation)
             val old = PhotoId(originalId)
             val archive = File(root, "fixture.zip")
             val archiveHash = sha256(archive.readBytes())
@@ -1676,7 +1768,13 @@ class StorageRuntimeQaTest {
                 val original = imports.open(old)
                 assertEquals(originalRevision, original.version.revisionId)
                 assertEquals(record.sha256, sha256(original.photoBytes))
+                val receipt = backup.findZip64CopyReceipt(operation)
+                assertEquals(committed, receipt != null)
                 if (committed) {
+                    assertEquals(BackupCopyReceipt(operation.toString(), archiveHash, 1, 0), receipt)
+                    assertEquals(receipt, backup.publishZip64CopyCandidate(operation,
+                        backup.prepareZip64CopyCandidate { archive.inputStream() }))
+                    assertEquals(setOf(old, copy), imports.list().confirmed.toSet())
                     val reopened = imports.open(copy)
                     assertArrayEquals(original.photoBytes, reopened.photoBytes)
                     assertEquals(original.snapshot.dimensions.single().measurement,
@@ -1939,7 +2037,7 @@ class StorageRuntimeQaTest {
                 Os.rename(stage.path, final.path)
             },
                 RoomDocumentTransactions(db), db.organization(), db.photoImports(), db.backupCatalog(), db.photoCopies(), db.photoTrash(),
-                { !imports.hasBackupDrafts() },
+                db.backupCopyReceipts(), { !imports.hasBackupDrafts() },
                 availableBytes = available,
                 candidateCheckpoint = publication,
                 verifyPhoto = verify)
@@ -1980,7 +2078,7 @@ class StorageRuntimeQaTest {
         }
 
         fun seedV2Photo(id: PhotoId, schemaVersion: Int = 2): DocumentSave {
-            require(schemaVersion in 2..4)
+            require(schemaVersion in 2..5)
             val document = StoredPhoto.synthetic.copy(id = id, mediaId = UUID.randomUUID())
             PrivatePhotoStore(directory, ::syncPrivateDirectory, photo = document) { photoBytes }.prepareForNewRevision()
             val oldSnapshot = snapshot("1/3 in").let {

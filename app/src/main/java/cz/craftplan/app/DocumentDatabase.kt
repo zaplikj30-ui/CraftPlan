@@ -192,11 +192,45 @@ internal interface BackupCatalogDao {
     suspend fun hasNonSyntheticWork(): Boolean
 }
 
+// Local acknowledgement only. Not a portable business record and not a
+// reference to editable or removable photos.
+@Entity(tableName = "backup_copy_receipt")
+internal data class BackupCopyReceipt(
+    @PrimaryKey val operationId: String,
+    val archiveSha256: String,
+    val photoCount: Int,
+    val organizationNodeCount: Int,
+)
+
+@Dao
+internal interface BackupCopyReceiptDao {
+    @Query("SELECT * FROM backup_copy_receipt WHERE operationId = :operationId")
+    suspend fun find(operationId: String): BackupCopyReceipt?
+
+    @Insert
+    suspend fun insert(receipt: BackupCopyReceipt)
+}
+
+internal val BACKUP_COPY_RECEIPT_MIGRATION = object : Migration(5, 6) {
+    override suspend fun migrate(connection: SQLiteConnection) {
+        storagePhase(StoragePhase.DB_JOURNAL_MODE) {
+            check(connection.prepare("PRAGMA journal_mode").use { it.step() && it.getText(0) == "truncate" })
+        }
+        storagePhase(StoragePhase.DB_SYNC_MODE) {
+            check(connection.prepare("PRAGMA synchronous").use { it.step() && it.getLong(0) == 2L })
+        }
+        connection.executeSQL("""CREATE TABLE `backup_copy_receipt` (
+            `operationId` TEXT NOT NULL, `archiveSha256` TEXT NOT NULL,
+            `photoCount` INTEGER NOT NULL, `organizationNodeCount` INTEGER NOT NULL,
+            PRIMARY KEY(`operationId`))""")
+    }
+}
+
 @Database(
     entities = [DocumentHead::class, DocumentRevision::class, PhotoImportRow::class,
         OrganizationNode::class, PhotoPlacement::class, PhotoCopyOperationRow::class, PhotoCopyOriginRow::class,
-        PhotoTrashEntry::class],
-    version = 5,
+        PhotoTrashEntry::class, BackupCopyReceipt::class],
+    version = 6,
 )
 internal abstract class DocumentDatabase : RoomDatabase() {
     abstract fun documents(): DocumentDao
@@ -205,4 +239,5 @@ internal abstract class DocumentDatabase : RoomDatabase() {
     abstract fun backupCatalog(): BackupCatalogDao
     abstract fun photoCopies(): PhotoCopyDao
     abstract fun photoTrash(): PhotoTrashDao
+    abstract fun backupCopyReceipts(): BackupCopyReceiptDao
 }

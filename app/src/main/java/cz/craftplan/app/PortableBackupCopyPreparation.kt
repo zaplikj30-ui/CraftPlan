@@ -6,6 +6,7 @@ import java.io.FileOutputStream
 import java.io.InputStream
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
+import java.security.DigestInputStream
 import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
@@ -31,6 +32,7 @@ internal class PortableBackupPreparedCopy private constructor(
     private val plan: PortableBackupCopyPlan,
     private val media: Map<UUID, File>,
     val preview: PortableBackupCopyPreview,
+    val archiveSha256: String,
     private val owner: Any?,
 ) : Closeable {
     private val claimed = AtomicBoolean(false)
@@ -91,9 +93,10 @@ internal class PortableBackupPreparedCopy private constructor(
             val stage = Files.createTempDirectory(scratch.toPath(), ".craftplan-restore-").toFile()
             val zip = File(stage, "incoming.zip")
             val media = linkedMapOf<UUID, File>()
+            val archiveHash = MessageDigest.getInstance("SHA-256")
             var retained = false
             try {
-                openSource().use { source ->
+                DigestInputStream(openSource(), archiveHash).use { source ->
                     FileOutputStream(zip).use { output ->
                         receivePortableBackup(source, output, PortableBackupArchivePolicy.ZIP64_CANDIDATE.maxBytes,
                             availableBytes, ::checkActive) { control?.reportReceived(it) }
@@ -130,7 +133,9 @@ internal class PortableBackupPreparedCopy private constructor(
                     revisionBytes = remapped.documents.sumOf { it.revisions.sumOf { row -> row.snapshot.size.toLong() } },
                 )
                 checkActive()
-                return PortableBackupPreparedCopy(stage, plan, media.toMap(), preview, owner).also { retained = true }
+                val digest = archiveHash.digest().joinToString("") { "%02x".format(it) }
+                return PortableBackupPreparedCopy(stage, plan, media.toMap(), preview, digest, owner)
+                    .also { retained = true }
             } finally {
                 if (!retained) clean(stage, media.values + zip)
             }

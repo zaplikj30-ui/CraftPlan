@@ -14,6 +14,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 internal class BackupCopyTargetChanged : IOException("A generated copy identity already exists")
+internal class BackupCopyOperationConflict : IOException("Copy operation was confirmed for a different archive")
 internal class BackupTargetNotEmpty : IOException("Restore requires a clean workspace")
 internal class BackupSourceNeedsReview : IOException("Resolve pending photo work before exporting")
 internal class BackupPublicationUncertain(cause: Exception) : IOException("Restore result must be verified", cause)
@@ -30,6 +31,7 @@ internal class PortableBackupStore(
     private val backupDao: BackupCatalogDao,
     private val copyDao: PhotoCopyDao,
     private val trashDao: PhotoTrashDao,
+    private val copyReceiptDao: BackupCopyReceiptDao,
     private val noRecoverableDrafts: suspend () -> Boolean,
     private val availableBytes: (() -> Long)? = null,
     private val scratchDirectory: () -> File = { directory },
@@ -234,9 +236,20 @@ internal class PortableBackupStore(
             openSource = openSource)
     }
 
-    /** Isolated backend only. A future UI must use the process startup gate
+    /** Check after startup recovery; a receipt remembers the original successful
+     * import even if the user later edits or removes its records. */
+    internal suspend fun findZip64CopyReceipt(operationId: UUID): BackupCopyReceipt? {
+        reconcileZip64CandidatePublication()
+        return transactions.read { copyReceiptDao.find(operationId.toString()) }
+    }
+
+    /** Isolated backend only. The caller must persist the same operationId before
+     * publication and use it when recovering a lost acknowledgement. A future UI must use the process startup gate
      * for the full confirmation/publication lifecycle, including error recovery. */
-    internal suspend fun publishZip64CopyCandidate(prepared: PortableBackupPreparedCopy): BackupCut {
+    internal suspend fun publishZip64CopyCandidate(
+        operationId: UUID,
+        prepared: PortableBackupPreparedCopy,
+    ): BackupCopyReceipt {
         prepared.requireOwner(copyPreparationOwner)
         return prepared.consume { cut, files ->
             reconcileZip64CandidatePublication()
@@ -245,8 +258,13 @@ internal class PortableBackupStore(
             var pending: PortableBackupRestoreJournal.Attempt? = null
             var bodyReachedCommit = false
             try {
-                transactions.write {
+                val (receipt, inserted) = transactions.write {
                     context.ensureActive()
+                    val operation = operationId.toString()
+                    copyReceiptDao.find(operation)?.let { existing ->
+                        if (existing.archiveSha256 != prepared.archiveSha256) throw BackupCopyOperationConflict()
+                        return@write existing to false
+                    }
                     if (!noRecoverableDrafts() || copyDao.hasPending()) throw BackupSourceNeedsReview()
                     if (journal.read() != null) throw IOException("Previous copy needs review")
                     val newNodes = cut.nodes.mapTo(hashSetOf()) { it.id }
@@ -312,9 +330,14 @@ internal class PortableBackupStore(
                         syncDirectory(directory)
                         syncDirectory(files.values.first().parentFile!!)
                     }
+                    val confirmed = BackupCopyReceipt(operation, prepared.archiveSha256,
+                        cut.documents.size, cut.nodes.size)
+                    copyReceiptDao.insert(confirmed)
                     context.ensureActive()
                     bodyReachedCommit = true
+                    confirmed to true
                 }
+                if (!inserted) return@consume receipt
                 candidateCheckpoint(CandidatePublicationPoint.AFTER_DATABASE_COMMIT)
                 pending?.let { attempt ->
                     transactions.write {
@@ -322,7 +345,7 @@ internal class PortableBackupStore(
                         else for (record in attempt.media) verifyPublishedMedia(journal, record)
                     }
                 }
-                cut
+                receipt
             } catch (error: Exception) {
                 if (error is kotlinx.coroutines.CancellationException || (pending == null && !bodyReachedCommit)) throw error
                 throw BackupPublicationUncertain(error)
