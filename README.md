@@ -4,6 +4,12 @@
 
 **[Mapa závazků a dalších kroků M2–M5](docs/CRAFTPLAN_MAPA_ZAVAZKU.md)** propojuje hlavní plán, katalog požadavků, schválené UX a skutečné ověření. Je to rozcestník, nikoli nový rozsah vývoje.
 
+### M2: přenos oddělené historie v záložním archivu, prototyp V6
+
+**PASS 5. 12. 2026: 90/90 striktních offline JVM;** tři nové testy ověřily přesné zachování odděleného dokladu, hodnot kót a obou druhů vyřazení bez opětovného vytvoření fotky. Opt-in bez evidence zachovává bajty manifestu V1–V5 proti dosavadní zapisovací cestě. Běžná čtečka i dosavadní vstup pro import odmítnou V6 před předáním fotek. Neúplná, příliš velká nebo nesouhlasící evidence neprojde. Obsah V6 má vlastní rozpočet 4 MiB a 256 záznamů, vztahuje se pouze na úplnou zálohu. Evidence má samostatný návratový typ a nemůže se vydávat za oprávnění Galerie či Koše; kontrolní součet není podpis.
+
+**NOT RUN:** sestavení APK, fyzické zařízení, nová uživatelská cesta. Zatím jde pouze o zápis a čtení souboru nad testovacími daty; současný export z databáze s evidencí ji nadále odmítá, aby se neztratila. Další krok: konzistentní zachycení důkazů ze skutečné Room, obnovení s odděleným neprováděcím úložištěm a ověření po restartu na tabletu. Běžné CraftPlan beze změny.
+
 ### M2: společný zápis historie starších kopií a fotek v izolované Room
 
 **PASS 5. 12. 2026: 87/87 striktních JVM, striktní QA APK a runner, 3/3 na SM-X936B (2,073 s).** Původní potvrzená fotka s přesnou kótou přežila migraci 13→14. Šestnáct původních schémat tabulek je shodných; nová tabulka má vazbu pouze na místní potvrzení importu. V oddělené syntetické Room chyba zápisu evidence zrušila i zápis nových fotek, zakázek a potvrzení; nepřiřazené soubory se bezpečně uklidily. Po záměrné ztrátě potvrzení až po úspěšném zápisu bylo možné znovu otevřít Room, načíst původní archivní doklad i nové vazby a opakovat tentýž pokus bez druhého importu. Originální fotka, nové fotografie, kóty i umístění souhlasí. Nevznikla žádná spustitelná operace Galerie ani doklad k mazání.

@@ -539,6 +539,129 @@ class PortableBackupArchiveTest {
         assertEquals(digest, sha256(archive.readBytes()))
     }
 
+    private fun historyBackup(): BackupWithImportedHistory {
+        val base = cut()
+        val destination = base.nodes.single { it.kind == OrganizationKind.FOLDER }
+        val copy = planOrganizationPhotoCopy(base.documents, destination)
+        val links = copy.photos.map {
+            PhotoCopyOrigin(it.target.head.documentId, it.source.head.documentId, checkNotNull(it.source.head.revisionId))
+        }.sortedBy { it.sourceId }
+        val receipt = PhotoCopyReceipt(copy.intent.operationId, sha256(sample), destination.id, links)
+        val retired = links.first().targetId
+        val archive = base.copy(documents = base.documents + copy.photos.map { it.target }.filter { it.head.documentId != retired },
+            copyOperations = listOf(BackupCopyOperation(copy.intent, receipt, setOf(retired))))
+        val imported = planPortableBackupHistoryImport(archive, sha256(sample))
+        return BackupWithImportedHistory(imported.content.remapped,
+            listOf(ImportedCopyHistoryEvidence.fromPlan(UUID.randomUUID(), imported)))
+    }
+
+    @Test
+    fun optInV6PreservesDetachedHistoryAndRetirementWithoutNativeOperations() {
+        val backup = historyBackup()
+        val evidence = backup.history.single()
+        val link = evidence.audit.single().links.single { it.localTargetId != null }
+        val localRetired = checkNotNull(link.localTargetId)
+        val trimmed = backup.copy(cut = backup.cut.copy(
+            documents = backup.cut.documents.filterNot { it.head.documentId == localRetired }),
+            history = listOf(evidence.copy(locallyRetiredTargets = setOf(localRetired))))
+        val file = folder.newFile()
+        PortableBackupArchive.writeImportedHistoryCandidate(file, trimmed) { sample }
+        assertEquals(6, formatVersion(file))
+        var staged = 0
+        val decoded = PortableBackupArchive.readImportedHistoryCandidate(file) { _, bytes ->
+            assertArrayEquals(sample, bytes)
+            staged++
+        }
+        assertEquals(trimmed.history, decoded.history)
+        assertEquals(trimmed.cut.documents.map { it.head }, decoded.cut.documents.map { it.head })
+        assertEquals(trimmed.cut.documents.map(::firstMeasurement), decoded.cut.documents.map(::firstMeasurement))
+        assertEquals(trimmed.cut.documents.size, staged)
+        assertTrue(decoded.cut.copyOperations.isEmpty())
+        assertTrue(decoded.cut.trashEntries.isEmpty())
+        assertThrows(InvalidPortableBackup::class.java) {
+            PortableBackupArchive.readRetiredCopyTargetCandidate(file) { _, _ -> fail("Legacy reader must not stage V6 media") }
+        }
+        assertThrows(InvalidPortableBackup::class.java) {
+            PortableBackupArchive.readZip64ForCopyPreparation(file, { fail("Unexpected staging budget") },
+                { _, _ -> fail("Existing copy handler must not stage V6 media") }, {}, true, true)
+        }
+    }
+
+    @Test
+    fun v6InvalidHistoryFailsBeforeWriteAndWithoutStaging() {
+        val backup = historyBackup()
+        val evidence = backup.history.single()
+        val item = evidence.audit.single()
+        val live = item.links.single { it.localTargetId != null }
+        val wrongSource = backup.cut.documents.single { it.head.documentId == live.localTargetId }
+        val misbound = evidence.copy(audit = listOf(item.copy(links = item.links.map {
+            if (it == live) it.copy(localSourceRevisionId = wrongSource.head.revisionId) else it
+        })))
+        for (invalid in listOf(
+            backup.copy(history = listOf(misbound)),
+            backup.copy(history = listOf(evidence, evidence)),
+            backup.copy(history = listOf(evidence, evidence.copy(importOperation = UUID.randomUUID()))),
+            backup.copy(history = listOf(evidence.copy(locallyRetiredTargets = setOf(checkNotNull(live.localTargetId))))),
+            backup.copy(cut = backup.cut.copy(includesTrash = false)),
+        )) {
+            val blank = folder.newFile()
+            assertThrows(InvalidPortableBackup::class.java) {
+                PortableBackupArchive.writeImportedHistoryCandidate(blank, invalid) { fail("Unexpected media read"); sample }
+            }
+            assertEquals(0, blank.length())
+        }
+        val file = folder.newFile()
+        PortableBackupArchive.writeImportedHistoryCandidate(file, backup) { sample }
+        val header = ZipFile(file).use { zip -> zip.entries().nextElement().name }
+        val digest = ZipFile(file).use { zip -> zip.entries().asSequence().drop(1).first().name }
+        val encoded = ImportedCopyHistoryCodec.encode(evidence)
+        val oldManifest = ZipFile(file).use { zip -> zip.getInputStream(zip.getEntry(header)).readBytes() }
+        val bundleCountOffset = oldManifest.size - encoded.size - 4 - 16 - 2 - 64 - 4
+        for (changed in listOf(
+            oldManifest.copyOf().apply { ByteBuffer.wrap(this).putInt(bundleCountOffset, 257) },
+            oldManifest.copyOf().apply { ByteBuffer.wrap(this).putInt(oldManifest.size - encoded.size - 4, 4 * 1024 * 1024 + 1) },
+            oldManifest.copyOf(oldManifest.size - 1),
+        )) {
+            val invalid = rezip(file) { name, bytes ->
+                when (name) {
+                    header -> changed
+                    digest -> sha256(changed).toByteArray(Charsets.US_ASCII)
+                    else -> bytes
+                }
+            }
+            assertThrows(InvalidPortableBackup::class.java) {
+                PortableBackupArchive.readImportedHistoryCandidate(invalid) { _, _ -> fail("Unexpected media staging") }
+            }
+        }
+    }
+
+    @Test
+    fun optInWithNoEvidenceKeepsEarlierManifestBytesAcrossAllVersions() {
+        val base = cut()
+        val job = base.nodes.single { it.kind == OrganizationKind.JOB }
+        val source = base.documents.first()
+        val plan = planOrganizationPhotoCopy(listOf(source), job)
+        val target = plan.photos.single().target
+        val receipt = PhotoCopyReceipt(plan.intent.operationId, sha256(sample), job.id,
+            listOf(PhotoCopyOrigin(target.head.documentId, source.head.documentId, checkNotNull(source.head.revisionId))))
+        val v2 = base.copy(documents = base.documents + target,
+            copyOperations = listOf(BackupCopyOperation(plan.intent, receipt)))
+        val v3 = v2.copy(trashEntries = listOf(PhotoTrashEntry(source.head.documentId, null, id(), 12)))
+        val v4 = v3.copy(organizationTrash = listOf(OrganizationTrashMarker(job.id, checkNotNull(job.parentId), id(), 13)))
+        val v5 = v4.copy(documents = base.documents, copyOperations = listOf(
+            BackupCopyOperation(plan.intent, receipt, setOf(target.head.documentId))))
+        for ((i, original) in listOf(base, v2, v3, v4, v5).withIndex()) {
+            val old = folder.newFile()
+            PortableBackupArchive.writeRetiredCopyTargetCandidate(old, original) { sample }
+            val new = folder.newFile()
+            PortableBackupArchive.writeImportedHistoryCandidate(new, BackupWithImportedHistory(original, emptyList())) { sample }
+            fun manifest(file: File) = ZipFile(file).use { zip -> zip.getInputStream(zip.entries().nextElement()).readBytes() }
+            assertEquals(i + 1, formatVersion(new))
+            assertArrayEquals(manifest(old), manifest(new))
+            assertTrue(PortableBackupArchive.readImportedHistoryCandidate(old).history.isEmpty())
+        }
+    }
+
     @Test
     fun copyHistoryPrototypeRejectsPresentRevisionClaimedByAnotherDocumentButPreservesAbsentRevision() {
         val original = cut()

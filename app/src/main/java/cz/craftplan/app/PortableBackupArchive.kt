@@ -72,6 +72,12 @@ internal data class BackupCopyOperation(
     val retiredTargetIds: Set<String> = emptySet(),
 )
 
+/** Detached evidence is not part of a BackupCut that a workspace writer can replay. */
+internal data class BackupWithImportedHistory(
+    val cut: BackupCut,
+    val history: List<ImportedCopyHistoryEvidence>,
+)
+
 internal object PortableBackupArchive {
     private const val MAGIC = 0x4350424B // CPBK
     private const val LEGACY_FORMAT = 1
@@ -79,6 +85,9 @@ internal object PortableBackupArchive {
     private const val PHOTO_TRASH_FORMAT = 3
     private const val ORGANIZATION_TRASH_FORMAT = 4
     private const val RETIRED_COPY_TARGET_FORMAT = 5
+    private const val IMPORTED_HISTORY_FORMAT = 6
+    private const val MAX_HISTORY_BUNDLES = 256
+    private const val MAX_HISTORY_BYTES = 4 * 1024 * 1024
     private const val SCOPE_FULL = 0
     private const val SCOPE_WITHOUT_TRASH = 1
     private const val MAX_COPY_INTENT_BYTES = 512 * 1024
@@ -115,6 +124,24 @@ internal object PortableBackupArchive {
     ): BackupCut = readWithDirectoryPolicy(file, PortableBackupArchivePolicy.ZIP64_CANDIDATE,
         stageMedia, allowOrganizationTrash = true, allowRetiredCopyTargets = true)
 
+    /** Codec-only full backup. Existing workspace publishers are not enabled for V6. */
+    internal fun writeImportedHistoryCandidate(
+        output: File, backup: BackupWithImportedHistory, media: (StoredPhoto) -> ByteArray,
+    ) = writeWithPolicy(output, backup.cut, PortableBackupArchivePolicy.ZIP64_CANDIDATE,
+        media = media, allowOrganizationTrash = true, allowRetiredCopyTargets = true,
+        importedHistory = backup.history)
+
+    internal fun readImportedHistoryCandidate(
+        file: File,
+        stageMedia: (StoredPhoto, ByteArray) -> Unit = { _, _ -> },
+    ): BackupWithImportedHistory {
+        var history = emptyList<ImportedCopyHistoryEvidence>()
+        val cut = readWithDirectoryPolicy(file, PortableBackupArchivePolicy.ZIP64_CANDIDATE,
+            stageMedia, allowOrganizationTrash = true, allowRetiredCopyTargets = true,
+            onImportedHistory = { history = it })
+        return BackupWithImportedHistory(cut, history)
+    }
+
     internal fun writeOrganizationTrashCandidateForExport(
         output: File, cut: BackupCut, beforeWrite: (Long) -> Unit, checkpoint: () -> Unit,
         beforeMedia: (Long) -> Unit, media: (StoredPhoto) -> ByteArray,
@@ -150,13 +177,15 @@ internal object PortableBackupArchive {
         beforeMedia: (Long) -> Unit = {},
         allowOrganizationTrash: Boolean = false,
         allowRetiredCopyTargets: Boolean = false,
+        importedHistory: List<ImportedCopyHistoryEvidence> = emptyList(),
     ) {
         checkpoint()
         rejectUnless(allowRetiredCopyTargets || cut.copyOperations.none { it.retiredTargetIds.isNotEmpty() },
             "Copy retirement metadata requires candidate support")
         rejectUnless(allowOrganizationTrash || cut.organizationTrash.isEmpty(), "Unsupported organization Trash")
         val photos = verifyManifest(cut)
-        val manifest = encode(cut)
+        verifyImportedHistory(cut, importedHistory)
+        val manifest = encode(cut, importedHistory)
         rejectUnless(output.isFile && output.length() == 0L, "Expected empty private stage")
         beforeWrite(policy.checkedWriteUpperBound(photos.sumOf { it.size.toLong() }, manifest.size, photos.size))
         checkpoint()
@@ -179,7 +208,8 @@ internal object PortableBackupArchive {
         }
         // Verify the exact finalized file, not just the input records.
         readWithDirectoryPolicy(output, policy, { _, _ -> }, checkpoint = checkpoint,
-            allowOrganizationTrash = allowOrganizationTrash, allowRetiredCopyTargets = allowRetiredCopyTargets)
+            allowOrganizationTrash = allowOrganizationTrash, allowRetiredCopyTargets = allowRetiredCopyTargets,
+            onImportedHistory = if (importedHistory.isEmpty()) null else { _ -> })
     }
 
     /** Reads and verifies the entire archive. The callback may only stage into a
@@ -230,6 +260,7 @@ internal object PortableBackupArchive {
         allowOrganizationTrash: Boolean = false,
         allowRetiredCopyTargets: Boolean = false,
         beforeMedia: (BackupCut) -> Unit = {},
+        onImportedHistory: ((List<ImportedCopyHistoryEvidence>) -> Unit)? = null,
     ): BackupCut {
         try {
             checkpoint()
@@ -248,8 +279,10 @@ internal object PortableBackupArchive {
                 val manifestBytes = zip.readExact(manifest, MAX_MANIFEST_BYTES)
                 val claimedDigest = zip.readExact(digest, 64).toString(Charsets.US_ASCII)
                 rejectUnless(sha256(manifestBytes) == claimedDigest, "Manifest digest differs")
-                val cut = decode(manifestBytes, allowOrganizationTrash, allowRetiredCopyTargets)
+                val (cut, history) = decode(manifestBytes, allowOrganizationTrash, allowRetiredCopyTargets,
+                    allowImportedHistory = onImportedHistory != null)
                 val photos = verifyManifest(cut)
+                verifyImportedHistory(cut, history)
                 rejectUnless(byName.keys == (photos.map(::path) + HEADER + MANIFEST_DIGEST).toSet(), "ZIP entries do not match manifest")
                 val mediaBytes = photos.sumOf { it.size.toLong() }
                 rejectUnless(mediaBytes <= policy.maxBytes, "Archive size limit")
@@ -264,6 +297,7 @@ internal object PortableBackupArchive {
                     stageMedia(photo, bytes)
                 }
                 checkpoint()
+                onImportedHistory?.invoke(history)
                 return cut
             }
         } catch (error: InvalidPortableBackup) {
@@ -433,10 +467,49 @@ internal object PortableBackupArchive {
         }
     }
 
-    private fun encode(cut: BackupCut): ByteArray = BoundedManifest().apply {
+    private fun verifyImportedHistory(cut: BackupCut, history: List<ImportedCopyHistoryEvidence>) {
+        if (history.isEmpty()) return
+        rejectUnless(cut.includesTrash, "Detached history requires a full cut")
+        rejectUnless(history.size <= MAX_HISTORY_BUNDLES, "Too many imported history bundles")
+        val documents = cut.documents.associateBy { it.head.documentId }
+        val nodes = cut.nodes.mapTo(hashSetOf()) { it.id }
+        val revisions = cut.documents.flatMap { it.revisions }.associateBy { it.revisionId }
+        val nativeTargets = cut.copyOperations.flatMap { it.receipt.origins }.mapTo(hashSetOf()) { it.targetId }
+        val imports = hashSetOf<UUID>()
+        val historyTargets = hashSetOf<String>()
+        for (bundle in history) {
+            rejectUnless(imports.add(bundle.importOperation), "Repeated history bundle")
+            for (record in bundle.audit) {
+                record.localDestinationId?.let {
+                    rejectUnless(it in nodes, "Detached history destination is missing")
+                }
+                for (link in record.links) {
+                    link.localTargetId?.let {
+                        rejectUnless(historyTargets.add(it) && it !in nativeTargets,
+                            "Conflicting history target")
+                        val retired = it in bundle.locallyRetiredTargets
+                        rejectUnless(if (retired) it !in documents && it !in nodes && it !in revisions
+                            else it in documents, "Detached history target state differs")
+                    }
+                    link.localSourceId?.let {
+                        rejectUnless(it in documents, "Detached history source is missing")
+                    }
+                    link.localSourceRevisionId?.let {
+                        rejectUnless(revisions[it]?.documentId == link.localSourceId && link.localSourceId != null,
+                            "Detached history source revision belongs to another photo")
+                    }
+                }
+            }
+        }
+    }
+
+    private fun encode(
+        cut: BackupCut, importedHistory: List<ImportedCopyHistoryEvidence>,
+    ): ByteArray = BoundedManifest().apply {
         DataOutputStream(this).use { d ->
             d.writeInt(MAGIC)
             val format = when {
+                importedHistory.isNotEmpty() -> IMPORTED_HISTORY_FORMAT
                 cut.copyOperations.any { it.retiredTargetIds.isNotEmpty() } -> RETIRED_COPY_TARGET_FORMAT
                 cut.organizationTrash.isNotEmpty() -> ORGANIZATION_TRASH_FORMAT
                 cut.trashEntries.isNotEmpty() -> PHOTO_TRASH_FORMAT
@@ -497,14 +570,32 @@ internal object PortableBackupArchive {
                     d.writeLong(marker.trashedAt)
                 }
             }
+            if (format >= IMPORTED_HISTORY_FORMAT) {
+                d.writeInt(importedHistory.size)
+                var remaining = MAX_HISTORY_BYTES
+                for (bundle in importedHistory) {
+                    val encoded = ImportedCopyHistoryCodec.encode(bundle)
+                    rejectUnless(encoded.size <= remaining, "Imported history budget exceeded")
+                    remaining -= encoded.size
+                    d.writeLong(bundle.importOperation.mostSignificantBits)
+                    d.writeLong(bundle.importOperation.leastSignificantBits)
+                    d.writeUTF(bundle.archiveSha256)
+                    d.writeInt(encoded.size)
+                    d.write(encoded)
+                }
+            }
         }
     }.toByteArray().also { rejectUnless(it.size <= MAX_MANIFEST_BYTES, "Manifest size limit") }
 
-    private fun decode(bytes: ByteArray, allowOrganizationTrash: Boolean, allowRetiredCopyTargets: Boolean): BackupCut =
+    private fun decode(
+        bytes: ByteArray, allowOrganizationTrash: Boolean, allowRetiredCopyTargets: Boolean,
+        allowImportedHistory: Boolean,
+    ): BackupWithImportedHistory =
         DataInputStream(ByteArrayInputStream(bytes)).use { d ->
         rejectUnless(d.readInt() == MAGIC, "Unsupported backup format")
         val format = d.readInt()
         val maximum = when {
+            allowImportedHistory -> IMPORTED_HISTORY_FORMAT
             allowRetiredCopyTargets -> RETIRED_COPY_TARGET_FORMAT
             allowOrganizationTrash -> ORGANIZATION_TRASH_FORMAT
             else -> PHOTO_TRASH_FORMAT
@@ -596,8 +687,24 @@ internal object PortableBackupArchive {
             }
             List(n) { OrganizationTrashMarker(d.readUTF(), d.readUTF(), d.readUTF(), d.readLong()) }
         }
+        val history = if (format < IMPORTED_HISTORY_FORMAT) emptyList() else {
+            var remaining = MAX_HISTORY_BYTES
+            val n = d.count(MAX_HISTORY_BUNDLES)
+            rejectUnless(n > 0 && includesTrash, "Empty or projected imported history")
+            List(n) {
+                val operation = UUID(d.readLong(), d.readLong())
+                val archiveSha = d.readUTF()
+                val size = d.count(remaining)
+                rejectUnless(size > 0 && size <= d.available(), "Invalid imported history size")
+                remaining -= size
+                ImportedCopyHistoryCodec.decode(d.readNBytes(size), operation, archiveSha)
+            }
+        }
         rejectUnless(d.read() == -1, "Unexpected manifest bytes")
-        BackupCut(backupId, snapshotCutId, nodes, documents, operations, trash, includesTrash, organizationTrash)
+        BackupWithImportedHistory(
+            BackupCut(backupId, snapshotCutId, nodes, documents, operations, trash, includesTrash, organizationTrash),
+            history,
+        )
     }
 
     private const val CLASSIC_ZIP_END_BYTES = 22L
