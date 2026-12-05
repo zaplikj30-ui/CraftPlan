@@ -3545,14 +3545,35 @@ class StorageRuntimeQaTest {
         val id = PhotoId(UUID.randomUUID().toString())
         val saved = target.seedV2Photo(id)
         val useTouch = InstrumentationRegistry.getArguments().getString("craftplanCopyTouchQa") == "true"
+        val treeCase = InstrumentationRegistry.getArguments().getString("craftplanOrganizationTrashCopyQa") == "true"
+        check(!treeCase || useTouch)
         val checkpoint = PortableBackupCopyAttempt(root, ::syncPrivateDirectory)
         val operation = UUID.randomUUID()
         File(root, "expected").writeText(listOf(id.name, saved.targetId,
             if (useTouch) "touch" else operation.toString()).joinToString("\n"))
         syncPrivateDirectory(root)
         target.withDatabase { db ->
-            val (organization, imports) = target.organizedImports(db)
-            val backup = target.backupStore(db, imports, publication = { point ->
+            val (organization, imports) = target.organizedImports(db, guardTreeTrash = treeCase)
+            if (treeCase) {
+                val (_, job) = organization.createJobWithCustomer(UUID.randomUUID().toString(),
+                    listOf("Cvičný restart", "", ""), UUID.randomUUID().toString(), "Cvičná zakázka", "", "")
+                val folder = organization.create(UUID.randomUUID().toString(), OrganizationKind.FOLDER, job.id,
+                    "Cvičná podsložka", "", "")
+                organization.moveConfirmedPhotos(mapOf(id to null), folder.id)
+                val tree = OrganizationTreeTrashStore(RoomDocumentTransactions(db), db.organization(),
+                    db.organizationTreeTrash(), db.photoCopies(), db.photoTrash(),
+                    { !imports.hasBackupDrafts() }, { syncPrivateDirectory(target.backupDirectoryForTest()) })
+                val markers = listOf(tree.put(folder, UUID.randomUUID(), 1), tree.put(job, UUID.randomUUID(), 2))
+                File(root, "expected-tree").outputStream().use { out ->
+                    out.write(markers.joinToString("\n") {
+                        listOf(it.rootId, it.originalParentId, it.token, it.trashedAt.toString()).joinToString(" ")
+                    }.toByteArray())
+                    out.fd.sync()
+                }
+                syncPrivateDirectory(root)
+            }
+            val backup = target.backupStore(db, imports, organizationTrashCopyFixture = treeCase,
+                publication = { point ->
                 val expected = if (phase == "before") PortableBackupStore.CandidatePublicationPoint.AFTER_MEDIA_RENAME
                     else PortableBackupStore.CandidatePublicationPoint.AFTER_DATABASE_COMMIT
                 if (point == expected) {
@@ -3569,13 +3590,14 @@ class StorageRuntimeQaTest {
                     error("Process kill did not terminate the isolated test runner")
                 }
             })
-            val zip = backup.exportZip64CandidateToPrivateStage()
+            val zip = if (treeCase) backup.exportOrganizationTrashCandidateToPrivateStage()
+                else backup.exportZip64CandidateToPrivateStage()
             val fixtureZip = File(root, "fixture.zip")
             check(zip.renameTo(fixtureZip))
             if (useTouch) {
                 val storage = DocumentStorage(target.repository(db), imports, organization, backup,
                     backupStartup = PortableBackupStartup { backup.reconcileZip64CandidatePublication() })
-                exerciseWideBackupCopyTouch(storage, checkpoint, fixtureZip) {
+                exerciseWideBackupCopyTouch(storage, checkpoint, fixtureZip, expectedTreeTrash = treeCase) {
                     error("Import result became visible before the expected process crash")
                 }
             } else {
@@ -3593,6 +3615,13 @@ class StorageRuntimeQaTest {
         val inst = InstrumentationRegistry.getInstrumentation()
         val target = Fixture(inst.targetContext, inst.context, File(root, "target"))
         try {
+            val treeCase = InstrumentationRegistry.getArguments().getString("craftplanOrganizationTrashCopyQa") == "true"
+            val expectedTree = File(root, "expected-tree")
+            assertEquals(treeCase, expectedTree.isFile)
+            val originalMarkers = if (!treeCase) emptyList() else expectedTree.readLines().map { line ->
+                val (rootId, parentId, token, trashedAt) = line.split(' ')
+                OrganizationTrashMarker(rootId, parentId, token, trashedAt.toLong())
+            }
             val (writtenPhase, previousPid) = File(root, "kill-ready").readText().split(" ")
             assertEquals(phase, writtenPhase)
             assertNotEquals(previousPid.toInt(), android.os.Process.myPid())
@@ -3615,45 +3644,73 @@ class StorageRuntimeQaTest {
             assertTrue(copyFile.isFile)
             val committed = phase == "after"
             target.withDatabase { db ->
-                val (organization, imports) = target.organizedImports(db)
-                val backup = target.backupStore(db, imports)
+                val (organization, imports) = target.organizedImports(db, guardTreeTrash = treeCase)
+                val backup = target.backupStore(db, imports, organizationTrashCopyFixture = treeCase)
+                suspend fun verifyVisibleState() {
+                    if (treeCase) {
+                        val markers = db.organizationTreeTrash().all()
+                        assertTrue(markers.containsAll(originalMarkers))
+                        assertEquals(if (committed) 4 else 2, markers.size)
+                        assertEquals(if (committed) 6 else 3, db.organization().nodes().size)
+                        assertTrue(imports.list().confirmed.isEmpty())
+                        assertEquals(originalMarkers.first().rootId, organization.placement(old))
+                    } else {
+                        assertEquals(if (committed) setOf(old, copy) else setOf(old), imports.list().confirmed.toSet())
+                    }
+                }
                 assertEquals(committed, db.photoImports().exists(copy.name))
                 val startup = PortableBackupStartup { backup.reconcileZip64CandidatePublication() }
                 if (useTouch) {
                     val storage = DocumentStorage(target.repository(db), imports, organization, backup,
                         backupStartup = startup)
-                    exerciseWideBackupCopyTouch(storage, checkpoint, archive = null, restartedWithCommit = committed) {
+                    exerciseWideBackupCopyTouch(storage, checkpoint, archive = null, restartedWithCommit = committed,
+                        expectedTreeTrash = treeCase) {
                         assertNull(journal.read())
-                        assertEquals(if (committed) setOf(old, copy) else setOf(old),
-                            imports.list().confirmed.toSet())
+                        verifyVisibleState()
                         assertEquals(committed, backup.findZip64CopyReceipt(operation) != null)
                     }
                     assertNull(checkpoint.read())
                 } else startup.ensureReady()
                 assertNull(journal.read())
                 assertEquals(committed, copyFile.isFile)
-                assertEquals(if (committed) setOf(old, copy) else setOf(old), imports.list().confirmed.toSet())
-                val original = imports.open(old)
-                assertEquals(originalRevision, original.version.revisionId)
-                assertEquals(record.sha256, sha256(original.photoBytes))
+                verifyVisibleState()
+                val originalHead = checkNotNull(db.documents().head(old.name))
+                assertEquals(originalRevision, originalHead.revisionId)
+                val original = SnapshotCodec.decode(checkNotNull(db.documents().revision(originalRevision)).snapshot)
+                assertEquals(record.sha256, sha256(File(target.backupDirectoryForTest(),
+                    original.photo.mediaFileName()).readBytes()))
                 val receipt = backup.findZip64CopyReceipt(operation)
                 assertEquals(committed, receipt != null)
                 if (committed) {
-                    assertEquals(BackupCopyReceipt(operation.toString(), archiveHash, 1, 0), receipt)
+                    assertEquals(BackupCopyReceipt(operation.toString(), archiveHash, 1, if (treeCase) 3 else 0), receipt)
                     if (!useTouch) assertEquals(receipt, backup.publishZip64CopyCandidate(operation,
                         backup.prepareZip64CopyCandidate { archive.inputStream() }))
-                    assertEquals(setOf(old, copy), imports.list().confirmed.toSet())
+                    if (treeCase) {
+                        val tree = OrganizationTreeTrashStore(RoomDocumentTransactions(db), db.organization(),
+                            db.organizationTreeTrash(), db.photoCopies(), db.photoTrash(),
+                            { !imports.hasBackupDrafts() }, { syncPrivateDirectory(target.backupDirectoryForTest()) })
+                        val incoming = tree.entries() - originalMarkers.toSet()
+                        val incomingJob = incoming.single { it.trashedAt == 2L }
+                        val incomingFolder = incoming.single { it.trashedAt == 1L }
+                        assertEquals(incomingJob.rootId, incomingFolder.originalParentId)
+                        assertEquals(incomingFolder.rootId, organization.placement(copy))
+                        tree.restore(incomingJob)
+                        assertTrue(imports.list().confirmed.isEmpty())
+                        tree.restore(incomingFolder)
+                        assertEquals(listOf(copy), imports.list().confirmed)
+                        assertEquals(originalMarkers, tree.entries())
+                    } else assertEquals(setOf(old, copy), imports.list().confirmed.toSet())
                     val reopened = imports.open(copy)
-                    assertArrayEquals(original.photoBytes, reopened.photoBytes)
-                    assertEquals(original.snapshot.dimensions.single().measurement,
-                        reopened.snapshot.dimensions.single().measurement)
-                    assertNotEquals(original.snapshot.dimensions.single().id, reopened.snapshot.dimensions.single().id)
+                    assertArrayEquals(File(target.backupDirectoryForTest(), original.photo.mediaFileName()).readBytes(),
+                        reopened.photoBytes)
+                    assertEquals(original.dimensions.single().measurement, reopened.snapshot.dimensions.single().measurement)
+                    assertNotEquals(original.dimensions.single().id, reopened.snapshot.dimensions.single().id)
                 }
                 backup.reconcileZip64CandidatePublication()
                 assertNull(journal.read())
             }
             assertEquals(archiveHash, sha256(archive.readBytes()))
-            println("CRAFTPLAN_COPY_KILL_OK phase=$phase touch=$useTouch producer=$previousPid verifier=${android.os.Process.myPid()}")
+            println("CRAFTPLAN_COPY_KILL_OK phase=$phase touch=$useTouch producer=$previousPid verifier=${android.os.Process.myPid()} tree=$treeCase")
         } finally {
             check(root.deleteRecursively())
         }

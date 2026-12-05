@@ -4,6 +4,12 @@
 
 **[Mapa závazků a dalších kroků M2–M5](docs/CRAFTPLAN_MAPA_ZAVAZKU.md)** propojuje hlavní plán, katalog požadavků, schválené UX a skutečné ověření. Je to rozcestník, nikoli nový rozsah vývoje.
 
+### M2: import vnořeného Koše po skutečném restartu aplikace
+
+**PASS 5. 12. 2026: 2/2 na izolovaném SM-X936B, testovací obrazovka nad stejným odděleným cvičným úložištěm.** Dotykový import cvičné zakázky, samostatně vyhozené podsložky a jedné fotky s kótou byl skutečně přerušen. **Před commitem** (14225 → 14428, 2,755 s verifikace) po novém spuštění byly pouze původní tři uzly a dvě značky Koše, nové médium se uklidilo a výsledek uvedl, že se kopie neuložila. **Po commitu** (14534 → 14682, 2,502 s) obrazovka ukázala jeden dříve dokončený import; obě nové položky zůstaly v Koši. Vrácení zakázky nevrátilo podsložku. Až po samostatném vrácení podsložky se objevila jedna nová fotografie s přesnou kótou, správnou polohou a nezměněnými bajty. Původní kóta zůstala v původní revizi, původní Koš nezměněný, žádné automatické opakování importu.
+
+Původní testovací APK `53353a3e0fbbbb6a7264700dd1283773d9ca235e5ffea7f6895df9dba4dc4cc3`, nový striktní offline runner `e3f965cb02ba6e76abf934cb23163576ce0616021b56c96410a967a3d895cd7b`. Běžná aplikace nezměněna. **Mimo ověření:** výpadek napájení, druhé zařízení, import záloh s historií Galerie a distribuce. Import historie dřívějších kopií zůstává další samostatnou bránou.
+
 ### M2: Koš zakázek na obrazovce „Importovat jako kopii“
 
 **PASS 5. 12. 2026: 69/69 striktních JVM, striktní QA APK a runner, 3/3 scénáře na izolovaném SM-X936B (8,930 s).** Z testovacího Domů se prošlo přes Zálohování a obnovu a skutečný systémový výběr k potvrzení. Náhled odlišil celkové počty od počtů v Koši včetně fotky a podsložky skrytých pod vyhozenou zakázkou. Dotyk přidal právě jednu samostatnou kopii, která zůstala v Koši; po ručním vrácení se shodla fotografie, přesná kóta a vazba. Původní zakázka zůstala skrytá. Zvlášť ověřeno, že rozpracované trvalé mazání ve stejné Room (syntetický nedokončený doklad vložený až po přípravě) zablokuje zápis ještě před médii a bez přidání záznamu. Test neprovedl žádný trvalý výmaz.
