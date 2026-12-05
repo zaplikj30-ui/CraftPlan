@@ -50,6 +50,7 @@ internal fun OrganizationHome(
     onCapture: () -> Unit, onBuiltInCapture: () -> Unit, onCameraSeries: (PhotoCamera) -> Unit,
     onStopCameraWait: () -> Unit,
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     LaunchedEffect(state) { state.refreshOrganization() }
     val nodes = state.organizationNodes
     val current = nodes?.firstOrNull { it.id == state.organizationNodeId }
@@ -404,6 +405,13 @@ internal fun OrganizationHome(
                             onClick = { menu = false; state.clearOrganizationTrashMessage(); trashDialog = true })
                         DropdownMenuItem(text = { Text(stringResource(R.string.editor_settings)) },
                             onClick = { menu = false; settings = true })
+                        if (context.wideBackupEnabled()) {
+                            DropdownMenuItem(text = { Text(stringResource(R.string.trash_practice_title)) },
+                                onClick = {
+                                    menu = false
+                                    context.startActivity(android.content.Intent(context, TrashPracticeActivity::class.java))
+                                })
+                        }
                         if (BuildConfig.ENABLE_STRESS_TOOLS) {
                             DropdownMenuItem(text = { Text(stringResource(R.string.home_tools_open)) },
                                 onClick = { menu = false; tools = !tools })

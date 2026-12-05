@@ -98,7 +98,7 @@ internal interface TrashPhotoRetirementDao {
     suspend fun groupNodes(operation: String): List<TrashNodeRetirement>
 
     @Query("""SELECT DISTINCT batchOperation FROM trash_photo_retirement
-        WHERE batchOperation IS NOT NULL AND cleanupPhase IS NOT 2 ORDER BY batchOperation""")
+        WHERE batchOperation IS NOT NULL AND cleanupPhase IS NOT $TRASH_MEDIA_COMPLETE ORDER BY batchOperation""")
     suspend fun pendingGroupOperations(): List<String>
 
     @Insert
@@ -136,15 +136,25 @@ internal class TrashPhotoRetirementQa private constructor(
     val afterDurableCommit: () -> Unit,
     val afterMediaUnlink: () -> Unit,
     private val cache: File,
+    private val practice: File? = null,
 ) {
     /** Restrict even a mistaken QA caller to its private temporary fixture. */
     fun checkFixtureDirectory(directory: File) {
         val root = directory.canonicalFile
-        check(root.parentFile == cache && root.name.startsWith("storage-qa-") &&
-            Files.isDirectory(directory.toPath(), NOFOLLOW_LINKS))
+        val approved = if (practice != null) root == practice
+            else root.parentFile == cache && root.name.startsWith("storage-qa-")
+        check(approved && Files.isDirectory(directory.toPath(), NOFOLLOW_LINKS))
     }
 
     companion object {
+        const val PRACTICE_DIRECTORY = "craftplan-trash-practice-v1"
+
+        fun forPractice(context: Context, editors: TrashEditorAccess): TrashPhotoRetirementQa {
+            check(context.wideBackupEnabled())
+            val directory = File(context.noBackupFilesDir.canonicalFile, PRACTICE_DIRECTORY)
+            return TrashPhotoRetirementQa(editors, {}, {}, context.cacheDir.canonicalFile, directory)
+        }
+
         fun forFixture(context: Context, editors: TrashEditorAccess,
             afterDurableCommit: () -> Unit = {}, afterMediaUnlink: () -> Unit = {}): TrashPhotoRetirementQa {
             check(context.wideBackupEnabled())

@@ -4,6 +4,14 @@
 
 **[Mapa závazků a dalších kroků M2–M5](docs/CRAFTPLAN_MAPA_ZAVAZKU.md)** propojuje hlavní plán, katalog požadavků, schválené UX a skutečné ověření. Je to rozcestník, nikoli nový rozsah vývoje.
 
+### M2: Cvičný Koš otevřený z běžného startu CraftPlan M2 (test)
+
+**PASS 5. 12. 2026: 84 cílených JVM testů bez chyb, selhání či přeskočení; 5/5 cílených zkoušek na fyzickém SM-X936B (17,668 s).** Test použil skutečný launcher a nabídku ☰ → Cvičný Koš, bez injektování jiné obrazovky. Přidal vestavěný vzorek, odložil a obnovil cvičnou zakázku, znovu ji odložil, ověřil přesný náhled (1 zakázka, 1 fotografie), návrat bez změny a pak explicitní trvalý výmaz. Prošly také předchozí izolované testy obou dotykových cest, atomického rollbacku a výměny či nepřítomnosti souboru.
+
+Obrazovka je neexportovaná, jen v M2 test balíčku. Neukládá test do normální databáze nebo médií, nečte preference organizace/zálohy a nenabízí cizí import, foťák ani sdílení. Jediným zdrojem je ověřený vestavěný snímek. Nové ověření odmítá symbolický odkaz na databázi či pomocný DB soubor, ale rozlišuje systémový alias rodičovské Android cesty; první neúspěšný běh zachytil příliš přísnou kontrolu tohoto aliasu, finální běh prošel. Dokončený a ověřitelný rozpracovaný cvičný vstup má stabilní identitu pro pozdější potvrzení. Automatické mazání podle stáří v cvičném režimu není aktivní.
+
+QA APK `e5736d9291b0306d84d170af22b4c08ded6ea8d9a15b0de89dfed8cbc128f974`, runner `2054b0fa9b0fb90b39bc0c487bd0416a8808b6e018500457e4897ecce8335d8c`. Běžný CraftPlan na tabletu beze změny. **NOT RUN:** nasazení do běžného pracovního prostoru, úplná obnova přerušená před vznikem ověřitelného cvičného snímku, fyzický výpadek napájení. Cvičný Koš není povolením zapnout trvalý výmaz skutečných zakázek. Pro dokončení M2 před takovou aktivací odděleně ověřit běžný start a upgrade, ochranu souběžných zapisovačů a realistickou velikost pracovního prostoru, obnovu na dalším zařízení a zachování dat z M1.
+
 ### M2: potvrzení trvalého výmazu přímo v Koši (jen izolovaná QA fixture)
 
 **PASS 5. 12. 2026: 83 cílených JVM testů bez chyb, selhání či přeskočení; 5/5 zkoušek na fyzickém SM-X936B (19,407 s) a 2/2 obnovy po skutečném přerušení testovacího procesu.** Běžný návrat z náhledu ponechal vybranou zakázku i fotky v Koši. Výslovný stisk „Trvale smazat“ vyřadil jen potvrzenou zakázku a dva cvičné snímky včetně jejich kót; vedlejší zakázka zůstala v Koši. Nesouhlasící výběr nebo procesové potvrzení z jiného rozsahu odmítne stejná databáze před zápisem, stávající doklady se při opakování znovu nevytvoří. Do dokončení fyzického úklidu UI výmaz neprohlásí za hotový.

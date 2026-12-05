@@ -5,4 +5,7 @@
         <package android:name="com.android.documentsui" />
         <package android:name="com.google.android.documentsui" />
     </queries>
+    <application>
+        <activity android:name=".TrashPracticeActivity" android:exported="false" />
+    </application>
 </manifest>

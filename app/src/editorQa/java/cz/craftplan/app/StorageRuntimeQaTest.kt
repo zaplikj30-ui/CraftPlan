@@ -30,6 +30,9 @@ import org.junit.Test
 
 class StorageRuntimeQaTest {
     @Test
+    fun isolatedTrashPracticeCanBeOpenedFromNormalMainMenu() = exerciseTrashPracticeFromNormalEntry()
+
+    @Test
     fun failedPublicationRollsBackAndReopenedDatabaseRetriesExactlyOnce() = isolated {
         val (confirmed, pending) = withDatabase { db ->
             val repo = repository(db)

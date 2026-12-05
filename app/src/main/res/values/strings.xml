@@ -499,4 +499,14 @@
     <string name="organization_trash_purge_pending">Položky byly odebrány z Koše. Smazání souborů zatím není potvrzené.</string>
     <string name="organization_trash_purge_complete">Vybrané položky byly trvale smazány.</string>
     <string name="organization_trash_purge_resume">Dokončit potvrzené mazání</string>
+    <string name="trash_practice_title">Cvičný Koš</string>
+    <string name="trash_practice_description">Tady jsou jen cvičné fotografie a zakázky. Skutečné zakázky ani jejich Koš se tu neotevírají.</string>
+    <string name="trash_practice_automatic_off">Automatické mazání podle stáří je vypnuté.</string>
+    <string name="trash_practice_add">Přidat cvičnou zakázku a fotky</string>
+    <string name="trash_practice_open_trash">Otevřít cvičný Koš</string>
+    <string name="trash_practice_move_job">Přesunout do Koše: %1$s</string>
+    <string name="trash_practice_move_photo">Přesunout do Koše: cvičná fotka %1$d</string>
+    <string name="trash_practice_customer">Cvičný zákazník</string>
+    <string name="trash_practice_job">Cvičná zakázka %1$s</string>
+    <string name="trash_practice_loading">Otevírám cvičný prostor…</string>
 </resources>

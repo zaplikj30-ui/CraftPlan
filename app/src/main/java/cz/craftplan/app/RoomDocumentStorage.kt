@@ -32,11 +32,32 @@ internal data class DocumentStorage(
     val trashEditorAccess: TrashEditorAccess = TrashEditorAccess(),
 )
 
-private fun openDocumentStorage(context: Context): DocumentStorage {
-    val privateDirectory = context.filesDir
+internal object TrashPracticeStorage {
+    private var storage: DocumentStorage? = null
+
+    @Synchronized
+    fun open(context: Context): DocumentStorage {
+        val app = context.applicationContext
+        check(app.wideBackupEnabled())
+        return storage ?: run {
+            val root = File(app.noBackupFilesDir.canonicalFile, TrashPhotoRetirementQa.PRACTICE_DIRECTORY)
+            val gate = TrashPhotoRetirementQa.forPractice(app, TrashEditorAccess())
+            if (!root.isDirectory) check(root.mkdir())
+            gate.checkFixtureDirectory(root)
+            openDocumentStorage(app, root, gate).also { storage = it }
+        }
+    }
+}
+
+private fun openDocumentStorage(
+    context: Context, privateDirectory: File = context.filesDir, practice: TrashPhotoRetirementQa? = null,
+): DocumentStorage {
     // Persist the directory entry as well, should Android have just created filesDir.
     syncPrivateDirectory(checkNotNull(privateDirectory.parentFile))
-    val database = openDocumentDatabase(context, File(privateDirectory, "m1-documents.db"))
+    val databaseName = if (practice == null) "m1-documents.db" else "documents.db"
+    val dbFile = File(privateDirectory, databaseName)
+    if (practice != null) rejectTrashFixtureDatabaseLinks(dbFile)
+    val database = openDocumentDatabase(context, dbFile)
     val transactions = RoomDocumentTransactions(database)
     val sync = ::syncPrivateDirectory
     val rename: (File, File) -> Unit = { staged, final ->
@@ -66,32 +87,35 @@ private fun openDocumentStorage(context: Context): DocumentStorage {
         { !imports.hasBackupDrafts() },
         scratchDirectory = { backupScratch.directory },
         publicationJournalDirectory = File(privateDirectory, PortableBackupScratch.DIRECTORY_NAME),
+        trashRetirementQa = practice,
     ) { photo, bytes ->
         val candidate = ImportCandidate(photo.id, photo.sha256)
         val admitted = if (photo.mimeType == PhotoMediaFormat.JPEG.mime) previewJpeg(candidate, bytes, photo)
             else previewStaticImport(candidate, bytes, photo)
         admitted.bitmap.recycle()
     }
-    val media = OrganizationPhotoCopyMedia(privateDirectory, sync, rename)
-    val journal = RoomPhotoCopyStore(transactions, database.organization(), database.photoImports(),
-        database.photoCopies(), database.photoTrash(), media::prepare, { sync(privateDirectory) }, media::discardUnpublished,
-        database.organizationTreeTrash())
-    val pendingCopy = context.getSharedPreferences("m2_copy_confirmation", Context.MODE_PRIVATE)
-    val copies = OrganizationCopySession(journal, object : OrganizationCopyCheckpoint {
-        override fun read(): UUID? = pendingCopy.getString("operation", null)?.let(UUID::fromString)
-        override fun write(id: UUID?) {
-            val edit = pendingCopy.edit()
-            if (id == null) edit.remove("operation") else edit.putString("operation", id.toString())
-            if (!edit.commit()) throw PhotoCopyCheckpointUnavailable()
+    val copies = if (practice == null) {
+        val media = OrganizationPhotoCopyMedia(privateDirectory, sync, rename)
+        val journal = RoomPhotoCopyStore(transactions, database.organization(), database.photoImports(),
+            database.photoCopies(), database.photoTrash(), media::prepare, { sync(privateDirectory) },
+            media::discardUnpublished, database.organizationTreeTrash())
+        val pendingCopy = context.getSharedPreferences("m2_copy_confirmation", Context.MODE_PRIVATE)
+        OrganizationCopySession(journal, object : OrganizationCopyCheckpoint {
+            override fun read(): UUID? = pendingCopy.getString("operation", null)?.let(UUID::fromString)
+            override fun write(id: UUID?) {
+                val edit = pendingCopy.edit()
+                if (id == null) edit.remove("operation") else edit.putString("operation", id.toString())
+                if (!edit.commit()) throw PhotoCopyCheckpointUnavailable()
+            }
+        }) { expected ->
+            val fresh = imports.list()
+            val confirmed = fresh.confirmed.toHashSet()
+            val needsRecovery = fresh.confirmedWithRecoverySources.toHashSet()
+            if (expected.any { (id, location) ->
+                id !in confirmed || id in needsRecovery || fresh.placements[id.name] != location
+            }) throw PhotoCopyConflict()
         }
-    }) { expected ->
-        val fresh = imports.list()
-        val confirmed = fresh.confirmed.toHashSet()
-        val needsRecovery = fresh.confirmedWithRecoverySources.toHashSet()
-        if (expected.any { (id, location) ->
-            id !in confirmed || id in needsRecovery || fresh.placements[id.name] != location
-        }) throw PhotoCopyConflict()
-    }
+    } else null
     val trash = PhotoTrashStore(transactions, database.organization(), database.photoTrash(),
         database.photoCopies(), database.organizationTreeTrash()) { sync(privateDirectory) }
     val backupStartup = if (context.wideBackupEnabled())
@@ -99,7 +123,8 @@ private fun openDocumentStorage(context: Context): DocumentStorage {
     val treeTrash = if (context.wideBackupEnabled()) OrganizationTreeTrashStore(transactions,
         database.organization(), database.organizationTreeTrash(), database.photoCopies(),
         database.photoTrash(), { !imports.hasBackupDrafts() }, { sync(privateDirectory) }) else null
-    return DocumentStorage(synthetic, imports, organization, backup, copies, trash, backupStartup, treeTrash)
+    return DocumentStorage(synthetic, imports, organization, backup, copies, trash, backupStartup, treeTrash,
+        practice?.editors ?: TrashEditorAccess())
 }
 
 internal fun openDocumentDatabase(context: Context, file: File): DocumentDatabase =
@@ -113,16 +138,29 @@ internal fun openDocumentDatabase(context: Context, file: File): DocumentDatabas
         .setQueryCoroutineContext(Dispatchers.IO)
         .build()
 
+internal fun rejectTrashFixtureDatabaseLinks(path: File) {
+    for (suffix in listOf("", "-journal", "-wal", "-shm")) {
+        val candidate = File(path.parentFile, path.name + suffix)
+        check(candidate.absoluteFile == candidate.canonicalFile &&
+            !java.nio.file.Files.isSymbolicLink(candidate.toPath()))
+    }
+}
+
 internal class RoomDocumentTransactions(private val database: DocumentDatabase) : DocumentTransactions {
     /** Receipt and document DAOs are derived from this one Room instance,
      * inside the same transaction. A caller cannot inject a different DAO. */
     suspend fun <T> writeTrashRetirement(
         fixtureDirectory: File, block: suspend DocumentDao.(TrashRetirementDaos) -> T,
-    ): T = writeChecked(File(fixtureDirectory, "documents.db").canonicalFile) {
-        block(this, TrashRetirementDaos(database.trashPhotoRetirement(), BackupCutDaos(
-            database.organization(), database.photoImports(), database.backupCatalog(), database.photoCopies(),
-            database.photoTrash(), database.organizationTreeTrash(),
-        )))
+    ): T {
+        val expected = File(fixtureDirectory.canonicalFile, "documents.db")
+        rejectTrashFixtureDatabaseLinks(expected)
+        return writeChecked(expected) {
+            rejectTrashFixtureDatabaseLinks(expected)
+            block(this, TrashRetirementDaos(database.trashPhotoRetirement(), BackupCutDaos(
+                database.organization(), database.photoImports(), database.backupCatalog(), database.photoCopies(),
+                database.photoTrash(), database.organizationTreeTrash(),
+            )))
+        }
     }
 
     suspend fun <T> readTrashRetirement(block: suspend TrashPhotoRetirementDao.() -> T): T =

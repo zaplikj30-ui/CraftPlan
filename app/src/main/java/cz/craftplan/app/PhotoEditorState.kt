@@ -34,6 +34,7 @@ internal class PhotoEditorState(
     private val documentStorageOverride: DocumentStorage? = null,
     private val productDiagnostics: ProductEditorDiagnosticSession = ProductEditorDiagnosticSession(),
     private val copyCheckpointOverride: PortableBackupCopyAttempt? = null,
+    private val trashPractice: Boolean = false,
 ) : AndroidViewModel(application) {
     // The ordinary Android ViewModel factory still uses this constructor.
     constructor(application: Application) : this(application, null)
@@ -86,8 +87,8 @@ internal class PhotoEditorState(
     private val storage get() = documentStorageOverride ?: AppDocumentStorage.get(getApplication())
     val portableBackup = PortableBackupUiState(
         application, viewModelScope, { checkNotNull(storage.backup) },
-        wideCandidate = application.wideBackupEnabled(),
-        hasCopyOption = application.wideBackupEnabled(),
+        wideCandidate = !trashPractice && application.wideBackupEnabled(),
+        hasCopyOption = !trashPractice && application.wideBackupEnabled(),
         copyCheckpointOverride = copyCheckpointOverride,
         startupGate = { storage.backupStartup },
         mayStart = {
@@ -433,6 +434,7 @@ internal class PhotoEditorState(
     enum class TrashPurgeOutcome { CHECK_AGAIN, FILES_PENDING, COMPLETE }
     var organizationTrashPurgeOutcome by mutableStateOf<TrashPurgeOutcome?>(null)
         private set
+    private var trashPurgePendingRefresh: Job? = null
     var organizationTrashHasPendingPurge by mutableStateOf(false)
         private set
     val canConfirmFixtureTrashPurge: Boolean
@@ -550,7 +552,8 @@ internal class PhotoEditorState(
     fun refreshFixtureTrashPurgePending() {
         val backup = storage.backup ?: return
         if (!canConfirmFixtureTrashPurge) return
-        viewModelScope.launch {
+        trashPurgePendingRefresh?.cancel()
+        trashPurgePendingRefresh = viewModelScope.launch {
             try {
                 organizationTrashHasPendingPurge = withContext(Dispatchers.IO) { backup.hasQaPendingTrashGroups() }
             } catch (error: CancellationException) {
