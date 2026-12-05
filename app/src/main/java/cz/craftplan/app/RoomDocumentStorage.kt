@@ -54,9 +54,14 @@ private fun openDocumentStorage(
 ): DocumentStorage {
     // Persist the directory entry as well, should Android have just created filesDir.
     syncPrivateDirectory(checkNotNull(privateDirectory.parentFile))
-    val databaseName = if (practice == null) "m1-documents.db" else "documents.db"
-    val dbFile = File(privateDirectory, databaseName)
-    if (practice != null) rejectTrashFixtureDatabaseLinks(dbFile)
+    val editors = practice?.editors ?: TrashEditorAccess()
+    // This is the ordinary workspace of the dedicated development APK,
+    // never that of the standard CraftPlan APK or a release candidate.
+    val retirement = practice ?: if (context.wideBackupEnabled()) {
+        TrashPhotoRetirementQa.forDevelopmentApp(context, editors)
+    } else null
+    val dbFile = retirement?.expectedDatabase(privateDirectory) ?: File(privateDirectory, "m1-documents.db")
+    if (retirement != null) rejectTrashFixtureDatabaseLinks(dbFile)
     val database = openDocumentDatabase(context, dbFile)
     val transactions = RoomDocumentTransactions(database)
     val sync = ::syncPrivateDirectory
@@ -87,7 +92,7 @@ private fun openDocumentStorage(
         { !imports.hasBackupDrafts() },
         scratchDirectory = { backupScratch.directory },
         publicationJournalDirectory = File(privateDirectory, PortableBackupScratch.DIRECTORY_NAME),
-        trashRetirementQa = practice,
+        trashRetirementQa = retirement,
     ) { photo, bytes ->
         val candidate = ImportCandidate(photo.id, photo.sha256)
         val admitted = if (photo.mimeType == PhotoMediaFormat.JPEG.mime) previewJpeg(candidate, bytes, photo)
@@ -124,7 +129,7 @@ private fun openDocumentStorage(
         database.organization(), database.organizationTreeTrash(), database.photoCopies(),
         database.photoTrash(), { !imports.hasBackupDrafts() }, { sync(privateDirectory) }) else null
     return DocumentStorage(synthetic, imports, organization, backup, copies, trash, backupStartup, treeTrash,
-        practice?.editors ?: TrashEditorAccess())
+        editors)
 }
 
 internal fun openDocumentDatabase(context: Context, file: File): DocumentDatabase =
@@ -150,9 +155,8 @@ internal class RoomDocumentTransactions(private val database: DocumentDatabase) 
     /** Receipt and document DAOs are derived from this one Room instance,
      * inside the same transaction. A caller cannot inject a different DAO. */
     suspend fun <T> writeTrashRetirement(
-        fixtureDirectory: File, block: suspend DocumentDao.(TrashRetirementDaos) -> T,
+        expected: File, block: suspend DocumentDao.(TrashRetirementDaos) -> T,
     ): T {
-        val expected = File(fixtureDirectory.canonicalFile, "documents.db")
         rejectTrashFixtureDatabaseLinks(expected)
         return writeChecked(expected) {
             rejectTrashFixtureDatabaseLinks(expected)

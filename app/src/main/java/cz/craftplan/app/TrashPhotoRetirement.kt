@@ -137,13 +137,23 @@ internal class TrashPhotoRetirementQa private constructor(
     val afterMediaUnlink: () -> Unit,
     private val cache: File,
     private val practice: File? = null,
+    private val developmentFiles: File? = null,
 ) {
     /** Restrict even a mistaken QA caller to its private temporary fixture. */
     fun checkFixtureDirectory(directory: File) {
         val root = directory.canonicalFile
-        val approved = if (practice != null) root == practice
-            else root.parentFile == cache && root.name.startsWith("storage-qa-")
+        val approved = when {
+            developmentFiles != null -> root == developmentFiles
+            practice != null -> root == practice
+            else -> root.parentFile == cache && root.name.startsWith("storage-qa-")
+        }
         check(approved && Files.isDirectory(directory.toPath(), NOFOLLOW_LINKS))
+    }
+
+    fun expectedDatabase(directory: File): File {
+        checkFixtureDirectory(directory)
+        val name = if (developmentFiles == null) "documents.db" else "m1-documents.db"
+        return File(directory.canonicalFile, name)
     }
 
     companion object {
@@ -153,6 +163,12 @@ internal class TrashPhotoRetirementQa private constructor(
             check(context.wideBackupEnabled())
             val directory = File(context.noBackupFilesDir.canonicalFile, PRACTICE_DIRECTORY)
             return TrashPhotoRetirementQa(editors, {}, {}, context.cacheDir.canonicalFile, directory)
+        }
+
+        fun forDevelopmentApp(context: Context, editors: TrashEditorAccess): TrashPhotoRetirementQa {
+            check(context.wideBackupEnabled())
+            return TrashPhotoRetirementQa(editors, {}, {}, context.cacheDir.canonicalFile,
+                developmentFiles = context.filesDir.canonicalFile)
         }
 
         fun forFixture(context: Context, editors: TrashEditorAccess,

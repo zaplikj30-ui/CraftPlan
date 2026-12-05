@@ -33,6 +33,9 @@ class StorageRuntimeQaTest {
     fun isolatedTrashPracticeCanBeOpenedFromNormalMainMenu() = exerciseTrashPracticeFromNormalEntry()
 
     @Test
+    fun isolatedM2MainTrashConfirmsOnlyNewSyntheticJob() = exerciseTrashPracticeFromNormalEntry(developmentMode = true)
+
+    @Test
     fun failedPublicationRollsBackAndReopenedDatabaseRetriesExactlyOnce() = isolated {
         val (confirmed, pending) = withDatabase { db ->
             val repo = repository(db)

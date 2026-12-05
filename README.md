@@ -4,6 +4,14 @@
 
 **[Mapa závazků a dalších kroků M2–M5](docs/CRAFTPLAN_MAPA_ZAVAZKU.md)** propojuje hlavní plán, katalog požadavků, schválené UX a skutečné ověření. Je to rozcestník, nikoli nový rozsah vývoje.
 
+### M2: potvrzený výmaz přímo v běžném Koši testovacího APK
+
+**PASS 5. 12. 2026: 84 cílených JVM bez chyb, selhání či přeskočení; 5/5 cílených zkoušek na fyzickém SM-X936B (15,664 s).** Test otevřel běžnou nabídku hlavní obrazovky CraftPlan M2 (test) → Koš. Ověřil přesný rozsah označené nově vytvořené cvičné zakázky a její fotky, návrat z náhledu beze změny a pak skutečný stisk „Trvale smazat“. Prošly také oddělený Cvičný Koš, obnovení předem schváleného výmazu, rollback při zápisu a přenosný archiv s Košem i bez něho. Standardní CraftPlan zůstal beze změny.
+
+Akce záměrně vyžaduje debug/stress a přesnou identitu testovacího balíčku. Sdílí zámek s editorem a zálohou stejného pracovního prostoru; zapisující Room znovu ověřuje přesnou logickou identitu databáze, archivační ochranu a rozsah. Trvalý výmaz se nespouští bez potvrzení a automatický výmaz podle stáří není zapnutý. Cvičný Koš si nadále drží vlastní testovací data, soubory a databázi. Nezávislá statická kontrola ověřila oddělení od standardní i release verze, společné zámky a cestu do dat stejného balíčku.
+
+QA APK `04ad56d2e44b90f20e99bf0a0a93fe155e953ae85c94dbe05a160a302858b64f`, runner `5b7ee156ecee909aa876d25cbdc0cec0e24b17e7bd353fdab60986a7a55fba1e`. **NOT RUN:** tento build na telefonu ani mimo testovací balíček; nezaměňovat funkční M2 test se zveřejněním. Otevřené další ověření: doložit po částečném přerušení skutečné výsledky jednotlivých položek podle ROZ-46 a přípravu finálních bran M2.
+
 ### M2: dlouhá historie jiné fotografie už neblokuje ruční výmaz z Koše (jen izolované QA)
 
 **PASS 5. 12. 2026: 84 cílených JVM bez chyb, selhání či přeskočení; 6/6 testů na fyzickém SM-X936B (8,594 s).** V Room s **20 001 revizemi jiné fotografie** zálohová cesta správně odmítla překročení stávajícího limitu, nevytvořila částečný archiv, ale Koš bezpečně zobrazil náhled a odstranil jedinou vybranou cvičnou fotografii. Jiná fotografie, její přesný obsah, revize i poslední uložený stav zůstaly beze změny. Prošly také rollback, ochrana proti náhradě souboru, kontrola stárnutí náhledu, záloha s/bez Koše a průchod skutečnou nabídkou Cvičný Koš.

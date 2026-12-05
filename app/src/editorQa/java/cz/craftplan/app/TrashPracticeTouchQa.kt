@@ -6,9 +6,10 @@ import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
+import java.util.UUID
 
 /** Open the normal launcher and its menu. No Activity setContent override or injected fixture. */
-internal fun exerciseTrashPracticeFromNormalEntry() {
+internal fun exerciseTrashPracticeFromNormalEntry(developmentMode: Boolean = false) {
     val inst = InstrumentationRegistry.getInstrumentation()
     val app = inst.targetContext
     check(Build.MODEL == "SM-X936B" && app.wideBackupEnabled() &&
@@ -49,6 +50,47 @@ internal fun exerciseTrashPracticeFromNormalEntry() {
     }
     fun pressId(id: Int) = press(app.getString(id))
     try {
+        if (developmentMode) {
+            val storage = AppDocumentStorage.get(app)
+            val backup = checkNotNull(storage.backup)
+            check(backup.canConfirmFixtureTrashPurge)
+            val (job, photoId) = runBlocking {
+                val startup = checkNotNull(storage.backupStartup)
+                startup.ensureReady()
+                startup.duringRestore {
+                    val token = UUID.randomUUID()
+                    val (_, job) = checkNotNull(storage.organization).createJobWithCustomer(
+                        UUID.randomUUID().toString(), listOf("Cvičný zákazník Koše M2", "", ""), token.toString(),
+                        "Cvičná zakázka Koše M2 ${token.toString().take(8)}", "", "")
+                    val candidate = app.resources.openRawResource(R.raw.synthetic_workbench).use {
+                        storage.imports.receiveInto(it, null, PhotoQuality.FULL, job.id)
+                    }
+                    val testPhoto = StoredPhoto.synthetic.copy(id = candidate.photoId, mediaId = UUID.randomUUID())
+                    storage.imports.confirm(candidate, testPhoto)
+                    checkNotNull(storage.treeTrash).put(job, UUID.randomUUID(), 1)
+                    job to testPhoto.id
+                }
+            }
+            val row = app.getString(R.string.organization_trash_branch_label,
+                app.getString(R.string.organization_trash_type_job), job.name)
+            pressId(R.string.organization_menu)
+            pressId(R.string.organization_trash)
+            press(app.getString(R.string.organization_trash_choose_named, row))
+            pressId(R.string.organization_trash_open_purge_preview)
+            wait("one development job and photo") {
+                find(app.getString(R.string.organization_trash_purge_preview_counts, 1, 1)) != null
+            }
+            pressId(R.string.organization_trash_purge_back)
+            wait("ordinary M2 back is read-only") { find(row) != null }
+            pressId(R.string.organization_trash_open_purge_preview)
+            pressId(R.string.organization_trash_purge_confirm)
+            wait("ordinary M2 removed only the test job") {
+                find(app.getString(R.string.organization_trash_purge_complete)) != null && find(row) == null
+            }
+            check(runBlocking { checkNotNull(storage.treeTrash).entries().none { it.rootId == job.id } })
+            check(runBlocking { storage.imports.list().confirmed.none { it == photoId } })
+            return
+        }
         pressId(R.string.organization_menu)
         pressId(R.string.trash_practice_title)
         wait("cvičný Koš declares automatic deletion off") {
@@ -57,7 +99,9 @@ internal fun exerciseTrashPracticeFromNormalEntry() {
         }
         val workspace = TrashPracticeStorage.open(app)
         check(workspace.backup?.canConfirmFixtureTrashPurge == true)
-        check(AppDocumentStorage.get(app).backup?.canConfirmFixtureTrashPurge == false)
+        val development = AppDocumentStorage.get(app)
+        check(development !== workspace && development.backup !== workspace.backup &&
+            development.trashEditorAccess !== workspace.trashEditorAccess)
         val org = checkNotNull(workspace.organization)
         val prior = runBlocking { org.nodes().mapTo(hashSetOf()) { it.id } }
         pressId(R.string.trash_practice_add)

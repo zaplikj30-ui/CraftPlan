@@ -238,7 +238,7 @@ internal class PortableBackupStore(
         checkNotNull(trashRetirementQa).checkFixtureDirectory(directory)
         val room = checkNotNull(transactions as? RoomDocumentTransactions)
         return archiveAccess.tryMaintenance {
-            val prepared = room.writeTrashRetirement(directory) { (records, cutDaos) ->
+            val prepared = room.writeTrashRetirement(checkNotNull(trashRetirementQa).expectedDatabase(directory)) { (records, cutDaos) ->
                 verifyQaRetirementJournalsAreClear()
                 if (records.receipt(operation.toString()) != null || records.groupReceipt(operation.toString()) != null) {
                     throw TrashPhotoRetirementConflict()
@@ -265,7 +265,7 @@ internal class PortableBackupStore(
             archiveAccess.tryMaintenance {
                 val operation = prepared.operationId.toString()
                 val requestSha256 = prepared.requestFingerprint()
-                val result = room.writeTrashRetirement(directory) { (records, cutDaos) ->
+                val result = room.writeTrashRetirement(checkNotNull(trashRetirementQa).expectedDatabase(directory)) { (records, cutDaos) ->
                     verifyQaRetirementJournalsAreClear()
                     val workspace = records.workspace() ?: throw TrashPhotoRetirementConflict()
                     if (workspace.workspaceId != prepared.workspaceId) throw TrashPhotoRetirementConflict()
@@ -319,7 +319,7 @@ internal class PortableBackupStore(
         val room = checkNotNull(transactions as? RoomDocumentTransactions)
         val selected = selection.canonicalGroupSelection()
         return archiveAccess.tryMaintenance {
-            val result = room.writeTrashRetirement(directory) { (records, cut) ->
+            val result = room.writeTrashRetirement(checkNotNull(trashRetirementQa).expectedDatabase(directory)) { (records, cut) ->
                 val key = operation.toString()
                 if (records.groupReceipt(key) != null || records.receipt(key) != null) {
                     throw TrashPhotoRetirementConflict()
@@ -350,7 +350,7 @@ internal class PortableBackupStore(
             archiveAccess.tryMaintenance {
                 val key = frozen.operationId.toString()
                 val fingerprint = frozen.requestFingerprint()
-                val result = room.writeTrashRetirement(directory) { (records, cut) ->
+                val result = room.writeTrashRetirement(checkNotNull(trashRetirementQa).expectedDatabase(directory)) { (records, cut) ->
                     requireQaGroupJournalsAbsent()
                     if (records.workspace()?.workspaceId != frozen.workspaceId || records.receipt(key) != null) {
                         throw TrashPhotoRetirementConflict()
@@ -476,7 +476,7 @@ internal class PortableBackupStore(
         return editorPermit.use {
             archiveAccess.tryMaintenance {
                 val key = expected.operationId
-                val (group, armed) = room.writeTrashRetirement(directory) { (records, cut) ->
+                val (group, armed) = room.writeTrashRetirement(checkNotNull(trashRetirementQa).expectedDatabase(directory)) { (records, cut) ->
                     val (group, members) = requireQaGroupCleanupAuthorization(expected, records, cut)
                     val phase = members.firstOrNull()?.cleanupPhase
                     if (members.any { it.cleanupPhase != phase }) throw TrashPhotoRetirementConflict()
@@ -499,7 +499,7 @@ internal class PortableBackupStore(
                 room.readTrashRetirement {
                     if (groupReceipt(key) != group || groupPhotos(key) != armed) throw TrashPhotoRetirementConflict()
                 }
-                val completed = room.writeTrashRetirement(directory) { (records, cut) ->
+                val completed = room.writeTrashRetirement(checkNotNull(trashRetirementQa).expectedDatabase(directory)) { (records, cut) ->
                     val (visible, members) = requireQaGroupCleanupAuthorization(expected, records, cut)
                     if (visible != group || members != armed) throw TrashPhotoRetirementConflict()
                     preflightQaGroupMedia(members)
@@ -736,7 +736,7 @@ internal class PortableBackupStore(
         val editorPermit = qa.editors.tryTrash() ?: throw TrashPhotoRetirementConflict()
         return editorPermit.use {
             archiveAccess.tryMaintenance {
-                val armed = room.writeTrashRetirement(directory) { (records, cut) ->
+                val armed = room.writeTrashRetirement(checkNotNull(trashRetirementQa).expectedDatabase(directory)) { (records, cut) ->
                     val receipt = requireQaTrashCleanupReceipt(prepared, records, cut)
                     val proof = receipt.mediaProof()
                     when (receipt.cleanupPhase) {
@@ -753,7 +753,7 @@ internal class PortableBackupStore(
                 }
                 syncDirectory(directory)
                 if (room.readTrashRetirement { receipt(operation) } != armed) throw TrashPhotoRetirementConflict()
-                val completed = room.writeTrashRetirement(directory) { (records, cut) ->
+                val completed = room.writeTrashRetirement(checkNotNull(trashRetirementQa).expectedDatabase(directory)) { (records, cut) ->
                     val current = requireQaTrashCleanupReceipt(prepared, records, cut)
                     if (current != armed) throw TrashPhotoRetirementConflict()
                     val proof = current.mediaProof()
