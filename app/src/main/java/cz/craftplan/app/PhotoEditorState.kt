@@ -87,8 +87,8 @@ internal class PhotoEditorState(
     private val storage get() = documentStorageOverride ?: AppDocumentStorage.get(getApplication())
     val portableBackup = PortableBackupUiState(
         application, viewModelScope, { checkNotNull(storage.backup) },
-        wideCandidate = !trashPractice && application.wideBackupEnabled(),
-        hasCopyOption = !trashPractice && application.wideBackupEnabled(),
+        wideCandidate = !trashPractice && application.portableBackupTrialEnabled(),
+        hasCopyOption = !trashPractice && application.portableBackupTrialEnabled(),
         copyCheckpointOverride = copyCheckpointOverride,
         startupGate = { storage.backupStartup },
         mayStart = {
@@ -200,7 +200,8 @@ internal class PhotoEditorState(
         else organizationNodeId = organizationNodes?.firstOrNull { it.id == id }?.parentId
     }
 
-    val treeTrashEnabled = application.wideBackupEnabled()
+    val fixtureTrashToolsEnabled = application.wideBackupEnabled()
+    val treeTrashEnabled = application.portableBackupTrialEnabled()
     var treeTrashItems by mutableStateOf<List<OrganizationTreeTrashItem>>(emptyList())
         private set
     private data class TreeTrashBatch(val nodes: List<OrganizationNode>, val tokens: List<UUID>, val timestamp: Long)
@@ -487,7 +488,7 @@ internal class PhotoEditorState(
         selection: TrashPurgeSelection, completed: (TrashPurgeConfirmationPreview) -> Unit,
     ) {
         fun unavailable() = TrashPurgeConfirmationPreview.Refused(TrashPurgeRefusal.WORKSPACE_BUSY)
-        if (!treeTrashEnabled || !canInteractWithOrganizationCopies() || photoListStatus != PhotoListStatus.READY) {
+        if (!fixtureTrashToolsEnabled || !canInteractWithOrganizationCopies() || photoListStatus != PhotoListStatus.READY) {
             completed(unavailable())
             return
         }

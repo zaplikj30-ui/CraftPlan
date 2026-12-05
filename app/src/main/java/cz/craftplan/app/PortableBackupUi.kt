@@ -194,7 +194,7 @@ internal class PortableBackupUiState(
     }
 
     private val copyCheckpoint by lazy {
-        check(hasCopyOption && context.wideBackupEnabled())
+        check(hasCopyOption && context.portableBackupTrialEnabled())
         copyCheckpointOverride ?: PortableBackupCopyAttempt(context.applicationContext.filesDir, ::syncPrivateDirectory)
     }
     private var copyCandidate: PortableBackupPreparedCopy? = null

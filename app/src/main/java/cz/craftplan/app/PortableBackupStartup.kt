@@ -4,9 +4,15 @@ import android.content.Context
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-/** Test package only until the startup, SAF and device gates have passed. */
+/** Legacy stress workspace and rehearsal/physical-retirement tools only. */
 internal fun Context.wideBackupEnabled(): Boolean =
     BuildConfig.DEBUG && BuildConfig.ENABLE_STRESS_TOOLS && packageName == "cz.craftplan.app.m2qa"
+
+/** Wide backup and reversible Trash can be checked without stress tools or physical deletion.
+ * Both packages are isolated from the ordinary CraftPlan installation. */
+internal fun Context.portableBackupTrialEnabled(): Boolean = wideBackupEnabled() ||
+    (BuildConfig.DEBUG && BuildConfig.ENABLE_STANDARD_BACKUP_QA && !BuildConfig.ENABLE_STRESS_TOOLS &&
+        packageName == "cz.craftplan.app.m2standardqa")
 
 /** Activity startup and restore share a process-wide permit. Every new
  * Activity checks again after any earlier restore or reconciliation has left

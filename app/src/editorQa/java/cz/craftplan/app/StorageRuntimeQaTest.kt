@@ -1887,6 +1887,108 @@ class StorageRuntimeQaTest {
         }
 
     @Test
+    fun standardBackupRestoresThroughRealMainActivityAndRefusesReplacement() =
+        isolated(allowStandardM2Tablet = true, timeoutMs = 90_000) {
+            val storage = AppDocumentStorage.get(context)
+            val backup = checkNotNull(storage.backup)
+            assertFalse(backup.canConfirmFixtureTrashPurge)
+            assertNotNull(storage.treeTrash)
+            check(checkNotNull(storage.treeTrash).entries().isEmpty())
+            check(storage.imports.list().confirmed.isEmpty()) { "Expected a new standard QA application workspace" }
+            val id = PhotoId(UUID.randomUUID().toString())
+            val original = seedV2Photo(id)
+            val (archive, job) = withDatabase { db ->
+                val (organization, imports) = organizedImports(db, guardTreeTrash = true)
+                val (_, placement) = organization.createJobWithCustomer(UUID.randomUUID().toString(),
+                    listOf("Ověření na tabletu", "", ""), UUID.randomUUID().toString(), "Ověření zálohy", "", "")
+                organization.moveConfirmedPhotos(mapOf(id to null), placement.id)
+                backupStore(db, imports).exportZip64CandidateToPrivateStage() to placement
+            }
+            try {
+                val digest = sha256(archive.readBytes())
+                val checkpoint = PortableBackupCopyAttempt(context.filesDir, ::syncPrivateDirectory)
+                exerciseWideBackupCopyTouch(storage, checkpoint, archive, useRealMainActivity = true,
+                    expectedRestoreNotice = R.string.backup_restored,
+                    expectedRepeatRestoreNotice = R.string.backup_target_not_empty,
+                    beforeRestore = { assertTrue(storage.imports.list().confirmed.isEmpty()) }) {
+                    val reopened = storage.imports.open(id)
+                    assertArrayEquals(photoBytes, reopened.photoBytes)
+                    assertEquals(original.version, reopened.version)
+                    assertEquals(original.snapshot, reopened.snapshot)
+                    assertEquals(job.id, checkNotNull(storage.organization).placement(id))
+                    assertEquals(listOf(id), storage.imports.list().confirmed)
+                    assertNull(checkpoint.read())
+                }
+                assertEquals(digest, sha256(archive.readBytes()))
+            } finally { check(archive.delete()) }
+        }
+
+    @Test
+    fun standardBackupCopiesWithoutReplacingWorkThroughRealMainActivity() =
+        isolated(allowStandardM2Tablet = true, timeoutMs = 90_000) {
+            val storage = AppDocumentStorage.get(context)
+            val imports = storage.imports
+            val existing = imports.list().confirmed.single()
+            val active = imports.open(existing)
+            val id = PhotoId(UUID.randomUUID().toString())
+            val original = seedV2Photo(id)
+            val archive = withDatabase { db ->
+                val (_, sourceImports) = organizedImports(db)
+                backupStore(db, sourceImports).exportZip64CandidateToPrivateStage()
+            }
+            try {
+                val checkpoint = PortableBackupCopyAttempt(context.filesDir, ::syncPrivateDirectory)
+                exerciseWideBackupCopyTouch(storage, checkpoint, archive, useRealMainActivity = true,
+                    beforeCopy = { assertEquals(listOf(existing), imports.list().confirmed) }) {
+                    val copied = (imports.list().confirmed.toSet() - existing).single()
+                    val reopened = imports.open(copied)
+                    assertNotEquals(id, copied)
+                    assertArrayEquals(photoBytes, reopened.photoBytes)
+                    assertEquals(original.snapshot.dimensions.single().measurement,
+                        reopened.snapshot.dimensions.single().measurement)
+                    assertEquals(active.version, imports.open(existing).version)
+                    assertEquals(active.snapshot, imports.open(existing).snapshot)
+                }
+                assertNull(checkpoint.read())
+            } finally { check(archive.delete()) }
+        }
+
+    @Test
+    fun standardBackupSavesVerifiedZipAndKeepsReversibleTrash() =
+        isolated(allowStandardM2Tablet = true, timeoutMs = 90_000) {
+            val storage = AppDocumentStorage.get(context)
+            val imports = storage.imports
+            val organization = checkNotNull(storage.organization)
+            val tree = checkNotNull(storage.treeTrash)
+            val placed = imports.list().confirmed.single { organization.placement(it) != null }
+            val placement = checkNotNull(organization.placement(placed))
+            val node = organization.nodes().single { it.id == placement }
+            val original = imports.open(placed)
+            val visible = imports.list().confirmed.toSet() - placed
+            check(visible.size == 1) { "Run the empty restore and occupied-copy checks first." }
+            val marker = tree.put(node, UUID.randomUUID(), 1)
+            assertFalse(checkNotNull(storage.backup).canConfirmFixtureTrashPurge)
+            try {
+                assertEquals(listOf(marker), tree.entries())
+                val checkpoint = PortableBackupCopyAttempt(context.filesDir, ::syncPrivateDirectory)
+                exerciseWideBackupCopyTouch(storage, checkpoint, archive = null, useRealMainActivity = true,
+                    saveAndInspect = { file ->
+                        val cut = PortableBackupArchive.readImportedHistoryCandidate(file).cut
+                        assertFalse(cut.includesTrash)
+                        assertTrue(cut.organizationTrash.isEmpty())
+                        assertEquals(visible.map { it.documentId }, cut.documents.map { it.head.documentId })
+                    }) {
+                    assertEquals(listOf(marker), tree.entries())
+                }
+            } finally { tree.restore(marker) }
+            assertTrue(tree.entries().isEmpty())
+            val reopened = imports.open(placed)
+            assertEquals(original.version, reopened.version)
+            assertEquals(original.snapshot, reopened.snapshot)
+            assertEquals(placement, organization.placement(placed))
+        }
+
+    @Test
     fun v6CopyWithoutTrashFromHomeThroughSettingsAndSystemPicker() = v6BackupThroughMenu(save = false)
 
     @Test
@@ -4644,6 +4746,7 @@ class StorageRuntimeQaTest {
 
     private fun isolated(
         allowIsolatedM2Tablet: Boolean = false,
+        allowStandardM2Tablet: Boolean = false,
         crossDeviceRole: String? = null,
         timeoutMs: Long = 60_000,
         wideNonce: String? = null,
@@ -4658,8 +4761,10 @@ class StorageRuntimeQaTest {
             context.packageName == "cz.craftplan.app.m2qa" && Build.MODEL == "SM-X936B"
         val verifiedTransferCopy = crossDeviceRole != null && Build.MODEL == crossDeviceRole &&
             args.getString("craftplanCrossDeviceQa") == "true" && context.packageName == "cz.craftplan.app.m2qa"
-        check(BuildConfig.DEBUG && BuildConfig.ENABLE_STRESS_TOOLS &&
-            (disposableEmulator || verifiedTabletCopy || verifiedTransferCopy))
+        val verifiedStandardCopy = allowStandardM2Tablet && args.getString("craftplanStandardTabletQa") == "true" &&
+            context.portableBackupTrialEnabled() && !BuildConfig.ENABLE_STRESS_TOOLS && Build.MODEL == "SM-X936B"
+        check(BuildConfig.DEBUG && (verifiedStandardCopy || (BuildConfig.ENABLE_STRESS_TOOLS &&
+            (disposableEmulator || verifiedTabletCopy || verifiedTransferCopy))))
         val directory = if (wideNonce == null) {
             Files.createTempDirectory(context.cacheDir.toPath(), "storage-qa-").toFile()
         } else {

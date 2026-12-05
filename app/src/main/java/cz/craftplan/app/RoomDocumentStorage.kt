@@ -93,9 +93,9 @@ private fun openDocumentStorage(
         scratchDirectory = { backupScratch.directory },
         publicationJournalDirectory = File(privateDirectory, PortableBackupScratch.DIRECTORY_NAME),
         trashRetirementQa = retirement,
-        allowOrganizationTrashCopy = practice == null && context.wideBackupEnabled(),
-        // User-facing trial only in the separately packaged CraftPlan M2.
-        allowCopyHistoryForFixture = practice == null && context.wideBackupEnabled(),
+        allowOrganizationTrashCopy = practice == null && context.portableBackupTrialEnabled(),
+        // Both isolated UI trials can read detached history; neither grants it deletion rights.
+        allowCopyHistoryForFixture = practice == null && context.portableBackupTrialEnabled(),
     ) { photo, bytes ->
         val candidate = ImportCandidate(photo.id, photo.sha256)
         val admitted = if (photo.mimeType == PhotoMediaFormat.JPEG.mime) previewJpeg(candidate, bytes, photo)
@@ -126,9 +126,9 @@ private fun openDocumentStorage(
     } else null
     val trash = PhotoTrashStore(transactions, database.organization(), database.photoTrash(),
         database.photoCopies(), database.organizationTreeTrash()) { sync(privateDirectory) }
-    val backupStartup = if (context.wideBackupEnabled())
+    val backupStartup = if (context.portableBackupTrialEnabled())
         PortableBackupStartup { backup.reconcileZip64CandidatePublication() } else null
-    val treeTrash = if (context.wideBackupEnabled()) OrganizationTreeTrashStore(transactions,
+    val treeTrash = if (context.portableBackupTrialEnabled()) OrganizationTreeTrashStore(transactions,
         database.organization(), database.organizationTreeTrash(), database.photoCopies(),
         database.photoTrash(), { !imports.hasBackupDrafts() }, { sync(privateDirectory) }) else null
     return DocumentStorage(synthetic, imports, organization, backup, copies, trash, backupStartup, treeTrash,

@@ -37,11 +37,16 @@ internal suspend fun exerciseWideBackupCopyTouch(
     expectedRepeatRestoreNotice: Int? = null,
     beforeRestore: suspend () -> Unit = {},
     saveAndInspect: ((File) -> Unit)? = null,
+    useRealMainActivity: Boolean = false,
+    beforeCopy: suspend () -> Unit = {},
     checkCopied: suspend () -> Unit,
 ) {
     val inst = InstrumentationRegistry.getInstrumentation()
     val app = inst.targetContext.applicationContext as Application
-    check(app.wideBackupEnabled() && Build.MODEL == "SM-X936B" &&
+    check((if (useRealMainActivity) {
+        app.portableBackupTrialEnabled() && !app.wideBackupEnabled() && !BuildConfig.ENABLE_STRESS_TOOLS &&
+            storage === AppDocumentStorage.get(app) && !checkNotNull(storage.backup).canConfirmFixtureTrashPurge
+    } else app.wideBackupEnabled()) && Build.MODEL == "SM-X936B" &&
         InstrumentationRegistry.getArguments().getString("craftplanCopyTouchQa") == "true")
     check((archive == null) == (restartedWithCommit != null || saveAndInspect != null))
     if (restartedWithCommit != null) {
@@ -76,7 +81,7 @@ internal suspend fun exerciseWideBackupCopyTouch(
         val launched = inst.startActivitySync(Intent(app, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
         activity = launched
-        inst.runOnMainSync {
+        if (!useRealMainActivity) inst.runOnMainSync {
             val state = PhotoEditorState(app, storage.synthetic, storage, copyCheckpointOverride = checkpoint)
             owners.put("isolated-copy-touch", state)
             launched.setContent {
@@ -117,6 +122,20 @@ internal suspend fun exerciseWideBackupCopyTouch(
         }
         fun find(text: String): Rect = Rect().also(findNode(text)::getBoundsInScreen)
         fun selectExactPickerRow() {
+            if (useRealMainActivity) {
+                val originalFlags = automation.serviceInfo.flags
+                try {
+                    automation.serviceInfo = automation.serviceInfo.apply {
+                        flags = originalFlags or AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
+                    }
+                    val picker = QaLocalDocumentPicker(app)
+                    picker.enterDownloads()
+                    picker.click(picker.waitNode("exact synthetic ZIP missing") { picker.exact(it, name) })
+                } finally {
+                    automation.serviceInfo = automation.serviceInfo.apply { flags = originalFlags }
+                }
+                return
+            }
             var node: AccessibilityNodeInfo? = findNode(name, picker = true)
             val trusted = node?.packageName?.toString()
             while (node != null && node.packageName?.toString() == trusted) {
@@ -200,6 +219,7 @@ internal suspend fun exerciseWideBackupCopyTouch(
             }
             if (expectedWithoutTrash) find(app.getString(R.string.backup_trash_omitted))
             check(checkpoint.read() == null) // No confirmation or write at preflight.
+            beforeCopy()
             // Preflight already owns a verified private copy. Remove the exact
             // temporary public row before a test can kill this process.
             check(resolver.delete(checkNotNull(media), null, null) == 1)
@@ -256,75 +276,21 @@ private fun saveExactLocalQaDocument(
         automation.serviceInfo = automation.serviceInfo.apply {
             flags = originalFlags or AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
         }
-        fun trustedRoot(): AccessibilityNodeInfo? {
-            if (Build.VERSION.SDK_INT >= 34) automation.clearCache()
-            val root = automation.rootInActiveWindow ?: return null
-            val pkg = root.packageName.toString()
-            if (pkg !in setOf("com.android.documentsui", "com.google.android.documentsui")) return null
-            val flags = app.packageManager.getApplicationInfo(pkg, 0).flags
-            return root.takeIf { flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0 }
-        }
-        fun waitNode(stage: String, find: (AccessibilityNodeInfo) -> AccessibilityNodeInfo?): AccessibilityNodeInfo {
-            val deadline = SystemClock.uptimeMillis() + 10_000
-            while (SystemClock.uptimeMillis() < deadline) {
-                trustedRoot()?.let { root ->
-                    find(root)?.takeIf { it.isVisibleToUser && it.isEnabled &&
-                        it.packageName?.toString() == root.packageName?.toString() }?.let { return it }
-                }
-                SystemClock.sleep(120)
-            }
-            error("Local Android Save dialog: $stage")
-        }
-        fun click(node: AccessibilityNodeInfo) {
-            val own = node.packageName?.toString()
-            var candidate: AccessibilityNodeInfo? = node
-            while (candidate != null && !candidate.isClickable && candidate.packageName?.toString() == own) {
-                candidate = candidate.parent
-            }
-            check(candidate != null && candidate.packageName?.toString() == own && candidate.isVisibleToUser &&
-                candidate.isEnabled && candidate.performAction(AccessibilityNodeInfo.ACTION_CLICK))
-        }
-        fun nodes(root: AccessibilityNodeInfo): Sequence<AccessibilityNodeInfo> = sequence {
-            val pending = ArrayDeque<AccessibilityNodeInfo>().apply { add(root) }
-            while (pending.isNotEmpty()) {
-                val next = pending.removeFirst()
-                yield(next)
-                for (i in 0 until next.childCount) next.getChild(i)?.let(pending::add)
-            }
-        }
-        fun exact(root: AccessibilityNodeInfo, text: String) = nodes(root).firstOrNull {
-            it.isVisibleToUser && it.text?.toString() == text
-        }
+        val picker = QaLocalDocumentPicker(app)
         launch()
-        val downloadsLabels = setOf("Downloads", "Stahování", "Stažené", "Stažené soubory")
-        fun inDownloads(root: AccessibilityNodeInfo) = nodes(root).any {
-            it.isVisibleToUser && it.viewIdResourceName?.endsWith(":id/breadcrumb_text") == true &&
-                it.text?.toString() in downloadsLabels
-        }
-        val destination = waitNode("initial Downloads or navigation drawer unavailable") { root ->
-            if (inDownloads(root)) root else nodes(root).firstOrNull { it.isVisibleToUser &&
-                (it.viewIdResourceName == "android:id/home" || it.contentDescription?.toString() in
-                    setOf("Show roots", "Open navigation drawer", "Zobrazit kořeny", "Zobrazit umístění",
-                        "Otevřít navigační nabídku", "Otevřít navigační panel", "Zobrazit další umístění")) }
-        }
-        if (!inDownloads(destination)) {
-            click(destination)
-            click(waitNode("local Downloads unavailable") { root ->
-                downloadsLabels.firstNotNullOfOrNull { exact(root, it) }
-            })
-        }
-        click(waitNode("exact QA directory missing") { root -> exact(root, folder) })
-        val editor = waitNode("file name field unavailable") { root ->
-            nodes(root).firstOrNull { it.isVisibleToUser && it.isEditable &&
+        picker.enterDownloads()
+        picker.click(picker.waitNode("exact QA directory missing") { root -> picker.exact(root, folder) })
+        val editor = picker.waitNode("file name field unavailable") { root ->
+            picker.nodes(root).firstOrNull { it.isVisibleToUser && it.isEditable &&
                 it.text?.toString()?.startsWith("CraftPlan-zaloha-") == true }
         }
         check(editor.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, name)
         }))
-        click(waitNode("exact name and directory not confirmed") { root ->
-            val typedExactly = nodes(root).any { it.isVisibleToUser && it.isEditable &&
+        picker.click(picker.waitNode("exact name and directory not confirmed") { root ->
+            val typedExactly = picker.nodes(root).any { it.isVisibleToUser && it.isEditable &&
                 it.text?.toString() in setOf(name, folder) }
-            val inFolder = inDownloads(root) && nodes(root).any {
+            val inFolder = picker.inDownloads(root) && picker.nodes(root).any {
                 it.isVisibleToUser && it.viewIdResourceName?.endsWith(":id/breadcrumb_text") == true &&
                     it.text?.toString() == folder
             }
@@ -349,6 +315,70 @@ private fun saveExactLocalQaDocument(
             check(shell("stat -c %F $directory").isEmpty()) { "Isolated Downloads cleanup did not finish" }
         } finally {
             automation.serviceInfo = automation.serviceInfo.apply { flags = originalFlags }
+        }
+    }
+}
+
+
+/** Restrict navigation to the trusted system picker and an explicit on-device location. */
+private class QaLocalDocumentPicker(private val app: Application) {
+    private val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
+    private fun trustedRoot(): AccessibilityNodeInfo? {
+        if (Build.VERSION.SDK_INT >= 34) automation.clearCache()
+        val root = automation.rootInActiveWindow ?: return null
+        val pkg = root.packageName.toString()
+        if (pkg !in setOf("com.android.documentsui", "com.google.android.documentsui")) return null
+        val flags = app.packageManager.getApplicationInfo(pkg, 0).flags
+        return root.takeIf { flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0 }
+    }
+    fun waitNode(stage: String, find: (AccessibilityNodeInfo) -> AccessibilityNodeInfo?): AccessibilityNodeInfo {
+        val deadline = SystemClock.uptimeMillis() + 10_000
+        while (SystemClock.uptimeMillis() < deadline) {
+            trustedRoot()?.let { root ->
+                find(root)?.takeIf { it.isVisibleToUser && it.isEnabled &&
+                    it.packageName?.toString() == root.packageName?.toString() }?.let { return it }
+            }
+            SystemClock.sleep(120)
+        }
+        error("Local Android document picker: $stage")
+    }
+    fun click(node: AccessibilityNodeInfo) {
+        val own = node.packageName?.toString()
+        var candidate: AccessibilityNodeInfo? = node
+        while (candidate != null && !candidate.isClickable && candidate.packageName?.toString() == own) {
+            candidate = candidate.parent
+        }
+        check(candidate != null && candidate.packageName?.toString() == own && candidate.isVisibleToUser &&
+            candidate.isEnabled && candidate.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+    }
+    fun nodes(root: AccessibilityNodeInfo): Sequence<AccessibilityNodeInfo> = sequence {
+        val pending = ArrayDeque<AccessibilityNodeInfo>().apply { add(root) }
+        while (pending.isNotEmpty()) {
+            val next = pending.removeFirst()
+            yield(next)
+            for (i in 0 until next.childCount) next.getChild(i)?.let(pending::add)
+        }
+    }
+    fun exact(root: AccessibilityNodeInfo, text: String) = nodes(root).firstOrNull {
+        it.isVisibleToUser && it.text?.toString() == text
+    }
+    val downloadsLabels = setOf("Downloads", "Stahování", "Stažené", "Stažené soubory")
+    fun inDownloads(root: AccessibilityNodeInfo) = nodes(root).any {
+        it.isVisibleToUser && it.viewIdResourceName?.endsWith(":id/breadcrumb_text") == true &&
+            it.text?.toString() in downloadsLabels
+    }
+    fun enterDownloads() {
+        val destination = waitNode("initial Downloads or navigation drawer unavailable") { root ->
+            if (inDownloads(root)) root else nodes(root).firstOrNull { it.isVisibleToUser &&
+                (it.viewIdResourceName == "android:id/home" || it.contentDescription?.toString() in
+                    setOf("Show roots", "Open navigation drawer", "Zobrazit kořeny", "Zobrazit umístění",
+                        "Otevřít navigační nabídku", "Otevřít navigační panel", "Zobrazit další umístění")) }
+        }
+        if (!inDownloads(destination)) {
+            click(destination)
+            click(waitNode("local Downloads unavailable") { root ->
+                downloadsLabels.firstNotNullOfOrNull { exact(root, it) }
+            })
         }
     }
 }

@@ -264,7 +264,7 @@ internal fun OrganizationHome(
             onRestore = state::restoreOrganizationPhotos,
             treeItems = state.treeTrashItems,
             onRestoreTree = state::restoreOrganizationBranch,
-            onPurgePreview = if (state.treeTrashEnabled) state::previewOrganizationTrashPurge else null,
+            onPurgePreview = if (state.fixtureTrashToolsEnabled) state::previewOrganizationTrashPurge else null,
             onPurgeConfirm = if (state.canConfirmFixtureTrashPurge) state::confirmFixtureTrashPurge else null,
             purgeOutcome = state.organizationTrashPurgeOutcome,
             purgeProgress = state.organizationTrashPurgeProgress,
@@ -303,14 +303,15 @@ internal fun OrganizationHome(
         if (inBranchSelection) branchIds = emptySet()
         else if (inSelection) selectedIds = emptySet() else back()
     }
+    val backupAvailable = BuildConfig.ENABLE_STRESS_TOOLS || context.portableBackupTrialEnabled()
     if (settings) EditorSettingsDialog(
-        state, onOpenBackup = if (BuildConfig.ENABLE_STRESS_TOOLS) {
+        state, onOpenBackup = if (backupAvailable) {
             { settings = false; backupSettings = true }
         } else null,
         onOpenPhotoSettings = { settings = false; photoSettings = PhotoSettingsEntry.SETTINGS },
         onDismiss = { settings = false },
     )
-    if (backupSettings && BuildConfig.ENABLE_STRESS_TOOLS) {
+    if (backupSettings && backupAvailable) {
         PortableBackupDialog(state.portableBackup) { backupSettings = false; settings = true }
     }
     photoSettings?.let { entry ->

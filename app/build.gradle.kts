@@ -27,9 +27,13 @@ val verifiedBuildNumber = m1BuildNumber?.let {
 val androidQaEnabled = providers.gradleProperty("craftplanAndroidQa").orNull == "true"
 val jvmCoverageEnabled = providers.gradleProperty("craftplanJvmCoverage").orNull == "true"
 val isolatedM2TabletQa = providers.gradleProperty("craftplanM2TabletQa").orNull == "true"
+val isolatedM2StandardQa = providers.gradleProperty("craftplanM2StandardQa").orNull == "true"
+require(!isolatedM2StandardQa || (androidQaEnabled && !isolatedM2TabletQa && !configureM1 && !jvmCoverageEnabled)) {
+    "M2 standard QA requires isolated Android QA, without stress QA, M1 signing, or coverage."
+}
 // One-off, isolated release verification; never changes the normal M1 identity.
 val releaseCheck = providers.gradleProperty("craftplanReleaseCheck").orNull == "true"
-require(!releaseCheck || (!configureM1 && !androidQaEnabled && !jvmCoverageEnabled)) {
+require(!releaseCheck || (!configureM1 && !androidQaEnabled && !jvmCoverageEnabled && !isolatedM2StandardQa)) {
     "Release check must not use M1 signing, Android QA or coverage configuration."
 }
 
@@ -53,6 +57,7 @@ android {
         versionCode = 1
         versionName = "0.2.0-test"
         buildConfigField("boolean", "ENABLE_STRESS_TOOLS", "false")
+        buildConfigField("boolean", "ENABLE_STANDARD_BACKUP_QA", "false")
         buildConfigField("boolean", "USE_LEGACY_EDITOR_DEFAULTS", "false")
         buildConfigField("int", "M1_BUILD_NUMBER", "0")
     }
@@ -65,7 +70,13 @@ android {
     }
 
     buildTypes.getByName("debug").apply {
-        buildConfigField("boolean", "ENABLE_STRESS_TOOLS", "true")
+        buildConfigField("boolean", "ENABLE_STRESS_TOOLS", (!isolatedM2StandardQa).toString())
+        if (isolatedM2StandardQa) {
+            applicationIdSuffix = ".m2standardqa"
+            versionNameSuffix = "-m2-standard-qa"
+            manifestPlaceholders["craftplanLauncherLabel"] = "CraftPlan M2 (ověření záloh)"
+            buildConfigField("boolean", "ENABLE_STANDARD_BACKUP_QA", "true")
+        }
         if (isolatedM2TabletQa) {
             applicationIdSuffix = ".m2qa"
             versionNameSuffix = "-m2-tablet-qa"
@@ -74,6 +85,9 @@ android {
     }
     if (isolatedM2TabletQa) {
         sourceSets.getByName("debug").manifest.srcFile("src/m2TabletQa/AndroidManifest.xml")
+    }
+    if (isolatedM2StandardQa) {
+        sourceSets.getByName("debug").manifest.srcFile("src/m2StandardQa/AndroidManifest.xml")
     }
     sourceSets.getByName("debug").assets.srcDir("src/stress/assets")
     sourceSets.getByName("debug").kotlin.srcDir("src/stress/java")
@@ -100,7 +114,7 @@ android {
     }
 
     // Debug QA keeps its legacy baseline. Set this after signed M1 copies debug.
-    buildTypes.getByName("debug").buildConfigField("boolean", "USE_LEGACY_EDITOR_DEFAULTS", "true")
+    buildTypes.getByName("debug").buildConfigField("boolean", "USE_LEGACY_EDITOR_DEFAULTS", (!isolatedM2StandardQa).toString())
     buildTypes.getByName("debug").enableUnitTestCoverage = jvmCoverageEnabled
     testCoverage {
         jacocoVersion = "0.8.15"
