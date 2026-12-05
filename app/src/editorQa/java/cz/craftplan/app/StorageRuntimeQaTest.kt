@@ -1041,6 +1041,36 @@ class StorageRuntimeQaTest {
         }
 
     @Test
+    fun copyConfirmationFromHomeThroughSettingsAndSystemPicker() =
+        isolated(allowIsolatedM2Tablet = true, timeoutMs = 90_000) {
+            check(InstrumentationRegistry.getArguments().getString("craftplanCopyTouchQa") == "true")
+            val existing = PhotoId(UUID.randomUUID().toString())
+            val original = seedV2Photo(existing)
+            withDatabase { db ->
+                val (organization, imports) = organizedImports(db)
+                val store = backupStore(db, imports)
+                val checkpoint = PortableBackupCopyAttempt(dbFile.parentFile!!, ::syncPrivateDirectory)
+                val storage = DocumentStorage(repository(db), imports, organization, store,
+                    backupStartup = PortableBackupStartup { store.reconcileZip64CandidatePublication() })
+                val archive = store.exportZip64CandidateToPrivateStage()
+                try {
+                    exerciseWideBackupCopyTouch(storage, checkpoint, archive) {
+                        val copied = (imports.list().confirmed.toSet() - existing).single()
+                        val saved = imports.open(copied)
+                        assertArrayEquals(photoBytes, saved.photoBytes)
+                        assertEquals(original.snapshot.dimensions.single().measurement,
+                            saved.snapshot.dimensions.single().measurement)
+                        assertEquals(original.version, imports.open(existing).version)
+                    }
+                    assertNull(checkpoint.read())
+                    assertEquals(2, imports.list().confirmed.size)
+                } finally {
+                    check(archive.delete())
+                }
+            }
+        }
+
+    @Test
     fun candidateExportKeepsOneRoomCutDuringMoveAndRevision() = isolated(allowIsolatedM2Tablet = true) {
         val id = PhotoId(UUID.randomUUID().toString())
         val old = seedV2Photo(id)

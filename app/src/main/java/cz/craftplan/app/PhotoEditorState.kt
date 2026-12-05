@@ -29,6 +29,7 @@ internal class PhotoEditorState(
     private val syntheticRepositoryOverride: DocumentRepository?,
     private val documentStorageOverride: DocumentStorage? = null,
     private val productDiagnostics: ProductEditorDiagnosticSession = ProductEditorDiagnosticSession(),
+    private val copyCheckpointOverride: PortableBackupCopyAttempt? = null,
 ) : AndroidViewModel(application) {
     // The ordinary Android ViewModel factory still uses this constructor.
     constructor(application: Application) : this(application, null)
@@ -83,6 +84,7 @@ internal class PhotoEditorState(
         application, viewModelScope, { checkNotNull(storage.backup) },
         wideCandidate = application.wideBackupEnabled(),
         hasCopyOption = application.wideBackupEnabled(),
+        copyCheckpointOverride = copyCheckpointOverride,
         startupGate = { storage.backupStartup },
         mayStart = {
             !importBusy && !organizationBusy && !openingPhoto && photo == null &&
