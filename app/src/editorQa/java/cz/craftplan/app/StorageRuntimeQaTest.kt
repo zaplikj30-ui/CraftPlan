@@ -3314,6 +3314,105 @@ class StorageRuntimeQaTest {
         println("CRAFTPLAN_CROSS_DEVICE_RESTORED $expected")
     }
 
+    @Test
+    fun crossDeviceV6BackupExport() = isolated(crossDeviceRole = "SM-S928B") {
+        val token = crossDeviceToken()
+        val out = File(context.filesDir, "backup-qa-out-$token.zip")
+        check(!out.exists())
+        val source = newBackupTarget()
+        val photo = PhotoId(UUID.randomUUID().toString())
+        val original = source.seedV2Photo(photo)
+        val native = source.withDatabase { db ->
+            val (organization, imports) = source.organizedImports(db)
+            val (_, job) = organization.createJobWithCustomer(UUID.randomUUID().toString(),
+                listOf("Cvičný", "", ""), UUID.randomUUID().toString(), "Cvičné", "", "")
+            val copy = source.copyStore(db)
+            val operation = UUID.randomUUID()
+            copy.reserve(copy.pin(operation, mapOf(photo to null), job.id))
+            copy.resume(operation)
+            source.backupStore(db, imports).exportZip64CandidateToPrivateStage()
+        }
+        try {
+            withDatabase { db ->
+                val (organization, imports) = organizedImports(db)
+                val store = backupStore(db, imports, copyHistoryFixture = true)
+                val operation = UUID.randomUUID()
+                store.publishZip64CopyCandidate(operation, store.prepareZip64CopyCandidate { native.inputStream() })
+                val evidence = checkNotNull(store.findImportedCopyHistoryForFixture(operation))
+                val link = evidence.audit.single().links.single()
+                val inTrash = PhotoId(checkNotNull(link.localTargetId))
+                val live = (imports.list().confirmed.toSet() - inTrash).single()
+                val exact = imports.open(live)
+                assertEquals(original.snapshot.dimensions.single().measurement, exact.snapshot.dimensions.single().measurement)
+                trashStore(db).trash(mapOf(inTrash to PhotoTrashLocation(evidence.audit.single().localDestinationId)),
+                    UUID.randomUUID(), 1)
+                val stage = store.exportOrganizationTrashCandidateToPrivateStage(includeTrash = false)
+                check(stage.length() in 1..16L * 1024 * 1024)
+                val payload = PortableBackupArchive.readImportedHistoryCandidate(stage)
+                assertFalse(payload.cut.includesTrash)
+                assertTrue(payload.cut.trashEntries.isEmpty())
+                val only = payload.cut.documents.single()
+                assertEquals(live.documentId, only.head.documentId)
+                assertEquals(organization.placement(live), only.nodeId)
+                assertEquals(exact.snapshot, SnapshotCodec.decode(only.revisions.first().snapshot))
+                assertEquals(setOf(link.archiveTargetId), payload.history.single().omittedArchiveTargets)
+                Files.move(stage.toPath(), out.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+                syncPrivateDirectory(context.filesDir)
+                println("CRAFTPLAN_V6_TRANSFER_EXPORTED " + sha256(out.readBytes()))
+            }
+        } finally { check(native.delete()) }
+    }
+
+    @Test
+    fun crossDeviceV6BackupRestore() = isolated(crossDeviceRole = "SM-X936B") {
+        val token = crossDeviceToken()
+        val archive = File(context.filesDir, "backup-qa-in-$token.zip")
+        val expected = checkNotNull(InstrumentationRegistry.getArguments().getString("craftplanCrossDeviceSha"))
+        check(expected.matches(Regex("[a-f0-9]{64}")))
+        assertTrue(Files.isRegularFile(archive.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS))
+        assertTrue(archive.length() in 1..16L * 1024 * 1024)
+        assertEquals(expected, sha256(archive.readBytes()))
+        val media = mutableMapOf<PhotoId, ByteArray>()
+        val transferred = PortableBackupArchive.readImportedHistoryCandidate(archive, stageMedia = { photo, bytes ->
+            media[photo.id] = bytes
+        })
+        assertFalse(transferred.cut.includesTrash)
+        val document = transferred.cut.documents.single()
+        val id = PhotoId(document.head.documentId)
+        val evidence = transferred.history.single()
+        assertEquals(1, evidence.omittedArchiveTargets.size)
+        withDatabase { db ->
+            val (_, imports) = organizedImports(db)
+            assertFalse(db.backupCatalog().hasNonSyntheticWork())
+            val store = backupStore(db, imports, copyHistoryFixture = true)
+            val startup = PortableBackupStartup { store.reconcileZip64CandidatePublication() }
+            // Start the real Android picker explicitly in Downloads so a deleted
+            // destination from a previous Save test cannot hide this exact row.
+            withWideBackupFromSystemPicker(context, archive) { chosen ->
+                val restored = startup.duringRestore {
+                    PortableBackupAndroidDocuments(context).restoreOrganizationTrashCandidateFromDocument(
+                        store, chosen, PortableBackupRestoreControl())
+                }
+                assertEquals(transferred.cut.backupId, restored.backupId)
+                assertFalse(restored.includesTrash)
+            }
+        }
+        withDatabase { db ->
+            val (organization, imports) = organizedImports(db)
+            assertEquals(listOf(id), imports.list().confirmed)
+            val photo = imports.open(id)
+            assertEquals(DocumentVersion(document.head.storageGeneration, document.head.revisionId), photo.version)
+            assertArrayEquals(media.getValue(id), photo.photoBytes)
+            assertEquals(SnapshotCodec.decode(document.revisions.first().snapshot), photo.snapshot)
+            assertEquals(document.nodeId, organization.placement(id))
+            assertEquals(transferred.cut.nodes.associateBy { it.id }, organization.nodes().associateBy { it.id })
+            assertTrue(db.photoTrash().all().isEmpty())
+            assertEquals(1L, db.backupImportHistory().archivedCount())
+        }
+        assertEquals(expected, sha256(archive.readBytes()))
+        println("CRAFTPLAN_V6_TRANSFER_RESTORED $expected")
+    }
+
     private fun crossDeviceToken(): String = checkNotNull(
         InstrumentationRegistry.getArguments().getString("craftplanCrossDeviceToken"),
     ).also { check(it.matches(Regex("[a-f0-9]{32}"))) }
@@ -4651,8 +4750,12 @@ class StorageRuntimeQaTest {
                     InstrumentationRegistry.getArguments().getString("craftplanOrganizationTrashCopyQa") == "true")
             }
             if (copyHistoryFixture) {
-                check(context.wideBackupEnabled() && Build.MODEL == "SM-X936B" &&
-                    InstrumentationRegistry.getArguments().getString("craftplanCopyHistoryRoomQa") == "true")
+                val args = InstrumentationRegistry.getArguments()
+                val phoneTransfer = Build.MODEL == "SM-S928B" &&
+                    args.getString("craftplanCrossDeviceQa") == "true" &&
+                    args.getString("craftplanCrossDeviceToken")?.matches(Regex("[a-f0-9]{32}")) == true
+                check(context.wideBackupEnabled() && (Build.MODEL == "SM-X936B" || phoneTransfer) &&
+                    args.getString("craftplanCopyHistoryRoomQa") == "true")
             }
             val sync = ::syncPrivateDirectory
             return PortableBackupStore(directory, sync, { stage, final ->
