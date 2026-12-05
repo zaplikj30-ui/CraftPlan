@@ -18,6 +18,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.DisposableHandle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -424,6 +425,8 @@ internal class PhotoEditorState(
 
     var organizationTrashFailed by mutableStateOf(false)
         private set
+    var organizationTrashBlockedByEditor by mutableStateOf(false)
+        private set
     var organizationTrashRestoredToRecovery by mutableStateOf<Int?>(null)
         private set
 
@@ -432,6 +435,7 @@ internal class PhotoEditorState(
 
     fun clearOrganizationTrashMessage() {
         organizationTrashFailed = false
+        organizationTrashBlockedByEditor = false
         organizationTrashRestoredToRecovery = null
     }
 
@@ -482,7 +486,16 @@ internal class PhotoEditorState(
         clearOrganizationTrashMessage()
         viewModelScope.launch {
             var success = false
+            var permit: TrashEditorAccess.Permit? = null
             try {
+                if (treeTrashEnabled) {
+                    permit = storage.trashEditorAccess.tryTrash()
+                    if (permit == null) {
+                        organizationTrashBlockedByEditor = true
+                        completed(false)
+                        return@launch
+                    }
+                }
                 importRefresh?.join()
                 organizationTrashRestoredToRecovery = withContext(Dispatchers.IO) { action() }
                 lastTrashBatch = null
@@ -492,6 +505,7 @@ internal class PhotoEditorState(
             } catch (_: Exception) {
                 organizationTrashFailed = true
             } finally {
+                permit?.close()
                 organizationBusy = false
             }
             if (treeTrashEnabled) refreshOrganization()
@@ -536,6 +550,35 @@ internal class PhotoEditorState(
     private var saveJob: Job? = null
     private var retainedHistoryVersion: DocumentVersion? = null
 
+    private var editorPermit: TrashEditorAccess.Permit? = null
+    private var editorPermitCleanup: DisposableHandle? = null
+
+    private suspend fun beginEditorAccess() {
+        if (!treeTrashEnabled) return
+        check(editorPermit == null)
+        val permit = storage.trashEditorAccess.openEditor()
+        editorPermit = permit
+        // A ViewModel may be destroyed while its save is still leaving blocking
+        // I/O. Release only after the parent and all children have completed.
+        editorPermitCleanup = checkNotNull(viewModelScope.coroutineContext[Job]).invokeOnCompletion { permit.close() }
+    }
+
+    private fun releaseEditorAccess() {
+        editorPermitCleanup?.dispose()
+        editorPermitCleanup = null
+        editorPermit?.close()
+        editorPermit = null
+    }
+
+    private suspend fun withEditorAccess(action: suspend () -> Unit) {
+        try {
+            beginEditorAccess()
+            action()
+        } finally {
+            if (photo == null) releaseEditorAccess()
+        }
+    }
+
     fun openPhoto(id: PhotoId = PhotoId.SYNTHETIC_WORKBENCH) {
         if (photo != null || openingPhoto || importBusy || portableBackup.busy) return
         openingPhoto = true
@@ -543,12 +586,14 @@ internal class PhotoEditorState(
         failedPhotoRecovery = null
         viewModelScope.launch {
             try {
-                val (document, bitmap) = withContext(Dispatchers.IO) {
-                    val document = if (id == PhotoId.SYNTHETIC_WORKBENCH) syntheticRepository.open()
-                    else storage.imports.open(id)
-                    document to decodePhoto(document.photoBytes, document.snapshot.photo)
+                withEditorAccess {
+                    val (document, bitmap) = withContext(Dispatchers.IO) {
+                        val document = if (id == PhotoId.SYNTHETIC_WORKBENCH) syntheticRepository.open()
+                        else storage.imports.open(id)
+                        document to decodePhoto(document.photoBytes, document.snapshot.photo)
+                    }
+                    enterEditor(document, bitmap)
                 }
-                enterEditor(document, bitmap)
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
@@ -911,7 +956,9 @@ internal class PhotoEditorState(
                 }
                 val preview = checkNotNull(importPreview)
                 if (mode.confirmsAutomatically(resultSucceeded = true, sourceDamaged = preview.sourceDamaged)) {
-                    saveConfirmedPreview(preview, PhotoConfirmation.AUTOMATIC, source = null, timing = timing)
+                    withEditorAccess {
+                        saveConfirmedPreview(preview, PhotoConfirmation.AUTOMATIC, source = null, timing = timing)
+                    }
                 }
             } finally {
                 // In direct mode never flash a second photo preview while saving.
@@ -935,15 +982,17 @@ internal class PhotoEditorState(
         val id = cameraPreviewId ?: return
         if (!recoveringConfirmedPhoto || id == captureInFlight) return
         runImport(StoragePhase.OPEN) {
-            val (document, bitmap) = withContext(Dispatchers.IO) {
-                revokeCameraOutput(getApplication(), id)
-                val verified = storage.imports.recoverConfirmed(id)
-                verified to decodePhoto(verified.photoBytes, verified.snapshot.photo)
+            withEditorAccess {
+                val (document, bitmap) = withContext(Dispatchers.IO) {
+                    revokeCameraOutput(getApplication(), id)
+                    val verified = storage.imports.recoverConfirmed(id)
+                    verified to decodePhoto(verified.photoBytes, verified.snapshot.photo)
+                }
+                clearImportPreview()
+                failedPhotoRecovery = null
+                storageDiagnostic = null
+                enterEditor(document, bitmap)
             }
-            clearImportPreview()
-            failedPhotoRecovery = null
-            storageDiagnostic = null
-            enterEditor(document, bitmap)
         }
     }
 
@@ -1109,7 +1158,7 @@ internal class PhotoEditorState(
                 else stopCameraSeries()
             }
         }, timing = timing) {
-            saveConfirmedPreview(preview, confirmation, source, timing, series != null)
+            withEditorAccess { saveConfirmedPreview(preview, confirmation, source, timing, series != null) }
             savedForSeries = series != null
         }
     }
@@ -1231,6 +1280,7 @@ internal class PhotoEditorState(
         gestureEditing = false
         photo = null
         currentPhoto = null
+        releaseEditorAccess()
         diagnosticSession.resetTextMode(photoOpen = false)
         clearTestAppearances()
         storageDiagnostic = null

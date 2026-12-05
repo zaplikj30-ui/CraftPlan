@@ -4,6 +4,13 @@
 
 **[Mapa závazků a dalších kroků M2–M5](docs/CRAFTPLAN_MAPA_ZAVAZKU.md)** propojuje hlavní plán, katalog požadavků, schválené UX a skutečné ověření. Je to rozcestník, nikoli nový rozsah vývoje.
 
+### M2: Koš chrání rozpracovanou editaci v jiné instanci aplikace
+
+**PASS, 5. 12. 2026: 15 cílených JVM testů a 5/5 testů (8,314 s) na fyzickém Samsung SM-X936B, izolovaný `cz.craftplan.app.m2qa`.** Ve dvou samostatných Activity v různých systémových úlohách (nikoli vedle sebe ve split-screen režimu) otevřený editor zablokoval přesun cvičné zakázky, dokud byla změna kóty rozpracovaná. Po potvrzení, skutečném uložení a zavření editoru se stejný výběr přesunul. Po obnově vybrané zakázky zůstal původní snímek bajtově identický, umístění i přesná kóta `597 mm` souhlasily a druhá zakázka zůstala v Koši. Ověřená také atomická dávka při chybě zápisu, odmítnutí zastaralých zápisů, obnova přes systémový dialog a volitelné vynechání Koše bez ztráty aktivních fotografií. Předchozí pokus o systémový dialog bez testovacího přepínače skončil na vstupní kontrole, nikoli při ukládání; opakování se správným opt-in prošlo.
+
+- V izolované sestavě editor drží přístup po celou dobu editace včetně ukládání. Koš při otevřeném editoru nic nezmění a vysvětlí proč; editor spuštěný během operace počká a pak čte platný stav. Při zániku ViewModelu se přístup uvolní až po doběhnutí jeho práce. Nejde o uložení obsahu RAM při pádu procesu.
+- APK QA SHA-256 `2458d44c44899c01dcfe1985e6f12b1b5d40611202434a3325122105fabfd3e8`; Android QA `0431bca0421154ec4cb2676051ba0cb468e920a6556073198cb0ec4bc59ae2da`. Běžný balíček měl totožný kontrolní součet před i po zkoušce. **NOT RUN:** současné zobrazení dvou oken vedle sebe a test běžného vydání. Trvalý výmaz a automatické čištění se v tomto kroku nezapínají.
+
 ### M2: společný vratný Koš zakázek a složek (izolované QA)
 
 **PASS 2/2 (3,901 s), 5. 12. 2026, fyzický Samsung SM-X936B, `cz.craftplan.app.m2qa`.** `StorageRuntimeQaTest#organizationTreeTrashSelectionAndRestoreFromTheSharedMenu` dlouhým stiskem označil jednu cvičnou zakázku, přidal druhou, přesunul obě do společného Koše a přes cílené tlačítko **Obnovit** vrátil jen první. Zobrazené původní umístění i nezávislý stav druhého pohledu souhlasily; druhá zůstala v Koši. `#organizationTreeTrashSiblingSelectionIsAtomicAndProjectsOneGraph` ověřil vrácení celé transakce při chybě druhého zápisu, opakování po ztraceném potvrzení a konzistentní zobrazení stromu. Sestavení se striktní offline kontrolou závislostí prošlo. Běžný balíček `cz.craftplan.app` zůstal shodný před i po testu.

@@ -200,7 +200,9 @@ internal fun OrganizationHome(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(stringResource(R.string.organization_trash_confirm, selected.size))
-                    if (state.organizationTrashFailed) Text(stringResource(R.string.organization_trash_failed))
+                    if (state.organizationTrashBlockedByEditor) {
+                        Text(stringResource(R.string.organization_trash_close_editor))
+                    } else if (state.organizationTrashFailed) Text(stringResource(R.string.organization_trash_failed))
                 }
             },
             confirmButton = {
@@ -227,7 +229,9 @@ internal fun OrganizationHome(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(stringResource(R.string.organization_trash_confirm_branches, proposed.size))
-                    if (state.organizationTrashFailed) Text(stringResource(R.string.organization_trash_failed))
+                    if (state.organizationTrashBlockedByEditor) {
+                        Text(stringResource(R.string.organization_trash_close_editor))
+                    } else if (state.organizationTrashFailed) Text(stringResource(R.string.organization_trash_failed))
                 }
             },
             confirmButton = {
@@ -252,6 +256,7 @@ internal fun OrganizationHome(
             busy = !canNavigate || state.photoListStatus == PhotoListStatus.LOADING,
             mayRestore = trashCanMutate,
             failed = state.organizationTrashFailed,
+            blockedByEditor = state.organizationTrashBlockedByEditor,
             restoredToRecovery = state.organizationTrashRestoredToRecovery,
             onRestore = state::restoreOrganizationPhotos,
             treeItems = state.treeTrashItems,

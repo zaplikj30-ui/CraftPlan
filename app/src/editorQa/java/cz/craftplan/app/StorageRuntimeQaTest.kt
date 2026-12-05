@@ -1179,6 +1179,8 @@ class StorageRuntimeQaTest {
     @Test
     fun organizationTreeTrashSelectionAndRestoreFromTheSharedMenu() = isolated(allowIsolatedM2Tablet = true) {
         check(context.wideBackupEnabled())
+        val protectedPhoto = PhotoId(UUID.randomUUID().toString())
+        seedV2Photo(protectedPhoto)
         withDatabase { db ->
             val tx = RoomDocumentTransactions(db)
             val (organization, imports) = organizedImports(db, guardTreeTrash = true)
@@ -1186,6 +1188,7 @@ class StorageRuntimeQaTest {
                 listOf("Cvičný zákazník Koš", "", ""), UUID.randomUUID().toString(), "Cvičná první zakázka", "", "")
             val second = organization.create(UUID.randomUUID().toString(), OrganizationKind.JOB,
                 customer.id, "Cvičná druhá zakázka", "", "")
+            organization.moveConfirmedPhotos(mapOf(protectedPhoto to null), first.id)
             val tree = OrganizationTreeTrashStore(tx, db.organization(), db.organizationTreeTrash(),
                 db.photoCopies(), db.photoTrash(), { !imports.hasBackupDrafts() }, { syncPrivateDirectory(dbFile.parentFile!!) })
             val session = OrganizationCopySession(copyStore(db, guardTreeTrash = true), object : OrganizationCopyCheckpoint {
@@ -1197,8 +1200,12 @@ class StorageRuntimeQaTest {
             val storage = DocumentStorage(repository(db), imports, organization, backup, session,
                 trashStore(db, guardTreeTrash = true),
                 PortableBackupStartup { backup.reconcileZip64CandidatePublication() }, tree)
-            exerciseTreeTrashUserControls(context, storage, customer, first, second)
+            exerciseTreeTrashUserControls(context, storage, customer, first, second, protectedPhoto)
             assertEquals(listOf(second.id), tree.entries().map { it.rootId })
+            assertEquals(first.id, organization.placement(protectedPhoto))
+            val restored = imports.open(protectedPhoto)
+            assertEquals("597 mm", restored.snapshot.dimensions.single().measurement?.originalInput)
+            assertArrayEquals(photoBytes, restored.photoBytes)
         }
     }
 

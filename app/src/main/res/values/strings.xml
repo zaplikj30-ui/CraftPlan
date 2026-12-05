@@ -237,6 +237,7 @@
     <string name="organization_trash_restore_parent_first">Nejdřív obnov nadřazenou složku nebo zakázku.</string>
     <string name="organization_trash_confirm">Počet fotografií: %1$d. Z Koše je můžeš obnovit. Nic se nemaže natrvalo.</string>
     <string name="organization_trash_failed">Stav se nepodařilo potvrdit. Zkontroluj seznam a zkus to znovu.</string>
+    <string name="organization_trash_close_editor">V jiném okně je otevřený editor. Nejdřív v něm dokonči práci a zavři ho.</string>
     <string name="organization_trash_empty">Koš je prázdný.</string>
     <string name="organization_trash_photo">Fotografie v Koši %1$d</string>
     <string name="organization_trash_restore">Obnovit označené</string>

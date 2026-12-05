@@ -29,6 +29,7 @@ internal data class DocumentStorage(
     val trash: PhotoTrashStore? = null,
     val backupStartup: PortableBackupStartup? = null,
     val treeTrash: OrganizationTreeTrashStore? = null,
+    val trashEditorAccess: TrashEditorAccess = TrashEditorAccess(),
 )
 
 private fun openDocumentStorage(context: Context): DocumentStorage {

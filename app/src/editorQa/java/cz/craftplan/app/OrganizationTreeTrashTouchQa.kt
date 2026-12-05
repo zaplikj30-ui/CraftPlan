@@ -14,15 +14,26 @@ import androidx.test.platform.app.InstrumentationRegistry
 
 internal fun exerciseTreeTrashUserControls(
     context: Context, storage: DocumentStorage, customer: OrganizationNode,
-    first: OrganizationNode, second: OrganizationNode,
+    first: OrganizationNode, second: OrganizationNode, protectedPhoto: PhotoId,
 ) {
     val inst = InstrumentationRegistry.getInstrumentation()
     val app = context.applicationContext as Application
     check(app.wideBackupEnabled() && Build.MODEL == "SM-X936B")
     val owners = ViewModelStore()
-    val launched = inst.startActivitySync(Intent(app, MainActivity::class.java)
+    fun launchWindow() = inst.startActivitySync(Intent(app, MainActivity::class.java)
         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK)) as MainActivity
+    val editingWindow = launchWindow()
+    var listWindow: MainActivity? = null
     try {
+        lateinit var editor: PhotoEditorState
+        inst.runOnMainSync {
+            editor = PhotoEditorState(app, storage.synthetic, storage)
+            owners.put("isolated-trash-editor", editor)
+            editor.openPhoto(protectedPhoto)
+        }
+        val launched = launchWindow().also { listWindow = it }
+        check(launched !== editingWindow && launched.taskId != editingWindow.taskId)
+
         lateinit var observer: PhotoEditorState
         inst.runOnMainSync {
             val state = PhotoEditorState(app, storage.synthetic, storage)
@@ -84,11 +95,36 @@ internal fun exerciseTreeTrashUserControls(
             }
             done
         }
+        fun editorWhen(label: String, condition: () -> Boolean) = wait(label) {
+            var ready = false
+            inst.runOnMainSync { ready = condition() }
+            ready
+        }
+        editorWhen("second activity loaded the cvičná photo") {
+            editor.currentPhoto?.id == protectedPhoto && editor.photo != null && !editor.openingPhoto
+        }
+        inst.runOnMainSync {
+            editor.openValue(editor.scene.dimensions.single())
+            editor.valueDraft = checkNotNull(editor.valueDraft).type("597 mm")
+            check(editor.saveStatus == DocumentSaveStatus.EDITING)
+        }
         click(checkNotNull(first.name), long = true)
         click(checkNotNull(second.name))
         clickLabel(R.string.organization_selection_actions)
         clickLabel(R.string.organization_trash_move)
         wait("branch confirmation") { find(app.getString(R.string.organization_trash_confirm_branches, 2)) != null }
+        clickLabel(R.string.organization_trash_move)
+        wait("uncommitted edit blocks Trash in the other activity") {
+            find(app.getString(R.string.organization_trash_close_editor)) != null
+        }
+        inst.runOnMainSync {
+            check(editor.valueDraft?.input == "597 mm")
+            check(editor.confirmValue())
+        }
+        editorWhen("exact edited value saved before close") {
+            editor.saveStatus == DocumentSaveStatus.SAVED && !editor.hasUnsavedChanges
+        }
+        inst.runOnMainSync { editor.closePhoto() }
         clickLabel(R.string.organization_trash_move)
         observe(hidesFirst = true)
         wait("both removed from active list") {
@@ -110,7 +146,7 @@ internal fun exerciseTreeTrashUserControls(
         observe(hidesFirst = false)
         wait("restored branch disappears from Trash") { find(label) == null }
     } finally {
-        inst.runOnMainSync { owners.clear(); launched.finishAndRemoveTask() }
+        inst.runOnMainSync { owners.clear(); listWindow?.finishAndRemoveTask(); editingWindow.finishAndRemoveTask() }
         inst.waitForIdleSync()
     }
 }

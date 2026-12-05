@@ -30,6 +30,7 @@ internal fun OrganizationTrashDialog(
     busy: Boolean,
     mayRestore: Boolean,
     failed: Boolean,
+    blockedByEditor: Boolean,
     restoredToRecovery: Int?,
     onRestore: (List<PhotoTrashEntry>) -> Unit,
     onClose: () -> Unit,
@@ -47,7 +48,8 @@ internal fun OrganizationTrashDialog(
         title = { Text(stringResource(R.string.organization_trash)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                if (failed) Text(stringResource(R.string.organization_trash_failed), color = MaterialTheme.colorScheme.error)
+                if (blockedByEditor) Text(stringResource(R.string.organization_trash_close_editor))
+                else if (failed) Text(stringResource(R.string.organization_trash_failed), color = MaterialTheme.colorScheme.error)
                 if (restoredToRecovery != null) {
                     val message = if (restoredToRecovery > 0) R.string.organization_trash_restored_recovery
                         else R.string.organization_trash_restored
