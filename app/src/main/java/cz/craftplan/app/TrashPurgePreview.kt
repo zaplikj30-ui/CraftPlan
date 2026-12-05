@@ -40,6 +40,9 @@ internal sealed interface TrashPurgePreview {
         val nodes: List<OrganizationNode>,
         val documents: List<TrashPurgePhotoScope>,
         val photosKeepingMissingOriginal: List<PhotoTrashEntry>,
+        /** Ancestors displayed as context only; none are implied targets. */
+        val contextNodes: List<OrganizationNode> = emptyList(),
+        val contextTrashMarkers: List<OrganizationTrashMarker> = emptyList(),
     ) : TrashPurgePreview
 }
 
@@ -95,6 +98,18 @@ internal fun previewTrashPurge(
                 media.getValue(it.head.documentId).mediaId in protection.pinnedMediaIds
         }) return refuse(TrashPurgeRefusal.PROTECTED_CONTENT)
 
+    val nodesById = cut.nodes.associateBy { it.id }
+    val contextIds = hashSetOf<String>()
+    // Bind breadcrumbs to what the person actually sees. Each ancestor is
+    // visited once, even when hundreds of photos share the same branch.
+    for (start in selected.branches.map { it.originalParentId } +
+        selected.photos.mapNotNull { it.originalNodeId }) {
+        var id: String? = start
+        while (id != null && id !in nodeIds && contextIds.add(id)) {
+            id = nodesById[id]?.parentId
+        }
+    }
+
     return TrashPurgePreview.Scope(
         TrashPurgeSelection(selected.photos.sortedBy { it.photoId }, selected.branches.sortedBy { it.rootId }),
         cut.nodes.filter { it.id in nodeIds }.sortedBy { it.id },
@@ -103,5 +118,7 @@ internal fun previewTrashPurge(
                 document.revisions.map { it.revisionId to it.snapshotDigest })
         },
         cut.trashEntries.filter { it.photoId !in affectedIds && it.originalNodeId in nodeIds }.sortedBy { it.photoId },
+        cut.nodes.filter { it.id in contextIds }.sortedBy { it.id },
+        cut.organizationTrash.filter { it.rootId in contextIds }.sortedBy { it.rootId },
     )
 }

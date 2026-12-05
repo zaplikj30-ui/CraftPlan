@@ -65,6 +65,7 @@ private fun openDocumentStorage(context: Context): DocumentStorage {
         database.photoTrash(), database.backupCopyReceipts(), database.organizationTreeTrash(),
         { !imports.hasBackupDrafts() },
         scratchDirectory = { backupScratch.directory },
+        publicationJournalDirectory = File(privateDirectory, PortableBackupScratch.DIRECTORY_NAME),
     ) { photo, bytes ->
         val candidate = ImportCandidate(photo.id, photo.sha256)
         val admitted = if (photo.mimeType == PhotoMediaFormat.JPEG.mime) previewJpeg(candidate, bytes, photo)

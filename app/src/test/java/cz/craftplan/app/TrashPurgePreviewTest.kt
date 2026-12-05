@@ -121,4 +121,107 @@ class TrashPurgePreviewTest {
         assertNotEquals(initial, previewTrashPurge(cut.copy(documents = cut.documents + photo(job)),
             selected(jobMarker), quiet))
     }
+    @Test
+    fun mixedConfirmationSeparatesSelectedRootsDescendantsContextAndPhotosStayingInTrash() {
+        val extra = photo()
+        val secondMarker = discard(extra)
+        val mixedCut = cut.copy(documents = cut.documents + extra, trashEntries = cut.trashEntries + secondMarker,
+            organizationTrash = listOf(jobMarker, folderMarker))
+        val selected = TrashPurgeSelection(listOf(secondMarker), listOf(jobMarker, folderMarker))
+        val owner = Any()
+        val confirmation = (TrashPurgeConfirmation.fromPreview(owner, previewTrashPurge(mixedCut, selected, quiet))
+            as TrashPurgeConfirmationPreview.Ready).confirmation
+        val details = confirmation.details()
+        assertEquals(setOf(job.id, folder.id), details.affectedFoldersAndJobs.map { it.id }.toSet())
+        assertTrue(details.affectedFoldersAndJobs.all { it.explicitlySelected })
+        assertEquals(listOf(customer.id), details.contextNodes.map { it.id })
+        assertEquals(listOf(TrashPurgeDisplayPhoto(individuallyTrashed.head.documentId, folder.id, false)),
+            details.separatelyTrashedPhotosStaying)
+        assertEquals(setOf(inside.head.documentId, extra.head.documentId), details.affectedPhotos.map { it.id }.toSet())
+        assertEquals(listOf(extra.head.documentId), details.affectedPhotos.filter { it.explicitlySelected }.map { it.id })
+
+        val reordered = previewTrashPurge(mixedCut.copy(nodes = mixedCut.nodes.reversed(),
+            documents = mixedCut.documents.reversed(), organizationTrash = mixedCut.organizationTrash.reversed()),
+            selected.copy(branches = selected.branches.reversed()), quiet)
+        assertTrue(confirmation.stillMatches(owner, reordered))
+        assertFalse(confirmation.stillMatches(Any(), reordered))
+        assertFalse(confirmation.stillMatches(owner, previewTrashPurge(mixedCut, selected.copy(photos = emptyList()), quiet)))
+        assertFalse(confirmation.stillMatches(owner, previewTrashPurge(mixedCut,
+            selected.copy(branches = listOf(jobMarker)), quiet)))
+    }
+
+    @Test
+    fun mixedConfirmationRejectsRevisionMoveAncestorRenameAndNewSeparatelyTrashedPhoto() {
+        val otherSelected = photo()
+        val otherMarker = discard(otherSelected, other)
+        val mixedCut = cut.copy(documents = cut.documents + otherSelected, trashEntries = cut.trashEntries + otherMarker)
+        val selection = TrashPurgeSelection(listOf(otherMarker), listOf(jobMarker))
+        val owner = Any()
+        val before = previewTrashPurge(mixedCut, selection, quiet)
+        val ready = (TrashPurgeConfirmation.fromPreview(owner, before) as TrashPurgeConfirmationPreview.Ready).confirmation
+        val revisionId = id()
+        val previous = inside.revisions.single()
+        val edited = inside.copy(head = inside.head.copy(revisionId = revisionId, previousRevisionId = previous.revisionId),
+            revisions = listOf(previous.copy(revisionId = revisionId, previousRevisionId = previous.revisionId,
+                saveOperationId = id(), editGeneration = 2L), previous))
+        val extra = photo()
+        val cases = listOf(
+            mixedCut.copy(documents = mixedCut.documents.map { if (it == inside) edited else it }),
+            mixedCut.copy(documents = mixedCut.documents.map { if (it == inside) it.copy(nodeId = other.id) else it }),
+            mixedCut.copy(nodes = mixedCut.nodes.map { if (it == customer) it.copy(name = "Přejmenováno") else it }),
+            mixedCut.copy(documents = mixedCut.documents + extra, trashEntries = mixedCut.trashEntries + discard(extra, folder)),
+        )
+        for (case in cases) {
+            val changed = previewTrashPurge(case, selection, quiet)
+            assertTrue(changed.toString(), changed is TrashPurgePreview.Scope)
+            assertFalse(ready.stillMatches(owner, changed))
+        }
+        assertFalse(ready.stillMatches(owner, previewTrashPurge(mixedCut, selection, quiet.copy(
+            pinnedMediaIds = setOf(SnapshotCodec.decode(inside.revisions.single().snapshot).photo.mediaId)))))
+    }
+
+    @Test
+    fun previouslyRecoveredPhotoIsNotReportedAsStillInTrash() {
+        val recovered = individualMarker.copy(restoredToRecovery = true)
+        val owner = Any()
+        val before = previewTrashPurge(cut.copy(trashEntries = listOf(recovered)), selected(jobMarker), quiet)
+        val ready = (TrashPurgeConfirmation.fromPreview(owner, before) as TrashPurgeConfirmationPreview.Ready).confirmation
+        assertTrue(ready.details().separatelyTrashedPhotosStaying.isEmpty())
+        assertEquals(listOf(recovered.photoId), ready.details().previouslyRecoveredPhotosStaying.map { it.id })
+        assertFalse(ready.stillMatches(owner, previewTrashPurge(cut, selected(jobMarker), quiet)))
+    }
+
+    @Test
+    fun contextualAncestorTrashMarkerAffectsConfirmationButIsNotATarget() {
+        val nested = cut.copy(organizationTrash = listOf(folderMarker, jobMarker))
+        val owner = Any()
+        val initial = previewTrashPurge(nested, selected(folderMarker), quiet)
+        val ready = (TrashPurgeConfirmation.fromPreview(owner, initial) as TrashPurgeConfirmationPreview.Ready).confirmation
+        assertEquals(listOf(folder.id), ready.details().affectedFoldersAndJobs.map { it.id })
+        assertEquals(listOf(job.id), ready.details().contextNodes.filter { it.contextHasOwnTrashMarker }.map { it.id })
+        assertFalse(ready.stillMatches(owner, previewTrashPurge(
+            nested.copy(organizationTrash = listOf(folderMarker)), selected(folderMarker), quiet)))
+    }
+
+    @Test
+    fun stalePublicationFilesBlockWithoutCreatingOrCleaningWorkArea() {
+        val parent = java.nio.file.Files.createTempDirectory("craftplan-trash-preview-").toFile()
+        try {
+            val scratch = java.io.File(parent, PortableBackupScratch.DIRECTORY_NAME)
+            assertTrue(PortableBackupRestoreJournal.definitelyAbsentForTrashPreview(scratch))
+            assertFalse(scratch.exists())
+            assertTrue(scratch.mkdir())
+            for (mode in PortableBackupRestoreJournal.Mode.entries) {
+                val journal = java.io.File(scratch, mode.fileName)
+                journal.writeText("neúplný záznam")
+                assertFalse(PortableBackupRestoreJournal.definitelyAbsentForTrashPreview(scratch))
+                assertEquals("neúplný záznam", journal.readText())
+                assertTrue(journal.delete())
+            }
+            assertTrue(PortableBackupRestoreJournal.definitelyAbsentForTrashPreview(scratch))
+        } finally {
+            check(parent.deleteRecursively())
+        }
+    }
+
 }

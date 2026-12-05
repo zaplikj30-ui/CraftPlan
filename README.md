@@ -4,6 +4,12 @@
 
 **[Mapa závazků a dalších kroků M2–M5](docs/CRAFTPLAN_MAPA_ZAVAZKU.md)** propojuje hlavní plán, katalog požadavků, schválené UX a skutečné ověření. Je to rozcestník, nikoli nový rozsah vývoje.
 
+### M2: přesný náhled smíšeného výběru před nevratnou akcí Koše (jen čtení)
+
+**PASS 5. 12. 2026: 83 cílených JVM testů bez chyb, selhání či přeskočení; 13 testů náhledu Koše, z toho pět nových.** Náhled odlišuje zvolené zakázky/složky, jejich skutečné součásti, nadřazený kontext mimo výmaz, samostatné fotografie ponechané v Koši i fotografie již přesunuté do „Obnovené z koše“. Překrývající se výslovný výběr se nezapočítá dvakrát, změna pouhého pořadí je neškodná. Změna vybraných položek, revize, umístění, kontextu nebo samostatně vyřazeného obsahu starý náhled zneplatní; chráněný odkaz jej odmítne.
+
+Nezávislá statická kontrola odhalila chybějící ověření neuzavřených žurnálů a nesprávné označení již obnovené fotografie; obojí opraveno a cíleně znovu zkontrolováno. Při zjištěném nebo nejasném žurnálu náhled skončí bez čtení katalogu a ani nezakládá či neuklízí dočasné soubory. Náhled platí jen v konkrétní otevřené instanci a není oprávněním k zápisu. Ověření musí budoucí writer zopakovat pod stejným zámkem uvnitř transakce. **NOT RUN:** Android UI, APK a reálné zakázky. Tlačítko skupinového výmazu není zapnuté, žádný soubor se tímto krokem neodstraňuje. Další brána: zákaz opětovného použití identit v zápisových cestách, pak potvrzení v izolovaném UI a transakční test hromadného rozsahu.
+
 ### M2: skutečný restart procesu během úklidu z Koše (jen izolované QA)
 
 **PASS 5. 12. 2026: 2/2 oddělené obnovy na fyzickém SM-X936B.** Pouze proces `cz.craftplan.app.m2qa` s jedinečnou cvičnou složkou byl cíleně ukončen. Před odstraněním souboru (`PENDING`, PID 20197 → 20245) nový proces ověřil původní cvičný soubor a dokončil úklid. Po unlink, ještě před konečnou synchronizací složky a zápisem výsledku (`ARMED`, PID 20286 → 20325), nový proces ověřil, že soubor už chybí, a doplnil doklad. Opakování bylo beze změny a jiná cvičná fotografie se v obou případech znovu otevřela se shodnými bajty. Ověřovací běhy `verifyIsolatedTrashMediaAfterKill` skončily pokaždé `OK (1 test)` (0,124 / 0,120 s).

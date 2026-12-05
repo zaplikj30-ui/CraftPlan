@@ -40,9 +40,11 @@ internal class PortableBackupStore(
     private val scratchDirectory: () -> File = { directory },
     private val candidateCheckpoint: (CandidatePublicationPoint) -> Unit = {},
     private val trashRetirementQa: TrashPhotoRetirementQa? = null,
+    private val publicationJournalDirectory: File = directory,
     private val verifyPhoto: (StoredPhoto, ByteArray) -> Unit,
 ) {
     private val copyPreparationOwner = Any()
+    private val trashConfirmationOwner = Any()
     private val archiveAccess = if (directory.name.startsWith("storage-qa-")) fixtureArchiveAccess
         else WorkspaceArchiveAccess()
 
@@ -196,7 +198,11 @@ internal class PortableBackupStore(
         }
         return archiveAccess.tryMaintenance {
             try {
-                previewTrashPurge(confirmedCut(allowOrganizationTrash = true), selection, protection)
+                if (!PortableBackupRestoreJournal.definitelyAbsentForTrashPreview(publicationJournalDirectory)) {
+                    TrashPurgePreview.Refused(TrashPurgeRefusal.WORKSPACE_BUSY)
+                } else {
+                    previewTrashPurge(confirmedCut(allowOrganizationTrash = true), selection, protection)
+                }
             } catch (_: BackupSourceNeedsReview) {
                 TrashPurgePreview.Refused(TrashPurgeRefusal.WORKSPACE_BUSY)
             } catch (_: InvalidPortableBackup) {
@@ -205,6 +211,18 @@ internal class PortableBackupStore(
                 TrashPurgePreview.Refused(TrashPurgeRefusal.INVALID_CATALOG)
             }
         } ?: TrashPurgePreview.Refused(TrashPurgeRefusal.WORKSPACE_BUSY)
+    }
+
+    internal suspend fun prepareTrashPurgeConfirmation(
+        selection: TrashPurgeSelection, protection: TrashPurgeProtection,
+    ): TrashPurgeConfirmationPreview = TrashPurgeConfirmation.fromPreview(trashConfirmationOwner,
+        previewTrashPurgeFromWorkspace(selection, protection))
+
+    internal suspend fun isTrashPurgeConfirmationCurrent(
+        confirmation: TrashPurgeConfirmation, currentSelection: TrashPurgeSelection, protection: TrashPurgeProtection,
+    ): Boolean {
+        if (!confirmation.belongsTo(trashConfirmationOwner)) return false
+        return confirmation.stillMatches(trashConfirmationOwner, previewTrashPurgeFromWorkspace(currentSelection, protection))
     }
 
     /** Callable only by the isolated fixture that injects the QA capability.

@@ -162,6 +162,16 @@ internal class PortableBackupRestoreJournal(
         internal const val FILE = ".restore-publication-v1"
         private const val DIGEST_BYTES = 32
         private const val MAX_RECORD_BYTES = 448 * 1024
+        /** Presence alone blocks a read-only Trash preview: never acquire
+         * a scratch lease or try to repair an unknown publication here. */
+        fun definitelyAbsentForTrashPreview(scratch: File): Boolean {
+            val root = scratch.toPath()
+            if (Files.notExists(root, NOFOLLOW_LINKS)) return true
+            return Files.isDirectory(root, NOFOLLOW_LINKS) && Mode.entries.all {
+                Files.notExists(root.resolve(it.fileName), NOFOLLOW_LINKS)
+            }
+        }
+
         fun mediaForStage(name: String, size: Int, stage: File): Media {
             val attributes = Files.readAttributes(stage.toPath(), BasicFileAttributes::class.java, NOFOLLOW_LINKS)
             if (!attributes.isRegularFile || attributes.size() != size.toLong()) throw IOException("Invalid restore media stage")
