@@ -30,6 +30,9 @@ internal suspend fun exerciseWideBackupCopyTouch(
     expectedTreeTrash: Boolean = false,
     expectedCounts: List<Int>? = null,
     expectedWithoutTrash: Boolean = false,
+    expectedRestoreNotice: Int? = null,
+    expectedRepeatRestoreNotice: Int? = null,
+    beforeRestore: suspend () -> Unit = {},
     checkCopied: suspend () -> Unit,
 ) {
     val inst = InstrumentationRegistry.getInstrumentation()
@@ -137,6 +140,25 @@ internal suspend fun exerciseWideBackupCopyTouch(
         tapLabel(R.string.organization_menu)
         tapLabel(R.string.editor_settings)
         tapLabel(R.string.backup_settings)
+        if (expectedRestoreNotice != null) {
+            check(archive != null && restartedWithCommit == null)
+            suspend fun restoreFromVisibleDialog(notice: Int, before: suspend () -> Unit) {
+                tapLabel(R.string.backup_restore)
+                selectExactPickerRow()
+                find(app.getString(R.string.backup_restore_confirmation_title))
+                if (expectedWithoutTrash) find(app.getString(R.string.backup_trash_restore_caveat))
+                before()
+                tapLabel(R.string.backup_restore_now)
+                find(app.getString(notice))
+                checkCopied()
+            }
+            restoreFromVisibleDialog(expectedRestoreNotice, beforeRestore)
+            // Both actions use the same onscreen dialog and exact same ZIP.
+            // Recreating the Activity here would test focus/transition timing,
+            // not the refusal to replace an already restored workspace.
+            expectedRepeatRestoreNotice?.let { restoreFromVisibleDialog(it, checkCopied) }
+            return
+        }
         if (restartedWithCommit == null) {
             tapLabel(R.string.backup_import_copy)
             selectExactPickerRow()
@@ -170,6 +192,13 @@ internal suspend fun exerciseWideBackupCopyTouch(
     } finally {
         try {
             inst.runOnMainSync { owners.clear(); activity?.finish() }
+            val deadline = SystemClock.uptimeMillis() + 5_000
+            var destroyed = activity == null
+            while (!destroyed && SystemClock.uptimeMillis() < deadline) {
+                inst.runOnMainSync { destroyed = activity?.isDestroyed != false }
+                if (!destroyed) SystemClock.sleep(30)
+            }
+            check(destroyed) { "Isolated Activity did not finish" }
         } finally {
             media?.let { check(resolver.delete(it, null, null) == 1) }
         }

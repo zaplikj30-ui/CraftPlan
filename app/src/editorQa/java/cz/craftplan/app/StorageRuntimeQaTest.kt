@@ -1885,6 +1885,41 @@ class StorageRuntimeQaTest {
                     assertFalse(archive.cut.includesTrash)
                     assertEquals(1, archive.cut.documents.size)
                     assertEquals(1, archive.history.single().omittedArchiveTargets.size)
+
+                    // Direct restore is deliberately different from import-as-copy.
+                    // It may keep IDs only when the isolated workspace is empty.
+                    val clean = newBackupTarget()
+                    val originalDocument = archive.cut.documents.single()
+                    val restoredId = PhotoId(originalDocument.head.documentId)
+                    val archiveDigest = sha256(v6.readBytes())
+                    clean.withDatabase { db ->
+                        val (organization, imports) = clean.organizedImports(db)
+                        val store = clean.backupStore(db, imports, copyHistoryFixture = true)
+                        val checkpoint = PortableBackupCopyAttempt(clean.dbFile.parentFile!!, ::syncPrivateDirectory)
+                        val storage = DocumentStorage(clean.repository(db), imports, organization, store,
+                            backupStartup = PortableBackupStartup { store.reconcileZip64CandidatePublication() })
+                        suspend fun verifyExactRestoredWork() {
+                            assertEquals(listOf(restoredId), imports.list().confirmed)
+                            val opened = imports.open(restoredId)
+                            assertArrayEquals(photoBytes, opened.photoBytes)
+                            assertEquals(originalDocument.head.revisionId, opened.version.revisionId)
+                            assertEquals(seeded.snapshot.dimensions.single().measurement,
+                                opened.snapshot.dimensions.single().measurement)
+                            assertEquals(originalDocument.nodeId, organization.placement(restoredId))
+                            assertEquals(1L, db.backupImportHistory().archivedCount())
+                            assertTrue(db.photoTrash().all().isEmpty())
+                            assertNull(checkpoint.read())
+                        }
+                        exerciseWideBackupCopyTouch(storage, checkpoint, v6, expectedWithoutTrash = true,
+                            expectedRestoreNotice = R.string.backup_restored_without_trash,
+                            expectedRepeatRestoreNotice = R.string.backup_target_not_empty,
+                            beforeRestore = {
+                                assertTrue(imports.list().confirmed.isEmpty())
+                                assertFalse(db.backupImportHistory().hasArchived())
+                            }) { verifyExactRestoredWork() }
+                        assertEquals(archiveDigest, sha256(v6.readBytes()))
+                    }
+
                     withDatabase { db ->
                         val (organization, imports) = organizedImports(db)
                         val store = backupStore(db, imports, copyHistoryFixture = true)

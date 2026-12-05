@@ -4,6 +4,12 @@
 
 **[Mapa závazků a dalších kroků M2–M5](docs/CRAFTPLAN_MAPA_ZAVAZKU.md)** propojuje hlavní plán, katalog požadavků, schválené UX a skutečné ověření. Je to rozcestník, nikoli nový rozsah vývoje.
 
+### M2: přímá obnova ze stejné nabídky a ochrana existující práce
+
+**PASS 5. 12. 2026: Android runner sestaven strict offline, 1/1 spojený dotykový test na SM-X936B (9,963 s).** Jedna záloha V6 bez Koše byla v nabídce Záloha vybrána třemi skutečnými cestami přes systémový výběr. Před potvrzením čistá testovací databáze zůstala prázdná. Přímá obnova zachovala totožnost fotky, její revizi, přesnou kótu, umístění a oddělený archivní doklad, a oznámila vynechání Koše. Druhé přímé obnovení stejného souboru nad právě obnovenou prací zobrazilo, že se nic nepřepsalo, a vše zůstalo beze změny. Třetí cesta „Importovat jako kopii“ v jiném izolovaném prostoru přidala jen jednu očekávanou novou fotku vedle původní. Zdrojový ZIP beze změny. První běh rozšířeného testu ztratil menu při vynuceném okamžitém otevření další Activity po úspěšné čisté obnově; opakovaná obnova se nyní zkouší ve stejném dialogu a další Activity čeká na skutečné ukončení předchozího okna. Žádné oslabení kontrol obsahu.
+
+Runner `0c6795c53a16e46a73c1b06c7b4b9bc2de7a0993f1d33c3bd384caf9c022adc1`, testovaná aplikace `f4727d80e5693fc69e4cd8db5c6060a01208f55178ab1ca3b02c4122bbfab950` a běžný CraftPlan beze změny. Pouze nový dotykový test, aplikace se znovu nesestavovala, JVM se znovu nespouštěly. **NOT RUN:** V6 export se skutečným systémovým dialogem Uložit (provedena příprava archivem po stejné větvi jako tlačítko a skutečný Android výběr pro obnovu), další závěrečné brány dle mapy závazků.
+
 ### M2: skutečné přerušení importu V6 před a po uložení
 
 **PASS 5. 12. 2026: Android runner sestaven strict offline, dvě skutečná ukončení testovacího procesu a 2/2 kontroly po restartu na SM-X936B.** Oba scénáře začaly výběrem V6 bez Koše v systémovém dialogu a potvrzením importu vedle existující fotky. Při ukončení po přesunu souboru, ale před potvrzením databáze nezůstala žádná nová fotografie, zakázka ani evidence (PID 23358 → 23535, ověření 2,791 s). Při ukončení po potvrzení databáze, ale před hláškou, zůstala právě jedna kopie, správná kóta i oddělený archivní doklad (23652 → 23802, 2,733 s). Opakování stejného pokusu nevytvořilo další kopii. Původní fotka a její revize se nezměnily. Systémový soubor byl vybrán a testovací řádek odstraněn ještě před přerušením.
