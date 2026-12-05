@@ -31,7 +31,7 @@ internal class InvalidPortableBackup(message: String, cause: Exception? = null) 
  * The upper candidate bound is a QA ceiling for later multi-GiB testing, not a UI limit. */
 internal enum class PortableBackupArchivePolicy(val maxBytes: Long, val allowsZip64: Boolean) {
     CLASSIC(MAX_BACKUP_FILE_BYTES, false),
-    ZIP64_CANDIDATE(5L * 1024 * 1024 * 1024, true);
+    ZIP64_CANDIDATE(21_000_000_000L, true);
 
     /** Conservative upper bound for the fixed, STORED entry layout. */
     fun checkedWriteUpperBound(mediaBytes: Long, manifestBytes: Int, mediaEntries: Int): Long {

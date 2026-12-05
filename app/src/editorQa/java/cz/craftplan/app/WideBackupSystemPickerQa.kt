@@ -120,7 +120,9 @@ internal suspend fun <T> withWideBackupFromSystemPicker(
 }
 
 /** Actual CreateDocument with a unique, verifiably local, empty destination. */
-internal suspend fun saveWideBackupToSystemDocument(context: Context, archive: File): BackupHandoffReceipt {
+internal suspend fun saveWideBackupToSystemDocument(
+    context: Context, archive: File, afterSave: suspend (Uri) -> Unit = {},
+): BackupHandoffReceipt {
     val args = InstrumentationRegistry.getArguments()
     check(BuildConfig.DEBUG && context.packageName == "cz.craftplan.app.m2qa" &&
         args.getString("craftplanWideSystemSaveQa") == "true")
@@ -187,6 +189,8 @@ internal suspend fun saveWideBackupToSystemDocument(context: Context, archive: F
         owned = document
         val receipt = PortableBackupAndroidDocuments(context).saveZip64CandidateDocument(archive, document)
         check(size(document) == archive.length())
+        afterSave(document)
+        check(size(document) == receipt.bytes)
         return receipt
     } finally {
         try {

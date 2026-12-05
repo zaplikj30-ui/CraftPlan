@@ -897,11 +897,17 @@ class StorageRuntimeQaTest {
     @Test
     fun savesWideZip64UsingSystemDialogOnTablet() = wideTabletRestore(viaPicker = false, saveViaPicker = true)
 
-    private fun wideTabletRestore(viaPicker: Boolean, saveViaPicker: Boolean = false) = isolated(allowIsolatedM2Tablet = true, timeoutMs = 600_000) {
+    @Test
+    fun savesAndRestoresTwentyGbZip64OnTablet() = wideTabletRestore(viaPicker = false, twentyGb = true)
+
+    private fun wideTabletRestore(
+        viaPicker: Boolean, saveViaPicker: Boolean = false, twentyGb: Boolean = false,
+    ) = isolated(allowIsolatedM2Tablet = true, timeoutMs = 900_000) {
         val args = InstrumentationRegistry.getArguments()
         check(args.getString("craftplanWideDiskQa") == "true" && context.packageName == "cz.craftplan.app.m2qa"
             && Build.MODEL == "SM-X936B")
-        assertWideSpace()
+        check(!twentyGb || args.getString("craftplanTwentyGbQa") == "true")
+        assertWideSpace(twentyGb)
         val edge = 3072
         val bitmap = android.graphics.Bitmap.createBitmap(edge, edge, android.graphics.Bitmap.Config.ARGB_8888)
         val media = try {
@@ -921,8 +927,10 @@ class StorageRuntimeQaTest {
         check(media.size in (4 * 1024 * 1024)..MAX_PHOTO_BYTES)
         val hash = sha256(media)
         val gib = 1024L * 1024 * 1024
-        val count = (4 * gib / media.size).toInt() + 2
-        check(count <= MAX_BACKUP_DOCUMENTS && count.toLong() * media.size < 5 * gib)
+        val lower = if (twentyGb) 20_000_000_000L else 4 * gib
+        val upper = if (twentyGb) PortableBackupArchivePolicy.ZIP64_CANDIDATE.maxBytes else 5 * gib
+        val count = (lower / media.size).toInt() + 2
+        check(count <= MAX_BACKUP_DOCUMENTS && count.toLong() * media.size < upper)
         fun id() = UUID.randomUUID().toString()
         val customer = OrganizationNode(id(), null, OrganizationKind.CUSTOMER.code, "Cvičný zákazník", "", "", 1)
         val job = OrganizationNode(id(), customer.id, OrganizationKind.JOB.code, "Cvičná zakázka", "", "", 2)
@@ -941,7 +949,7 @@ class StorageRuntimeQaTest {
         val archive = createWideFixture()
         PortableBackupArchive.writeZip64Candidate(archive, cut) { media }
         val size = archive.length()
-        assertTrue(size > 4 * gib && size < 5 * gib)
+        assertTrue(size > lower && size < upper)
         java.io.RandomAccessFile(archive, "r").use {
             it.seek(size - 42)
             assertEquals(0x504b0607, it.readInt())
@@ -963,9 +971,24 @@ class StorageRuntimeQaTest {
                 PortableBackupAndroidDocuments(context).restoreZip64CandidateFromDocument(backup, document)
             }
         }
-        val restored = if (viaPicker) withWideBackupFromSystemPicker(context, archive, ::restoreVia) else restoreVia(null)
+        val restored = when {
+            twentyGb -> {
+                var passed: BackupCut? = null
+                val receipt = saveWideBackupToSystemDocument(context, archive) { savedDocument ->
+                    // Read back first, then free only our own private generation.
+                    // Restore and the second hash check use the same local SAF document.
+                    Files.delete(archive.toPath())
+                    passed = restoreVia(savedDocument)
+                }
+                assertEquals(size, receipt.bytes)
+                println("CRAFTPLAN_TWENTY_GB_SAVED bytes=$size sha256=${receipt.sha256}")
+                checkNotNull(passed)
+            }
+            viaPicker -> withWideBackupFromSystemPicker(context, archive, ::restoreVia)
+            else -> restoreVia(null)
+        }
         assertEquals(cut.snapshotCutId, restored.snapshotCutId)
-        assertEquals(size, archive.length())
+        if (!twentyGb) assertEquals(size, archive.length())
         assertTrue(target.restoreStageNames().isEmpty())
         target.withDatabase { db ->
             val (organization, imports) = target.organizedImports(db)
@@ -1062,6 +1085,19 @@ class StorageRuntimeQaTest {
             assertEquals(listOf("incoming.zip"), stageChecks.first())
             assertEquals(2, stageChecks.last().size)
             assertFalse("incoming.zip" in stageChecks.last())
+            assertFalse(db.backupCatalog().hasNonSyntheticWork())
+            assertFalse(target.hasRestoredMedia())
+            assertTrue(target.restoreStageNames().isEmpty())
+            var verified = 0
+            val interrupted = target.backupStore(db, imports) { photo, bytes ->
+                if (++verified == 2) throw kotlinx.coroutines.CancellationException("QA interrupts staging")
+                previewJpeg(ImportCandidate(photo.id, photo.sha256), bytes, photo).bitmap.recycle()
+            }
+            val interruption = archive.inputStream().use {
+                runCatching { interrupted.restoreZip64CleanCandidate(it) }.exceptionOrNull()
+            }
+            assertTrue(interruption is kotlinx.coroutines.CancellationException)
+            assertEquals(2, verified)
             assertFalse(db.backupCatalog().hasNonSyntheticWork())
             assertFalse(target.hasRestoredMedia())
             assertTrue(target.restoreStageNames().isEmpty())
@@ -1328,11 +1364,12 @@ class StorageRuntimeQaTest {
         fun hasPrivateBackupStage(): Boolean =
             checkNotNull(directory.list()).any { it.startsWith(".craftplan-backup-") }
 
-        fun assertWideSpace() {
-            // Allow up to four <5 GiB copies with the system picker, plus
-            // a 10 GiB margin; never try to fill the device.
-            check(android.os.StatFs(directory.absolutePath).availableBytes >= 30L * 1024 * 1024 * 1024) {
-                "Wide QA requires 30 GiB free before generating disposable fixtures"
+        fun assertWideSpace(twentyGb: Boolean) {
+            // The 20 GB route releases the private archive before restoration.
+            // Still reserve four whole copies plus a margin, before any write.
+            val minimum = if (twentyGb) 100 else 30
+            check(android.os.StatFs(directory.absolutePath).availableBytes >= minimum * 1024L * 1024 * 1024) {
+                "Wide QA requires $minimum GiB free before generating disposable fixtures"
             }
         }
 

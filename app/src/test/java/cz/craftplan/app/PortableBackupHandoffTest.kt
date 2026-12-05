@@ -63,4 +63,44 @@ class PortableBackupHandoffTest {
         assertFalse(readBack)
         assertArrayEquals(source, privateStage.readBytes())
     }
+    @Test
+    fun fullDestinationAndCoroutineCancellationPreservePreviousBackup() = runBlocking {
+        val privateStage = folder.newFile().also { it.writeBytes(source) }
+        val previous = folder.newFile().also { it.writeBytes(source.reversedArray()) }
+        val bytes = previous.readBytes()
+        for (cancel in listOf(false, true)) {
+            val partial = folder.newFile()
+            var reopened = false
+            val job = kotlinx.coroutines.Job()
+            val error = IOException("synthetic ENOSPC after first block")
+            val result = runCatching {
+                kotlinx.coroutines.withContext(job) {
+                    saveAndReadBackZip64Candidate(privateStage, {
+                        val target = partial.outputStream()
+                        object : OutputStream() {
+                            override fun write(b: Int) = error("Expected a bounded block")
+                            override fun close() = target.close()
+                            override fun write(b: ByteArray, off: Int, len: Int) {
+                                if (target.channel.position() != 0L) throw error
+                                target.write(b, off, len)
+                                if (cancel) job.cancel()
+                            }
+                        }
+                    }) { reopened = true; partial.inputStream() }
+                }
+            }
+            job.complete()
+            if (cancel) assertTrue(result.exceptionOrNull() is kotlinx.coroutines.CancellationException)
+            else {
+                val failure = result.exceptionOrNull()
+                assertTrue(failure is IOException)
+                assertEquals(error.message, failure?.message)
+            }
+            assertFalse(reopened)
+            assertTrue(partial.length() in 1 until source.size.toLong())
+            assertArrayEquals(source, privateStage.readBytes())
+            assertArrayEquals(bytes, previous.readBytes())
+        }
+    }
+
 }
