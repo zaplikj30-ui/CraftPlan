@@ -4,6 +4,14 @@
 
 **[Mapa závazků a dalších kroků M2–M5](docs/CRAFTPLAN_MAPA_ZAVAZKU.md)** propojuje hlavní plán, katalog požadavků, schválené UX a skutečné ověření. Je to rozcestník, nikoli nový rozsah vývoje.
 
+### M2: společný vratný Koš zakázek a složek (izolované QA)
+
+**PASS 2/2 (3,901 s), 5. 12. 2026, fyzický Samsung SM-X936B, `cz.craftplan.app.m2qa`.** `StorageRuntimeQaTest#organizationTreeTrashSelectionAndRestoreFromTheSharedMenu` dlouhým stiskem označil jednu cvičnou zakázku, přidal druhou, přesunul obě do společného Koše a přes cílené tlačítko **Obnovit** vrátil jen první. Zobrazené původní umístění i nezávislý stav druhého pohledu souhlasily; druhá zůstala v Koši. `#organizationTreeTrashSiblingSelectionIsAtomicAndProjectsOneGraph` ověřil vrácení celé transakce při chybě druhého zápisu, opakování po ztraceném potvrzení a konzistentní zobrazení stromu. Sestavení se striktní offline kontrolou závislostí prošlo. Běžný balíček `cz.craftplan.app` zůstal shodný před i po testu.
+
+- APK QA SHA-256 `31ddaae86b4c6736be0be5d43eac108e40f3523fdf0597acca8cbb8cd24d225a`; Android QA `dd0164cf0d068913165e14f49e9058523ddb360c95521347b39919119498e1f2`.
+- Podržením se vybírají sourozenci z otevřeného seznamu; společný Koš zobrazuje typ a původní cestu. Vybraný celek jde vrátit na původní místo. Je-li nadřazený celek v Koši, obnovuje se nejdřív on. Není tu trvalé mazání ani společná dávka fotek a celých zakázek.
+- **NOT RUN / brána:** ovládání celých zakázek je nadále jen v izolované testovací sestavě. Před běžným nasazením ověřit souběžnou rozpracovanou editaci ve dvou skutečných oknech, zejména ochranu dosud neuložené práce; druhý testovaný stav nebyl samostatné systémové okno.
+
 ### Editor: dotyková plocha numerické klávesnice
 
 **PASS, 5. 12. 2026:** offline se striktní kontrolou závislostí prošlo 153 cílených JVM testů editoru včetně dělení mezer mezi sousedními klávesami; zkompilovaly se také Android QA testy. Číselné klávesy sdílejí mezery bez vzájemného překryvu. Krátká systémová hmatová odezva následuje jen po skutečné změně textu. **NOT RUN:** fyzický test hran kláves a hmatové odezvy; APK se kvůli této změně nesestavovalo.

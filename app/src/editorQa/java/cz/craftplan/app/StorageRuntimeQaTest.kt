@@ -1177,6 +1177,75 @@ class StorageRuntimeQaTest {
         }
 
     @Test
+    fun organizationTreeTrashSelectionAndRestoreFromTheSharedMenu() = isolated(allowIsolatedM2Tablet = true) {
+        check(context.wideBackupEnabled())
+        withDatabase { db ->
+            val tx = RoomDocumentTransactions(db)
+            val (organization, imports) = organizedImports(db, guardTreeTrash = true)
+            val (customer, first) = organization.createJobWithCustomer(UUID.randomUUID().toString(),
+                listOf("Cvičný zákazník Koš", "", ""), UUID.randomUUID().toString(), "Cvičná první zakázka", "", "")
+            val second = organization.create(UUID.randomUUID().toString(), OrganizationKind.JOB,
+                customer.id, "Cvičná druhá zakázka", "", "")
+            val tree = OrganizationTreeTrashStore(tx, db.organization(), db.organizationTreeTrash(),
+                db.photoCopies(), db.photoTrash(), { !imports.hasBackupDrafts() }, { syncPrivateDirectory(dbFile.parentFile!!) })
+            val session = OrganizationCopySession(copyStore(db, guardTreeTrash = true), object : OrganizationCopyCheckpoint {
+                private var token: UUID? = null
+                override fun read(): UUID? = token
+                override fun write(id: UUID?) { token = id }
+            }) { error("Tree Trash touch QA never copies photos") }
+            val backup = backupStore(db, imports)
+            val storage = DocumentStorage(repository(db), imports, organization, backup, session,
+                trashStore(db, guardTreeTrash = true),
+                PortableBackupStartup { backup.reconcileZip64CandidatePublication() }, tree)
+            exerciseTreeTrashUserControls(context, storage, customer, first, second)
+            assertEquals(listOf(second.id), tree.entries().map { it.rootId })
+        }
+    }
+
+    @Test
+    fun organizationTreeTrashSiblingSelectionIsAtomicAndProjectsOneGraph() = isolated(allowIsolatedM2Tablet = true) {
+        withDatabase { db ->
+            val tx = RoomDocumentTransactions(db)
+            val (organization, imports) = organizedImports(db, guardTreeTrash = true)
+            val (customer, first) = organization.createJobWithCustomer(UUID.randomUUID().toString(),
+                listOf("Cvičný", "", ""), UUID.randomUUID().toString(), "První", "", "")
+            val second = organization.create(UUID.randomUUID().toString(), OrganizationKind.JOB,
+                customer.id, "Druhá", "", "")
+            val folder = organization.create(UUID.randomUUID().toString(), OrganizationKind.FOLDER,
+                first.id, "Podsložka", "", "")
+            val allocator = { UUID.randomUUID() }
+            val chosen = listOf(first to allocator(), second to allocator())
+            val tree = OrganizationTreeTrashStore(tx, db.organization(), db.organizationTreeTrash(),
+                db.photoCopies(), db.photoTrash(), { !imports.hasBackupDrafts() }, { syncPrivateDirectory(dbFile.parentFile!!) })
+            val priorMarker = tree.put(folder, allocator(), 1)
+            assertTrue(runCatching { tree.putSiblings(listOf(first to allocator(), folder to allocator()), 2) }
+                .exceptionOrNull() is OrganizationTreeTrashConflict)
+            db.command("""
+                CREATE TRIGGER reject_second_selected_branch BEFORE INSERT ON organization_tree_trash
+                WHEN NEW.rootId = '${second.id}'
+                BEGIN SELECT RAISE(ABORT, 'qa rejects second selected branch'); END
+            """.trimIndent())
+            assertTrue(generateSequence(runCatching { tree.putSiblings(chosen, 2) }.exceptionOrNull()) { it.cause }
+                .any { it.message.orEmpty().contains("qa rejects second selected branch") })
+            assertEquals(listOf(priorMarker), tree.entries())
+            assertEquals(setOf(customer, first, second), tree.snapshot().active.toSet())
+            db.command("DROP TRIGGER reject_second_selected_branch")
+            val lost = OrganizationTreeTrashStore(tx, db.organization(), db.organizationTreeTrash(),
+                db.photoCopies(), db.photoTrash(), { !imports.hasBackupDrafts() }, { throw IOException("qa lost batch acknowledgement") })
+            assertEquals("qa lost batch acknowledgement",
+                runCatching { lost.putSiblings(chosen, 2) }.exceptionOrNull()?.message)
+            val confirmed = tree.putSiblings(chosen, 2)
+            assertEquals(listOf(customer), tree.snapshot().active)
+            val nested = tree.snapshot().trash.single { it.marker == priorMarker }
+            assertEquals(listOf(customer, first), nested.originalParents)
+            assertFalse(nested.canRestoreHere)
+            assertTrue(tree.snapshot().trash.filter { it.marker in confirmed }.all { it.canRestoreHere })
+            tree.restore(confirmed.first())
+            assertTrue(tree.snapshot().trash.single { it.marker == priorMarker }.canRestoreHere)
+        }
+    }
+
+    @Test
     fun organizationTreeTrashRestoreKeepsExactReceiptAcrossRestart() = isolated(allowIsolatedM2Tablet = true) {
         val marker = withDatabase { db ->
             val tx = RoomDocumentTransactions(db)

@@ -103,7 +103,26 @@ internal fun OrganizationHome(
         // selected again later when the underlying issue is resolved.
         selectedIds = projection.retainSelection(selectedIds)
     }
-    val inSelection = selected.isNotEmpty()
+    LaunchedEffect(state) { state.watchTreeTrashChanges() }
+    val children = if (!navigating || (gallery != null && gallery != GallerySource.JOBS)) emptyList()
+        else if (!locationReady) emptyList() else nodes.orEmpty().filter { it.parentId == current?.id }
+    val selectableBranches = if (state.treeTrashEnabled) children.filter {
+        it.kind == OrganizationKind.JOB || it.kind == OrganizationKind.FOLDER
+    } else emptyList()
+    var branchIds by remember(gallery, navigating, state.organizationNodeId) { mutableStateOf(emptySet<String>()) }
+    var branchProposal by remember(gallery, navigating, state.organizationNodeId) {
+        mutableStateOf<List<OrganizationNode>?>(null)
+    }
+    val selectedBranches = selectableBranches.filter { it.id in branchIds }
+    val inBranchSelection = selectedBranches.isNotEmpty()
+    val inSelection = selected.isNotEmpty() || inBranchSelection
+    LaunchedEffect(selectableBranches) {
+        branchIds = branchIds.intersect(selectableBranches.mapTo(hashSetOf()) { it.id })
+        if (branchProposal?.all { it in selectableBranches } == false) branchProposal = null
+    }
+    fun toggleBranch(id: String) {
+        branchIds = if (id in branchIds) branchIds - id else branchIds + id
+    }
     var moveDialog by remember(gallery, navigating, state.organizationNodeId) { mutableStateOf(false) }
     var moveFailed by remember(gallery, navigating, state.organizationNodeId) { mutableStateOf(false) }
     var copyDialog by remember(gallery, navigating, state.organizationNodeId) { mutableStateOf(false) }
@@ -201,6 +220,33 @@ internal fun OrganizationHome(
         )
     }
 
+    branchProposal?.let { proposed ->
+        AlertDialog(
+            onDismissRequest = { if (!state.organizationBusy) branchProposal = null },
+            title = { Text(stringResource(R.string.organization_trash_move)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(stringResource(R.string.organization_trash_confirm_branches, proposed.size))
+                    if (state.organizationTrashFailed) Text(stringResource(R.string.organization_trash_failed))
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    state.trashOrganizationBranches(proposed) { ok ->
+                        if (ok) { branchProposal = null; branchIds = emptySet() }
+                    }
+                }, enabled = canNavigate && trashCanMutate && proposed.all { it in selectableBranches }) {
+                    Text(stringResource(R.string.organization_trash_move))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { branchProposal = null }, enabled = !state.organizationBusy) {
+                    Text(stringResource(R.string.cancel_value))
+                }
+            },
+        )
+    }
+
     if (trashDialog) {
         OrganizationTrashDialog(photos, state.organizationThumbnails,
             busy = !canNavigate || state.photoListStatus == PhotoListStatus.LOADING,
@@ -208,6 +254,8 @@ internal fun OrganizationHome(
             failed = state.organizationTrashFailed,
             restoredToRecovery = state.organizationTrashRestoredToRecovery,
             onRestore = state::restoreOrganizationPhotos,
+            treeItems = state.treeTrashItems,
+            onRestoreTree = state::restoreOrganizationBranch,
             onClose = { trashDialog = false; state.clearOrganizationTrashMessage() },
         )
     }
@@ -238,7 +286,8 @@ internal fun OrganizationHome(
     }
 
     BackHandler(enabled = (navigating || gallery != null || inSelection) && canNavigate) {
-        if (inSelection) selectedIds = emptySet() else back()
+        if (inBranchSelection) branchIds = emptySet()
+        else if (inSelection) selectedIds = emptySet() else back()
     }
     if (settings) EditorSettingsDialog(
         state, onOpenBackup = if (BuildConfig.ENABLE_STRESS_TOOLS) {
@@ -313,7 +362,14 @@ internal fun OrganizationHome(
         }
     }
     Column(screen.padding(horizontal = 16.dp, vertical = 8.dp)) {
-        if (inSelection) {
+        if (inBranchSelection) {
+            OrganizationSelectionBar(selectedBranches.size, selectableBranches.size, canNavigate,
+                onClose = { branchIds = emptySet() },
+                onSelectAll = { branchIds = selectableBranches.mapTo(hashSetOf()) { it.id } },
+                onTrash = if (trashCanMutate) {
+                    { state.clearOrganizationTrashMessage(); branchProposal = selectedBranches }
+                } else null)
+        } else if (inSelection) {
             OrganizationSelectionBar(selected.size, eligible.size, canNavigate,
                 onClose = { selectedIds = emptySet() },
                 onSelectAll = { selectedIds = eligible },
@@ -414,8 +470,6 @@ internal fun OrganizationHome(
             Text(stringResource(R.string.document_open_failed))
             Text(stringResource(R.string.document_storage_diagnostic, code))
         }
-        val children = if (!navigating || (gallery != null && gallery != GallerySource.JOBS)) emptyList()
-            else if (!locationReady) emptyList() else nodes.orEmpty().filter { it.parentId == current?.id }
         var listLayoutRecorded by remember(state.photoListStatus, state.diagnosticsRecording) { mutableStateOf(false) }
         LazyVerticalGrid(
             columns = viewMode.minimumTileDp?.let { GridCells.Adaptive(it.dp) } ?: GridCells.Fixed(1),
@@ -457,8 +511,13 @@ internal fun OrganizationHome(
                 }
             }
             itemsIndexed(children, key = { _, node -> "node:${node.id}" }) { _, child ->
-                OrganizationPreviewTile(nodeLabel(child), viewMode, canNavigate && !inSelection, { state.showOrganizationNode(child.id) },
-                    icon = R.drawable.ic_organization_folder)
+                val branch = child in selectableBranches
+                OrganizationPreviewTile(nodeLabel(child), viewMode,
+                    canNavigate && selected.isEmpty() && (!inBranchSelection || branch),
+                    { if (inBranchSelection && branch) toggleBranch(child.id) else state.showOrganizationNode(child.id) },
+                    icon = R.drawable.ic_organization_folder,
+                    checked = (child.id in branchIds).takeIf { branch && inBranchSelection },
+                    onSelect = { toggleBranch(child.id) }.takeIf { branch && !inSelection })
             }
             val listReady = state.photoListStatus == PhotoListStatus.READY
             if (listReady && (root || current != null)) {
@@ -470,7 +529,7 @@ internal fun OrganizationHome(
                 }
                 itemsIndexed(candidates, key = { _, photo -> "photo:${photo.name}" }) { index, photo ->
                     OrganizationPreviewTile(stringResource(R.string.import_open_confirmed, index + 1),
-                        viewMode, canNavigate && (!inSelection || photo in eligible),
+                        viewMode, canNavigate && !inBranchSelection && (!inSelection || photo in eligible),
                         { if (inSelection) toggle(photo) else state.openPhoto(photo) },
                         icon = R.drawable.ic_home_gallery, photo = photo, thumbnails = state.organizationThumbnails,
                         checked = (photo in selected).takeIf { inSelection && photo in eligible },

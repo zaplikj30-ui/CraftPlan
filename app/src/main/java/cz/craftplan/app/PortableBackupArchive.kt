@@ -18,7 +18,7 @@ import java.util.zip.ZipOutputStream
  * this writer produces: ordinary single-volume ZIP, stored entries, no comments. */
 internal const val MAX_BACKUP_FILE_BYTES = 2L * 1024 * 1024 * 1024
 internal const val MAX_BACKUP_DOCUMENTS = 2_000
-private const val MAX_BACKUP_NODES = 10_000
+internal const val MAX_BACKUP_NODES = 10_000
 internal const val MAX_BACKUP_SNAPSHOT_BYTES = 32 * 1024 * 1024
 internal const val MAX_BACKUP_REVISIONS = 20_000
 private const val MAX_MANIFEST_BYTES = MAX_BACKUP_SNAPSHOT_BYTES + 16 * 1024 * 1024

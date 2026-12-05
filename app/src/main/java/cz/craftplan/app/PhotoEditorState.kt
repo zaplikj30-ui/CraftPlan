@@ -11,6 +11,9 @@ import android.provider.OpenableColumns
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.collect
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
@@ -195,11 +198,71 @@ internal class PhotoEditorState(
         else organizationNodeId = organizationNodes?.firstOrNull { it.id == id }?.parentId
     }
 
+    val treeTrashEnabled = application.wideBackupEnabled()
+    var treeTrashItems by mutableStateOf<List<OrganizationTreeTrashItem>>(emptyList())
+        private set
+    private data class TreeTrashBatch(val nodes: List<OrganizationNode>, val tokens: List<UUID>, val timestamp: Long)
+    private var treeTrashBatch: TreeTrashBatch? = null
+
+    fun watchTreeTrashChanges() {
+        if (!treeTrashEnabled || treeTrashWatcher?.isActive == true) return
+        treeTrashWatcher = viewModelScope.launch {
+            val store = withContext(Dispatchers.IO) { storage.treeTrash } ?: return@launch
+            store.changes.collect {
+                snapshotFlow {
+                    !organizationBusy && !portableBackup.busy && !importBusy && !openingPhoto && photo == null
+                }.first { it }
+                organizationRefresh?.cancel()
+                organizationRefresh = null
+                refreshOrganization()
+                refreshImports()
+            }
+        }
+    }
+
+    private var treeTrashWatcher: Job? = null
+
+    fun trashOrganizationBranches(selected: List<OrganizationNode>, completed: (Boolean) -> Unit) {
+        if (!treeTrashEnabled || selected.isEmpty()) return
+        val batch = treeTrashBatch?.takeIf { it.nodes == selected } ?: TreeTrashBatch(
+            selected, List(selected.size) { UUID.randomUUID() }, System.currentTimeMillis(),
+        )
+        treeTrashBatch = batch
+        runOrganizationTrashAction(completed) {
+            val store = checkNotNull(storage.treeTrash)
+            checkNotNull(storage.backupStartup).duringRestore { store.putSiblings(batch.nodes.zip(batch.tokens), batch.timestamp) }
+            null
+        }
+    }
+
+    fun restoreOrganizationBranch(marker: OrganizationTrashMarker) {
+        if (!treeTrashEnabled) return
+        runOrganizationTrashAction {
+            val store = checkNotNull(storage.treeTrash)
+            checkNotNull(storage.backupStartup).duringRestore { store.restore(marker) }
+            null
+        }
+    }
+
     fun refreshOrganization() {
         if (organizationBusy || organizationRefresh?.isActive == true) return
         organizationRefresh = viewModelScope.launch {
             try {
-                organizationNodes = withContext(Dispatchers.IO) { storage.organization?.nodes().orEmpty() }
+                val (visible, trashed) = withContext(Dispatchers.IO) {
+                    val snapshot = storage.treeTrash?.snapshot()
+                    if (snapshot != null) snapshot.active to snapshot.trash
+                    else storage.organization?.nodes().orEmpty() to emptyList()
+                }
+                val open = organizationNodeId
+                if (open != null && visible.none { it.id == open }) {
+                    organizationNodeId = (trashed.firstOrNull { it.marker.rootId == open }?.originalParents
+                        ?: organizationNodes.orEmpty().filter { it.id == open }
+                            .mapNotNull { old -> visible.find { it.id == old.parentId } })
+                        .lastOrNull { parent -> visible.any { it.id == parent.id } }?.id
+                    organizationEditingNode = null
+                }
+                organizationNodes = visible
+                treeTrashItems = trashed
                 organizationFailed = false
             } catch (error: CancellationException) {
                 throw error
@@ -431,7 +494,9 @@ internal class PhotoEditorState(
             } finally {
                 organizationBusy = false
             }
+            if (treeTrashEnabled) refreshOrganization()
             refreshImports()
+            if (success) treeTrashBatch = null
             completed(success)
         }
     }

@@ -94,11 +94,13 @@ internal fun OrganizationPreviewTile(
             }
         }
     }
-    if (photo == null) {
+    if (photo == null && onSelect == null && checked == null) {
         TextButton(onClick = open, enabled = enabled,
             modifier = if (mode.showsThumbnail) Modifier.fillMaxWidth() else Modifier) { content() }
     } else {
-        val longClickLabel = stringResource(R.string.organization_select_photo)
+        val longClickLabel = stringResource(
+            if (photo == null) R.string.organization_select_branch else R.string.organization_select_photo,
+        )
         Surface(
             color = if (checked == true) MaterialTheme.colorScheme.secondaryContainer
                 else MaterialTheme.colorScheme.surface,

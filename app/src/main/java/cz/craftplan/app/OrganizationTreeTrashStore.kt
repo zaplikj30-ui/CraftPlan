@@ -7,6 +7,9 @@ import androidx.room3.Insert
 import androidx.room3.Query
 import java.io.IOException
 import java.util.UUID
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 
 /** Local confirmation of a completed restore. Portable backups carry current state, not UI receipts. */
 @Entity(tableName = "organization_tree_trash_restore_receipt")
@@ -56,6 +59,16 @@ internal suspend fun OrganizationTreeTrashDao?.hiddenNodesInTransaction(
 
 internal class OrganizationTreeTrashConflict : IOException("Organization Trash target changed or has pending work")
 
+internal data class OrganizationTreeTrashItem(
+    val marker: OrganizationTrashMarker, val root: OrganizationNode,
+    val originalParents: List<OrganizationNode>, val canRestoreHere: Boolean,
+    val pathTruncated: Boolean,
+)
+
+internal data class OrganizationTreeTrashSnapshot(
+    val active: List<OrganizationNode>, val trash: List<OrganizationTreeTrashItem>,
+)
+
 /** Isolated storage and readback boundary. This does not expose a production
  * action; before integration, callers of photo/organization mutations and the
  * full backup writer must explicitly handle hidden subtrees. */
@@ -68,44 +81,86 @@ internal class OrganizationTreeTrashStore(
     private val noRecoverableDrafts: suspend () -> Boolean,
     private val syncDatabaseDirectory: () -> Unit,
 ) {
+    private val invalidation = MutableStateFlow(0L)
+    val changes = invalidation.asStateFlow()
+
+    private suspend fun <T> updateAndInvalidate(block: suspend () -> T): T = try {
+        block()
+    } finally {
+        // A failed acknowledgement may still have followed a commit.
+        invalidation.update { it + 1 }
+    }
+
     suspend fun entries(): List<OrganizationTrashMarker> = transactions.read { markers.all() }
+
+    /** Read one coherent graph; keep a hidden parent's independent marker in
+     * the central list, but do not offer to restore the child underneath it. */
+    suspend fun snapshot(): OrganizationTreeTrashSnapshot = transactions.read {
+        val nodes = organization.nodes()
+        val byId = nodes.associateBy { it.id }
+        val records = markers.all()
+        val hidden = if (records.isEmpty()) emptySet() else OrganizationTrashTree.build(nodes, records).hiddenIds
+        OrganizationTreeTrashSnapshot(nodes.filterNot { it.id in hidden }, records.map { marker ->
+            val root = byId.getValue(marker.rootId)
+            val parents = generateSequence(byId.getValue(marker.originalParentId)) { node -> node.parentId?.let(byId::getValue) }
+                .take(17).toList()
+            // Bound presentation memory even if a restored archive contains a
+            // marker at every level of a very deep chain.
+            OrganizationTreeTrashItem(marker, root, parents.take(16).asReversed(),
+                marker.originalParentId !in hidden, parents.size > 16)
+        })
+    }
 
     suspend fun hiddenNodes(): Set<String> = transactions.read {
         OrganizationTrashTree.build(organization.nodes(), markers.all()).hiddenIds
     }
 
-    suspend fun put(expectedRoot: OrganizationNode, token: UUID, now: Long): OrganizationTrashMarker {
-        val expectedParent = expectedRoot.parentId ?: throw OrganizationTreeTrashConflict()
-        val marker = OrganizationTrashMarker(expectedRoot.id, expectedParent, token.toString(), now)
+    suspend fun put(expectedRoot: OrganizationNode, token: UUID, now: Long): OrganizationTrashMarker =
+        putSiblings(listOf(expectedRoot to token), now).single()
+
+    /** All selected siblings are accepted together or not at all. The caller
+     * retains the same per-item tokens through an uncertain acknowledgement. */
+    suspend fun putSiblings(
+        expected: List<Pair<OrganizationNode, UUID>>, now: Long,
+    ): List<OrganizationTrashMarker> = updateAndInvalidate {
+        val parent = expected.firstOrNull()?.first?.parentId ?: throw OrganizationTreeTrashConflict()
+        if (now < 0 || expected.size > MAX_BACKUP_NODES ||
+            expected.map { it.first.id }.toSet().size != expected.size ||
+            expected.map { it.second }.toSet().size != expected.size ||
+            expected.any { (node, _) ->
+                node.parentId != parent || node.kind !in setOf(OrganizationKind.JOB, OrganizationKind.FOLDER)
+            }) throw OrganizationTreeTrashConflict()
+        val requested = expected.map { (node, token) -> OrganizationTrashMarker(node.id, parent, token.toString(), now) }
         transactions.write {
-            if (organization.node(expectedRoot.id) != expectedRoot || now < 0 ||
-                expectedRoot.kind !in setOf(OrganizationKind.JOB, OrganizationKind.FOLDER)) {
-                throw OrganizationTreeTrashConflict()
-            }
             val nodes = organization.nodes()
+            val byId = nodes.associateBy { it.id }
+            if (expected.any { (node, _) -> byId[node.id] != node }) throw OrganizationTreeTrashConflict()
             val existing = markers.all()
-            val current = existing.firstOrNull { it.rootId == marker.rootId }
+            val byRoot = existing.associateBy { it.rootId }
+            val exactAlready = requested.count { byRoot[it.rootId] == it }
+            if (exactAlready == requested.size) return@write
+            // A synchronous commit cannot leave half this exact batch present.
+            if (exactAlready != 0 || copies.hasPending() || !noRecoverableDrafts()) throw OrganizationTreeTrashConflict()
             val before = OrganizationTrashTree.build(nodes, existing)
-            if (current == marker) return@write // Repeat after an uncertain ACK.
-            if (current != null || before.closestTrashedRoot(marker.rootId) != null ||
-                markers.hasToken(marker.token) || photoTrash.all().any { it.token == marker.token }) {
-                throw OrganizationTreeTrashConflict()
+            val photoTokens = photoTrash.all().mapTo(hashSetOf()) { it.token }
+            for (record in requested) {
+                if (before.closestTrashedRoot(record.rootId) != null || markers.hasToken(record.token) ||
+                    record.token in photoTokens) throw OrganizationTreeTrashConflict()
             }
-            if (copies.hasPending() || !noRecoverableDrafts()) throw OrganizationTreeTrashConflict()
-            val after = OrganizationTrashTree.build(nodes, existing + marker).hiddenIds
+            val after = OrganizationTrashTree.build(nodes, existing + requested).hiddenIds
             if (organization.pendingPlacements().any { it.nodeId in after }) throw OrganizationTreeTrashConflict()
-            markers.insert(marker)
+            for (record in requested) markers.insert(record)
         }
         syncDatabaseDirectory()
         transactions.read {
-            if (markers.marker(marker.rootId) != marker) throw OrganizationTreeTrashConflict()
+            if (requested.any { markers.marker(it.rootId) != it }) throw OrganizationTreeTrashConflict()
         }
-        return marker
+        requested
     }
 
     /** Repeating a confirmed token only acknowledges the earlier operation.
      * Always refresh the current view separately: the root may have gone to Trash again. */
-    suspend fun restore(expected: OrganizationTrashMarker) {
+    suspend fun restore(expected: OrganizationTrashMarker) = updateAndInvalidate {
         val receipt = expected.restoreReceipt()
         transactions.write {
             val prior = markers.restored(receipt.token)
