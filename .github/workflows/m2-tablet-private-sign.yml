@@ -1,0 +1,122 @@
+name: CraftPlan M2 - one-time private tablet signing
+on:
+  push:
+    branches: [m2/organization]
+    paths: ['.github/workflows/m2-tablet-private-sign.yml']
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  sign:
+    if: github.repository_id == '1466994998' && github.run_attempt == 1 && github.event.head_commit.message == '[sign m2 tablet 1267 encrypted]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
+        with:
+          packages: platform-tools
+      - name: Prepare verified dependencies and build unsigned M2
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          sdkmanager --install 'platforms;android-37.1' 'build-tools;36.0.0'
+          python3 .github/scripts/stage-m1-compose-marker.py "$RUNNER_TEMP/m2-compose-marker"
+          export CRAFTPLAN_MAVEN_CACHE="$RUNNER_TEMP/m2-compose-marker"
+          ./gradlew --no-daemon --dependency-verification strict --max-workers=2 '-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g' -PcraftplanM2InternalVersionCode=1267 :app:assembleRelease
+      - name: Fetch and verify the accepted signed M1 baseline
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir "$RUNNER_TEMP/signed-upgrade"
+          cd "$RUNNER_TEMP/signed-upgrade"
+          gh api repos/zaplikj30-ui/CraftPlan/actions/artifacts/15851357699/zip > m1.zip
+          echo 'cd928812184ed9174801fd84296ff117dde0b4a4722a6481cd745a0c8af33d27  m1.zip' | sha256sum --check
+          unzip -p m1.zip app-m1.apk > m1.apk
+          test -s m1.apk
+          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging m1.apk > m1-badging.txt
+          grep -Eq "^package: name='cz.craftplan.app' versionCode='1266'" m1-badging.txt
+      - name: Sign M2 without publishing it
+        env:
+          M1_KEY_B64: ${{ secrets.CRAFTPLAN_M1_KEYSTORE_BASE64 }}
+          M1_KEY_PASSWORD: ${{ secrets.CRAFTPLAN_M1_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          : "${M1_KEY_B64:?Missing approved M1 signing key}"
+          : "${M1_KEY_PASSWORD:?Missing approved M1 key password}"
+          keydir="$(mktemp -d "$RUNNER_TEMP/craftplan-sign.XXXXXXXX")"
+          trap 'rm -rf -- "$keydir"' EXIT
+          printf '%s' "$M1_KEY_B64" | base64 --decode > "$keydir/key.p12"
+          unset M1_KEY_B64
+          bt="$ANDROID_HOME/build-tools/36.0.0"
+          "$bt/apksigner" verify --min-sdk-version 33 --verbose --print-certs "$RUNNER_TEMP/signed-upgrade/m1.apk" > "$keydir/m1-signers.txt"
+          grep -Fx 'Number of signers: 1' "$keydir/m1-signers.txt"
+          baseline="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' "$keydir/m1-signers.txt")"
+          [[ "$baseline" =~ ^[0-9a-f]{64}$ ]]
+          keytool -exportcert -alias craftplan-m1 -storetype PKCS12 -keystore "$keydir/key.p12" \
+            -storepass:env M1_KEY_PASSWORD -file "$keydir/signing.der"
+          key_sum="$(sha256sum "$keydir/signing.der")"
+          [[ "${key_sum%% *}" == "$baseline" ]]
+          "$bt/apksigner" sign --ks "$keydir/key.p12" --ks-type PKCS12 --ks-key-alias craftplan-m1 \
+            --ks-pass env:M1_KEY_PASSWORD --key-pass env:M1_KEY_PASSWORD --v4-signing-enabled false \
+            --out "$RUNNER_TEMP/signed-upgrade/m2.apk" app/build/outputs/apk/release/app-release-unsigned.apk
+      - name: Verify and encrypt the signed APK before transfer
+        run: |
+          set -euo pipefail
+          umask 077
+          dir="$RUNNER_TEMP/signed-upgrade"
+          python3 scripts/verify-m2-upgrade-apk.py --build-tools "$ANDROID_HOME/build-tools/36.0.0" \
+            "$dir/m1.apk" "$dir/m2.apk" >> "$GITHUB_STEP_SUMMARY"
+          cat > "$dir/recipient.pem" <<'PEM'
+          -----BEGIN CERTIFICATE-----
+          MIIEOzCCAqOgAwIBAgIUReA8X9yskmngk2uvfAlRCJ630MQwDQYJKoZIhvcNAQEL
+          BQAwLTErMCkGA1UEAwwiQ3JhZnRQbGFuIG9uZS10aW1lIHRhYmxldCB0cmFuc2Zl
+          cjAeFw0yNjEyMDUyMjAxNDdaFw0yNjEyMDgyMjAxNDdaMC0xKzApBgNVBAMMIkNy
+          YWZ0UGxhbiBvbmUtdGltZSB0YWJsZXQgdHJhbnNmZXIwggGiMA0GCSqGSIb3DQEB
+          AQUAA4IBjwAwggGKAoIBgQC/R0U37Vkw8HbRpcKbPTDOO53b/F85c+VATqcpbDkH
+          sFBwty1UpYfhLVKuAkxgPt5EIAsntbjJp5im0lDtBCYZYfngRmjplR1QKFAJnB2r
+          PEptksSCqtho1TQxVd0pOtt53Q0An4J89sUqP7cKXLIFNA+G+cicNS1WHkqq+Unn
+          e7NsfBhZVG+0ZOH299wzQtJ44boP1F6HlWFmo16lyYxW85vryKWEnr7kNXMcLFNA
+          SQTKJBLYUvRZVtlpK5C2/DIQYqhCzMT3Jezj29fy8z4Fjyx4J2gYsUXVS1gJPkkk
+          xkjAtUE/n8JWV73QCgsRDxLWagdOjLcP5PAouNBiKdIUZi5Zzv4TdJWIAdBL5KxE
+          NJVuselWGz2LJohecedODVllDaeKOy/Bw1jhiSYgLO94tx1srVFFLnWFdRJ7C0O7
+          Q4OvlzMMTBZpb6U4ofuo7mabWTugZjyuqNSPr64pXHhi60lVp2VbtGrBcKJAuzkA
+          FUkmlHPc3kDnKZZ++G0J/VsCAwEAAaNTMFEwHQYDVR0OBBYEFNLM4wgC6qUckdDh
+          JMlZi/Fzb1ecMB8GA1UdIwQYMBaAFNLM4wgC6qUckdDhJMlZi/Fzb1ecMA8GA1Ud
+          EwEB/wQFMAMBAf8wDQYJKoZIhvcNAQELBQADggGBAERVThVidHRWOmHakLUVsq7Q
+          UjcmjpW6GVlJZjtsXgSBSk/DIpgwwGuHoSru6FzVC9suluo0nSTZcKSf06Pp5JW0
+          1Vq7lvLjpTkW3HV48TBdQ4GQ6sBLYj5rXFJgYVIbto5+twnSXu7DencRi2PcUtCm
+          IkZ2LJneJ+0KU67IhhK4Vc9kmvLSh226+lngaVXRHbiPArzw+vD/UD7CItVCfCuG
+          1eJ9W08zqKhoSPyDzaOLCM8cYfF9jjPESY82sbhaPC5gLZ75EgQGKRiOjLDCj5gu
+          aM6q18Oh2ZQgBP56RMM6u2ENcRKfMtwijBoNp60jpCQM1OJ09RrwO+iZgGYff3r0
+          Z70ZAi4+X3RQBnKG64GH+5AzJO/uA3V7JDEydl6KxGa94L8WNe/O3fO4HK58Q6Qz
+          Pb6S70RdR///BRaXfOv1DcWabg3DWTXRDNVr+rFc4L1yugFIdpFhNdW4WlWEusSr
+          Zh0bDJDSeDYDlALe5I4oS9kkjHTSpQP1mmvXD9e2Sg==
+          -----END CERTIFICATE-----
+          PEM
+          openssl cms -encrypt -binary -aes-256-gcm -outform DER -in "$dir/m2.apk" \
+            -out "$dir/m2-tablet.apk.cms" "$dir/recipient.pem"
+          test -s "$dir/m2-tablet.apk.cms"
+          rm -- "$dir/m2.apk"
+      - name: Transfer only encrypted APK
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: craftplan-m2-tablet-encrypted-1267
+          path: ${{ runner.temp }}/signed-upgrade/m2-tablet.apk.cms
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+      - name: Discard runner workspace
+        if: always()
+        run: rm -rf -- "$RUNNER_TEMP/signed-upgrade"
