@@ -150,7 +150,8 @@ internal class SystemPhotoCamera(
                 unregister()
                 state.updateCaptureInFlight(null)
                 if (!builtIn || code == android.app.Activity.RESULT_OK || code == BUILT_IN_UNUSED) {
-                    state.cameraResult(id, code == android.app.Activity.RESULT_OK, confirmationMode, builtIn)
+                    state.cameraResult(id, code == android.app.Activity.RESULT_OK, confirmationMode, builtIn,
+                        writerNeverStarted = builtIn && code == BUILT_IN_UNUSED)
                 } else {
                     state.interruptedBuiltInCapture(code == BUILT_IN_WRITE_FAILED)
                 }

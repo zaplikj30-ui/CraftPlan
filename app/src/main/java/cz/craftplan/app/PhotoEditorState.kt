@@ -1022,7 +1022,11 @@ internal class PhotoEditorState(
     var builtInCameraReview by mutableStateOf(false)
         private set
 
-    fun cameraResult(id: PhotoId, success: Boolean, mode: CameraResultMode, builtIn: Boolean) {
+    fun cameraResult(
+        id: PhotoId, success: Boolean, mode: CameraResultMode, builtIn: Boolean,
+        writerNeverStarted: Boolean = false,
+    ) {
+        require(!writerNeverStarted || (builtIn && !success))
         val series = cameraSeries?.takeIf { it.matches(id) }
         if (series != null && (!success || (series.camera == PhotoCamera.CRAFTPLAN) != builtIn)) {
             stopCameraSeries()
@@ -1037,7 +1041,7 @@ internal class PhotoEditorState(
         }
         if (!success) {
             runImport(StoragePhase.CAMERA_CAPTURE) {
-                withContext(Dispatchers.IO) { storage.imports.finishCanceledCapture(id) }
+                withContext(Dispatchers.IO) { storage.imports.finishCanceledCapture(id, writerNeverStarted) }
             }
         } else if (cameraPreviewId == null && importCandidate == null) {
             loadCameraResult(id, if (series != null) CameraResultMode.CRAFTPLAN_PREVIEW else mode,

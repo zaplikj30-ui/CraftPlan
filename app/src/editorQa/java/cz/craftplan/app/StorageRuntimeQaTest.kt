@@ -2114,13 +2114,33 @@ class StorageRuntimeQaTest {
 
     @Test
     fun standardBackupSecondWindowCannotOpenSameWorkspace() =
+        checkStandardBackupSecondWindow(activeFlows = false)
+
+    @Test
+    fun standardBackupSecondWindowCannotOpenDuringEditorAndCamera() =
+        checkStandardBackupSecondWindow(activeFlows = true)
+
+    private fun checkStandardBackupSecondWindow(activeFlows: Boolean) =
         isolated(allowStandardM2Tablet = true, timeoutMs = 65_000) {
             val inst = InstrumentationRegistry.getInstrumentation()
             val ui = StandardBackupRestartUi(inst.uiAutomation, context)
             val storage = AppDocumentStorage.get(context)
-            val before = storage.imports.list().confirmed.toSet()
-            check(before.size == 3 && !storage.imports.hasBackupDrafts()) { "Expected isolated restart test photos" }
-            for (id in before) assertArrayEquals(photoBytes, storage.imports.open(id).photoBytes)
+            val beforeList = storage.imports.list()
+            val before = beforeList.confirmed.toSet()
+            val hadDrafts = storage.imports.hasBackupDrafts()
+            check(before.size == 3 && (!hadDrafts || activeFlows &&
+                beforeList.captures.size == 1 && beforeList.captures.toSet() == beforeList.emptyCaptureOnly &&
+                beforeList.pending.isEmpty() && beforeList.unconfirmedPublications.isEmpty())) {
+                "Expected only isolated restart test photos and at most one previously observed empty draft"
+            }
+            val original = before.associateWith { storage.imports.open(it) }
+            for (opened in original.values) assertArrayEquals(photoBytes, opened.photoBytes)
+            val prefs = context.getSharedPreferences("editor_preferences", Context.MODE_PRIVATE)
+            val priorCameraChoice = if (activeFlows) prefs.getString("photo_camera", null) else null
+            if (activeFlows) {
+                check(context.checkSelfPermission(android.Manifest.permission.CAMERA) ==
+                    android.content.pm.PackageManager.PERMISSION_GRANTED) { "Isolated camera permission not granted" }
+            }
             fun newWindow(): MainActivity = inst.startActivitySync(android.content.Intent(context, MainActivity::class.java)
                 .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or
                     android.content.Intent.FLAG_ACTIVITY_MULTIPLE_TASK)) as MainActivity
@@ -2138,15 +2158,59 @@ class StorageRuntimeQaTest {
             var later: MainActivity? = null
             try {
                 ui.await(R.string.organization_menu)
-                val other = newWindow()
-                second = other
-                assertNotSame(first, other)
-                assertNotEquals(first.taskId, other.taskId)
-                ui.await(R.string.backup_workspace_window_title)
-                ui.assertAbsent(R.string.organization_menu, R.string.organization_add, R.string.backup_settings)
-                ui.click(R.string.backup_workspace_window_close)
-                waitForDestroy(other)
-                ui.await(R.string.organization_menu)
+                fun verifyBlockedWindow(activeLabel: Int) {
+                    val other = newWindow()
+                    second = other
+                    assertNotSame(first, other)
+                    assertNotEquals(first.taskId, other.taskId)
+                    ui.await(R.string.backup_workspace_window_title)
+                    ui.assertAbsent(R.string.organization_menu, R.string.organization_add, R.string.backup_settings)
+                    ui.click(R.string.backup_workspace_window_close)
+                    waitForDestroy(other)
+                    second = null
+                    ui.await(activeLabel, enabled = true)
+                }
+                if (activeFlows) {
+                    lateinit var state: PhotoEditorState
+                    inst.runOnMainSync {
+                        state = androidx.lifecycle.ViewModelProvider(first)[PhotoEditorState::class.java]
+                        state.openPhoto(before.first())
+                    }
+                    ui.await(R.string.document_saved)
+                    verifyBlockedWindow(R.string.document_saved)
+                    inst.runOnMainSync {
+                        check(state.currentPhoto?.id == before.first())
+                        state.closePhoto()
+                        state.choosePhotoCamera(PhotoCamera.CRAFTPLAN)
+                    }
+                    ui.await(R.string.organization_menu)
+                    ui.click(R.string.organization_add)
+                    ui.click(R.string.photo_camera_shoot)
+                    ui.await(R.string.camera_x_shutter, enabled = true)
+                    var canceledId: PhotoId? = null
+                    inst.runOnMainSync { canceledId = state.captureInFlight }
+                    val reserved = CameraCaptureStore.outputFile(context.filesDir, checkNotNull(canceledId))
+                    check(reserved.isFile && reserved.length() == 0L)
+                    try {
+                        verifyBlockedWindow(R.string.camera_x_shutter)
+                    } finally {
+                        second?.let { unwanted ->
+                            inst.runOnMainSync { unwanted.finish() }
+                            waitForDestroy(unwanted)
+                        }
+                        ui.click(R.string.camera_x_close)
+                    }
+                    ui.await(R.string.organization_menu)
+                    val settledBy = android.os.SystemClock.uptimeMillis() + 8_000
+                    var settled = false
+                    while (!settled && android.os.SystemClock.uptimeMillis() < settledBy) {
+                        inst.runOnMainSync { settled = !state.importBusy && state.captureInFlight == null }
+                        if (!settled) android.os.SystemClock.sleep(40)
+                    }
+                    check(settled && !reserved.exists()) { "Unused built-in camera output was not removed" }
+                } else {
+                    verifyBlockedWindow(R.string.organization_menu)
+                }
                 ui.click(R.string.organization_menu)
                 ui.click(R.string.editor_settings)
                 ui.click(R.string.backup_settings)
@@ -2156,8 +2220,20 @@ class StorageRuntimeQaTest {
                 later = newWindow()
                 ui.await(R.string.organization_menu)
                 assertEquals(before, storage.imports.list().confirmed.toSet())
-                println("CRAFTPLAN_STANDARD_SECOND_WINDOW_GUARD_OK")
-            } finally { inst.runOnMainSync { later?.finish(); second?.finish(); first.finish() } }
+                for ((id, previous) in original) {
+                    val reopened = storage.imports.open(id)
+                    assertEquals(previous.version, reopened.version)
+                    assertEquals(previous.snapshot, reopened.snapshot)
+                    assertArrayEquals(previous.photoBytes, reopened.photoBytes)
+                }
+                assertEquals(beforeList.captures.toSet(), storage.imports.list().captures.toSet())
+                assertEquals(hadDrafts, storage.imports.hasBackupDrafts())
+                println(if (activeFlows) "CRAFTPLAN_STANDARD_EDITOR_CAMERA_WINDOW_GUARD_OK"
+                    else "CRAFTPLAN_STANDARD_SECOND_WINDOW_GUARD_OK")
+            } finally {
+                inst.runOnMainSync { later?.finish(); second?.finish(); first.finish() }
+                if (activeFlows) check(prefs.edit().putString("photo_camera", priorCameraChoice).commit())
+            }
         }
 
     /** Run only in the isolated standard package after the three standard

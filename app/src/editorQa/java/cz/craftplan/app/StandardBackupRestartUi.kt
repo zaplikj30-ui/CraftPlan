@@ -26,12 +26,12 @@ internal class StandardBackupRestartUi(private val automation: UiAutomation, pri
     private fun matches(node: AccessibilityNodeInfo, text: String): Boolean =
         node.text?.toString() == text || node.contentDescription?.toString() == text
 
-    fun await(label: Int): AccessibilityNodeInfo = await(context.getString(label))
+    fun await(label: Int, enabled: Boolean = false): AccessibilityNodeInfo = await(context.getString(label), enabled)
 
-    fun await(text: String): AccessibilityNodeInfo {
+    fun await(text: String, enabled: Boolean = false): AccessibilityNodeInfo {
         val deadline = SystemClock.uptimeMillis() + 12_000
         while (SystemClock.uptimeMillis() < deadline) {
-            visibleNodes()?.firstOrNull { matches(it, text) }?.let { return it }
+            visibleNodes()?.firstOrNull { matches(it, text) && (!enabled || it.isEnabled) }?.let { return it }
             SystemClock.sleep(70)
         }
         error("Unable to find expected isolated QA control: $text")
