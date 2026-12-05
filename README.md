@@ -4,6 +4,12 @@
 
 **[Mapa závazků a dalších kroků M2–M5](docs/CRAFTPLAN_MAPA_ZAVAZKU.md)** propojuje hlavní plán, katalog požadavků, schválené UX a skutečné ověření. Je to rozcestník, nikoli nový rozsah vývoje.
 
+### M2: ověření čisté obnovy samostatné kopie bez historického zdroje
+
+**PASS 5. 12. 2026: 40/40 cílených JVM a 2/2 fyzické zkoušky na SM-X936B (1,050 s).** Test vytvořil fotografii a samostatnou kopii, sestavil cvičný archiv pouze s cílem a nedotčeným dokladem kopírování, obnovil jej do prázdné oddělené Room databáze a ověřil přesnou revizi, kóty, bajty, umístění i opakované převzetí již potvrzeného výsledku bez zápisu další kopie. Zdroj v původní databázi zůstal; v obnovené nebyl. Samostatný archivní test potvrdil, že chybějící cílová kopie zůstává odmítnutá. První fyzický běh odmítl nevytvořený prázdný staging soubor; opravena jen testovací fixture, nezměněno ověřování ZIP. Oba aplikační balíčky zůstaly nezměněny; aktualizován jen testovací runner `e0d4f365851e976679d2854d06c06a5502d9cd19814ed252c79592c593afc5ab`.
+
+**Žádná změna pravidel mazání ani formátu.** Nezávislá statická kontrola souhlasí s rozlišením historického zdroje a živého cíle. Před povolením výmazu zdroje je nutné pod stávajícím zámkem doložit, že jeho připnutá revize skutečně patřila témuž dokumentu a že všechny ponechané cíle mají nezávislé fyzické soubory s přesnými původními bajty, a totéž po přerušení před nevratným odebráním zdroje. Chybějící, vyměněný nebo poškozený cíl a nejasná vazba zůstávají blokující. Nedotýkat se dokladů dokončených kopií, přísnosti ROZ-44 ani zacházení s chybějícími cíli. **NOT RUN:** skutečné trvalé smazání takového zdroje ani kopie; tato zkouška dokládá kompatibilitu čisté obnovy, ne obsazené obnovení jako kopie ani dokončenou M2.
+
 ### M2: Vysypat koš s přesným náhledem a potvrzením
 
 **PASS 5. 12. 2026: 84 cílených JVM bez chyb, selhání či přeskočení; 3/3 dotykových zkoušek na SM-X936B (16,682 s).** Samostatná volba **Vysypat koš** v CraftPlan M2 (test) zobrazila dvě cvičné zakázky a dvě fotografie, přestože ručně označená byla jen část. Návrat ponechal položky i původní označení. Až druhé výslovné potvrzení odebralo obě zakázky a fotky z izolované testovací databáze; zákazník mimo Koš zůstal nezměněný. Prázdný Koš akci už nenabídne. Regrese původního ručního výběru a dokončení po přerušení prošly. Aktuální výběr je přesný snímek, nikdy budoucí wildcard; používá stejnou zámkovou a potvrzovací cestu, beze změny databázového nebo ZIP formátu.

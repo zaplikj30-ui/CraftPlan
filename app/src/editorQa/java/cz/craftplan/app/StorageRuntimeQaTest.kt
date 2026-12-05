@@ -359,6 +359,60 @@ class StorageRuntimeQaTest {
     }
 
     @Test
+    fun completedCopyWithHistoricalSourceRestoresAndReplaysWithoutWritingMedia() =
+        isolated(allowIsolatedM2Tablet = true) {
+            val source = PhotoId(UUID.randomUUID().toString())
+            seedV2Photo(source)
+            val operation = UUID.randomUUID()
+            withDatabase { db ->
+                val (organization, imports) = organizedImports(db)
+                val (_, destination) = organization.createJobWithCustomer(
+                    UUID.randomUUID().toString(), listOf("Cvičný", "", ""), UUID.randomUUID().toString(),
+                    "Cvičná cílová zakázka", "", "",
+                )
+                val copying = copyStore(db)
+                val intent = copying.pin(operation, mapOf(source to null), destination.id)
+                copying.reserve(intent)
+                val receipt = copying.resume(operation)
+                val copy = PhotoId(receipt.origins.single().targetId)
+                val original = imports.open(copy)
+                val archive = backupStore(db, imports).exportToPrivateStage()
+                val historical = File.createTempFile("historical-copy-contract-", ".zip", backupDirectoryForTest())
+                try {
+                    val cut = PortableBackupArchive.read(archive)
+                    val projection = cut.copy(documents = cut.documents.filter { it.head.documentId != source.name })
+                    assertEquals(copy.name, projection.documents.single().head.documentId)
+                    assertEquals(listOf(BackupCopyOperation(intent, receipt)), projection.copyOperations)
+                    PortableBackupArchive.write(historical, projection) { photo ->
+                        assertEquals(copy, photo.id)
+                        original.photoBytes
+                    }
+                    val isolatedTarget = newBackupTarget()
+                    isolatedTarget.withDatabase { restored ->
+                        val (_, restoredImports) = isolatedTarget.organizedImports(restored)
+                        val backup = isolatedTarget.backupStore(restored, restoredImports)
+                        val actual = historical.inputStream().use { backup.restoreClean(it) }
+                        assertEquals(listOf(BackupCopyOperation(intent, receipt)), actual.copyOperations)
+                        assertNull(restored.documents().head(source.name))
+                        val replay = isolatedTarget.copyStore(restored,
+                            beforeMedia = { error("Historical acknowledgement must not copy again") })
+                        assertEquals(receipt, replay.resume(operation))
+                        assertEquals(PhotoCopyCancellation.ALREADY_PUBLISHED, replay.cancel(operation))
+                        assertEquals(listOf(copy), restoredImports.list().inOrganization(destination.id))
+                        val restoredPhoto = restoredImports.open(copy)
+                        assertEquals(original.version, restoredPhoto.version)
+                        assertEquals(original.snapshot, restoredPhoto.snapshot)
+                        assertArrayEquals(original.photoBytes, restoredPhoto.photoBytes)
+                    }
+                    assertNotNull(db.documents().head(source.name))
+                } finally {
+                    check(archive.delete())
+                    if (historical.exists()) check(historical.delete())
+                }
+            }
+        }
+
+    @Test
     fun m2CopyResumesV3MigrationAndFailuresWithoutPartialCopiesOrNewIds() = isolated(allowIsolatedM2Tablet = true) {
         val firstId = PhotoId(UUID.randomUUID().toString())
         val original = seedV2Photo(firstId, schemaVersion = 3)

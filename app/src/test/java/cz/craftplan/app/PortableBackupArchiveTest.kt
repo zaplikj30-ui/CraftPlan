@@ -489,6 +489,44 @@ class PortableBackupArchiveTest {
     }
 
     @Test
+    fun historicalCopySourceMayBeAbsentButItsSurvivingTargetAndReceiptRoundTrip() {
+        val original = cut()
+        val destination = original.nodes.single { it.kind == OrganizationKind.FOLDER }
+        val plan = planOrganizationPhotoCopy(listOf(original.documents.first()), destination)
+        val copy = plan.photos.single()
+        val source = copy.source.head
+        val origin = PhotoCopyOrigin(copy.target.head.documentId, source.documentId, checkNotNull(source.revisionId))
+        val receipt = PhotoCopyReceipt(plan.intent.operationId, sha256(sample), destination.id, listOf(origin))
+        val operation = BackupCopyOperation(plan.intent, receipt)
+        // The source is intentionally absent. The target still owns a separate
+        // document, its snapshots and its own stored media.
+        val historical = original.copy(documents = listOf(copy.target), copyOperations = listOf(operation))
+        val file = folder.newFile()
+        PortableBackupArchive.write(file, historical) { photo ->
+            assertEquals(copy.target.head.documentId, photo.id.documentId)
+            sample
+        }
+        assertEquals(2, formatVersion(file))
+        val restored = PortableBackupArchive.read(file) { photo, data ->
+            assertEquals(copy.target.head.documentId, photo.id.documentId)
+            assertArrayEquals(sample, data)
+        }
+        assertEquals(listOf(operation), restored.copyOperations)
+        assertEquals(copy.target.head, restored.documents.single().head)
+        assertEquals(copy.target.nodeId, restored.documents.single().nodeId)
+        copy.target.revisions.zip(restored.documents.single().revisions).forEach { (expected, actual) ->
+            assertArrayEquals(expected.snapshot, actual.snapshot)
+        }
+        assertEquals(listOf(operation), PortableBackupArchive.readZip64Candidate(file).copyOperations)
+
+        // This is not a relaxation for a missing target, even when the source still exists.
+        val missingTarget = historical.copy(documents = listOf(copy.source))
+        assertThrows(InvalidPortableBackup::class.java) {
+            PortableBackupArchive.write(folder.newFile(), missingTarget) { sample }
+        }
+    }
+
+    @Test
     fun versionThreeCarriesTrashedAndRecoveredPhotosWithoutDroppingCopyProvenance() {
         val original = cut()
         val destination = original.nodes.single { it.kind == OrganizationKind.FOLDER }
