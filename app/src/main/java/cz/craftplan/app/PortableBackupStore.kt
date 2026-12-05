@@ -136,7 +136,13 @@ internal class PortableBackupStore(
             throw BackupTargetNotEmpty()
         }
         val context = currentCoroutineContext()
-        val stage = Files.createTempDirectory(scratchDirectory().toPath(), ".craftplan-restore-").toFile()
+        val work = scratchDirectory()
+        // Candidate-only. Normal restore neither reads nor writes this record.
+        val journal = if (policy == PortableBackupArchivePolicy.ZIP64_CANDIDATE)
+            PortableBackupRestoreJournal(work, syncDirectory) else null
+        if (journal?.read() != null) throw IOException("Previous restore publication needs reconciliation")
+        var journaled: PortableBackupRestoreJournal.Attempt? = null
+        val stage = Files.createTempDirectory(work.toPath(), ".craftplan-restore-").toFile()
         val file = File(stage, "incoming.zip")
         val media = linkedMapOf<StoredPhoto, File>()
         // Final media that were definitely introduced during this attempt.
@@ -199,6 +205,17 @@ internal class PortableBackupStore(
             try {
                 transactions.write {
                     if (backupDao.hasNonSyntheticWork() || !noRecoverableDrafts()) throw BackupTargetNotEmpty()
+                    if (journal != null) {
+                        val reserved = media.keys.mapNotNull { photo ->
+                            val name = photo.mediaFileName()
+                            if (Files.notExists(File(directory, name).toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS))
+                                PortableBackupRestoreJournal.Media(name, photo.size)
+                            else null
+                        }
+                        val attempt = PortableBackupRestoreJournal.Attempt(UUID.randomUUID(), reserved)
+                        journal.reserve(attempt)
+                        journaled = attempt
+                    }
                     // ZIP need not order parent before child. Validation already
                     // proved a finite acyclic graph; traverse indexed children once.
                     val children = cut.nodes.groupBy(OrganizationNode::parentId)
@@ -242,7 +259,7 @@ internal class PortableBackupStore(
                     bodyReachedCommit = true
                 }
             } catch (error: Exception) {
-                if (!bodyReachedCommit && prepared.isNotEmpty()) {
+                if (journal == null && !bodyReachedCommit && prepared.isNotEmpty()) {
                     // Cleanup only under the same writer lock and only with positive
                     // evidence that nobody has since published any of these paths.
                     try {
@@ -263,6 +280,7 @@ internal class PortableBackupStore(
             }
             try {
                 syncDirectory(directory)
+                if (journal != null) journal.finish(checkNotNull(journaled))
             } catch (error: Exception) {
                 throw BackupPublicationUncertain(error)
             }

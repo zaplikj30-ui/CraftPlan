@@ -872,11 +872,21 @@ class StorageRuntimeQaTest {
             val target = newBackupTarget()
             target.withDatabase { db ->
                 val (_, imports) = target.organizedImports(db)
-                val backup = target.backupStore(db, imports)
+                val journal = target.restoreJournal()
+                var journalObserved = false
+                val backup = target.backupStore(db, imports, beforeRename = { final ->
+                    val attempt = checkNotNull(journal.read())
+                    assertEquals(listOf(final.name), attempt.media.map { it.canonicalName })
+                    assertFalse(final.exists())
+                    journalObserved = true
+                })
                 assertTrue(archive.inputStream().use { runCatching { backup.restoreClean(it) } }.exceptionOrNull()
                     is InvalidPortableBackup)
                 assertFalse(db.backupCatalog().hasNonSyntheticWork())
+                assertNull(journal.read())
                 archive.inputStream().use { backup.restoreZip64CleanCandidate(it) }
+                assertTrue(journalObserved)
+                assertNull(journal.read())
             }
             target.withDatabase { db ->
                 val (_, imports) = target.organizedImports(db)
@@ -1452,17 +1462,23 @@ class StorageRuntimeQaTest {
         fun createWideFixture(): File =
             Files.createTempFile(directory.toPath(), "wide-source-", ".zip").toFile()
 
+        fun restoreJournal() = PortableBackupRestoreJournal(directory, ::syncPrivateDirectory)
+
         fun newBackupTarget(): Fixture = Fixture(context, testContext,
             Files.createTempDirectory(directory.toPath(), "backup-target-").toFile())
 
         fun backupStore(
             db: DocumentDatabase, imports: PhotoImports, available: (() -> Long)? = null,
+            beforeRename: (File) -> Unit = {},
             verify: (StoredPhoto, ByteArray) -> Unit = { photo, bytes ->
                 previewJpeg(ImportCandidate(photo.id, photo.sha256), bytes, photo).bitmap.recycle()
             },
         ): PortableBackupStore {
             val sync = ::syncPrivateDirectory
-            return PortableBackupStore(directory, sync, { stage, final -> Os.rename(stage.path, final.path) },
+            return PortableBackupStore(directory, sync, { stage, final ->
+                beforeRename(final)
+                Os.rename(stage.path, final.path)
+            },
                 RoomDocumentTransactions(db), db.organization(), db.photoImports(), db.backupCatalog(), db.photoCopies(), db.photoTrash(),
                 { !imports.hasBackupDrafts() },
                 availableBytes = available,
