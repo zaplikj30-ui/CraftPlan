@@ -2130,12 +2130,19 @@ class StorageRuntimeQaTest {
 
     @Test
     fun ordinaryStyleCandidateRoundTripsBackupAndCopiesBesideMigratedWork() =
+        ordinaryStyleCandidateBackupAndCopy(openInPicker = true)
+
+    @Test
+    fun ordinaryStyleCandidateBackupAndCopyFromExactSavedAndroidUri() =
+        ordinaryStyleCandidateBackupAndCopy(openInPicker = false)
+
+    private fun ordinaryStyleCandidateBackupAndCopy(openInPicker: Boolean) =
         isolated(allowStartupOnlyTablet = true, timeoutMs = 120_000) {
             check(context.isolatedM2BackupCandidateQaEnabled() && context.backupStartupProtectionEnabled() &&
                 context.backupSingleWritableWindowEnabled() && context.backupDirectRestoreEvidenceEnabled() &&
                 !context.wideBackupEnabled() && !BuildConfig.USE_LEGACY_EDITOR_DEFAULTS)
             val args = InstrumentationRegistry.getArguments()
-            check(args.getString("craftplanCopyTouchQa") == "true")
+            check(args.getString(if (openInPicker) "craftplanCopyTouchQa" else "craftplanWideSystemSaveQa") == "true")
             val storage = AppDocumentStorage.get(context)
             val backup = checkNotNull(storage.backup)
             val organization = checkNotNull(storage.organization)
@@ -2171,63 +2178,155 @@ class StorageRuntimeQaTest {
                 assertEquals(active.snapshot, reopened.snapshot)
                 assertArrayEquals(photoBytes, reopened.photoBytes)
             }
-            val localBackup = QaLocalBackupFile()
-            var copy: PhotoId? = null
-            localBackup.createDirectory()
-            try {
-                exerciseWideBackupCopyTouch(storage, checkpoint, archive = null, useRealMainActivity = true,
-                    retainedLocalBackup = localBackup,
-                    saveAndInspect = { selected ->
-                        Files.copy(selected.toPath(), archive.toPath())
-                        val verified = PortableBackupArchive.readImportedHistoryCandidate(archive).cut
-                        assertEquals(2, verified.nodes.size)
-                        assertEquals(listOf(existing.documentId), verified.documents.map { it.head.documentId })
-                    }) {
-                    assertOriginal(imports.open(existing))
-                    assertEquals(listOf(existing), imports.list().confirmed)
-                }
-                val hash = sha256(archive.readBytes())
-                exerciseWideBackupCopyTouch(storage, checkpoint, archive = archive, useRealMainActivity = true,
-                    retainedLocalBackup = localBackup,
-                    expectedRestoreNotice = R.string.backup_target_not_empty) {
-                    assertOriginal(imports.open(existing))
-                    assertEquals(listOf(existing), imports.list().confirmed)
-                    assertEquals(job.id, organization.placement(existing))
-                }
-                exerciseWideBackupCopyTouch(storage, checkpoint, archive = archive, useRealMainActivity = true,
-                    retainedLocalBackup = localBackup,
-                    expectedCounts = listOf(1, 1, 0, 1, 1), beforeCopy = {
+            suspend fun assertCopy(): PhotoId {
+                val copied = (imports.list().confirmed.toSet() - existing).single()
+                val imported = imports.open(copied)
+                assertArrayEquals(photoBytes, imported.photoBytes)
+                assertEquals(active.snapshot.dimensions.single().measurement, imported.snapshot.dimensions.single().measurement)
+                val copiedJobId = checkNotNull(organization.placement(copied))
+                assertNotEquals(job.id, copiedJobId)
+                val nodes = organization.nodes().associateBy { it.id }
+                val copiedJob = checkNotNull(nodes[copiedJobId])
+                val copiedCustomer = checkNotNull(nodes[copiedJob.parentId])
+                assertNotEquals(job.parentId, copiedCustomer.id)
+                assertEquals("Cvičné měření", copiedJob.name)
+                assertEquals("Cvičný zákazník", copiedCustomer.name)
+                assertOriginal(imports.open(existing))
+                assertEquals(job.id, organization.placement(existing))
+                return copied
+            }
+            val copy: PhotoId
+            if (openInPicker) {
+                val localBackup = QaLocalBackupFile()
+                var published: PhotoId? = null
+                localBackup.createDirectory()
+                try {
+                    exerciseWideBackupCopyTouch(storage, checkpoint, archive = null, useRealMainActivity = true,
+                        retainedLocalBackup = localBackup,
+                        saveAndInspect = { selected ->
+                            Files.copy(selected.toPath(), archive.toPath())
+                            val verified = PortableBackupArchive.readImportedHistoryCandidate(archive).cut
+                            assertEquals(2, verified.nodes.size)
+                            assertEquals(listOf(existing.documentId), verified.documents.map { it.head.documentId })
+                        }) {
+                        assertOriginal(imports.open(existing))
                         assertEquals(listOf(existing), imports.list().confirmed)
-                    }) {
-                    val copied = (imports.list().confirmed.toSet() - existing).single()
-                    copy = copied
-                    val imported = imports.open(copied)
-                    assertArrayEquals(photoBytes, imported.photoBytes)
-                    assertEquals(active.snapshot.dimensions.single().measurement, imported.snapshot.dimensions.single().measurement)
-                    val copiedJobId = checkNotNull(organization.placement(copied))
-                    assertNotEquals(job.id, copiedJobId)
-                    val nodes = organization.nodes().associateBy { it.id }
-                    val copiedJob = checkNotNull(nodes[copiedJobId])
-                    val copiedCustomer = checkNotNull(nodes[copiedJob.parentId])
-                    assertNotEquals(job.parentId, copiedCustomer.id)
-                    assertEquals("Cvičné měření", copiedJob.name)
-                    assertEquals("Cvičný zákazník", copiedCustomer.name)
-                    assertOriginal(imports.open(existing))
-                    assertEquals(job.id, organization.placement(existing))
-                }
-                assertEquals(hash, localBackup.shell("sha256sum ${localBackup.path}").substringBefore(' '))
-            } finally { localBackup.cleanUp() }
+                    }
+                    val hash = sha256(archive.readBytes())
+                    exerciseWideBackupCopyTouch(storage, checkpoint, archive = archive, useRealMainActivity = true,
+                        retainedLocalBackup = localBackup,
+                        expectedRestoreNotice = R.string.backup_target_not_empty) {
+                        assertOriginal(imports.open(existing))
+                        assertEquals(listOf(existing), imports.list().confirmed)
+                        assertEquals(job.id, organization.placement(existing))
+                    }
+                    exerciseWideBackupCopyTouch(storage, checkpoint, archive = archive, useRealMainActivity = true,
+                        retainedLocalBackup = localBackup,
+                        expectedCounts = listOf(1, 1, 0, 1, 1), beforeCopy = {
+                            assertEquals(listOf(existing), imports.list().confirmed)
+                        }) {
+                        published = assertCopy()
+                    }
+                    assertEquals(hash, localBackup.shell("sha256sum ${localBackup.path}").substringBefore(' '))
+                } finally { localBackup.cleanUp() }
+                copy = checkNotNull(published)
+            } else {
+                // Use the exact document Android granted to CreateDocument. This
+                // deliberately does not claim coverage of the OpenDocument UI.
+                val documents = PortableBackupAndroidDocuments(context)
+                val exported = backup.exportOrganizationTrashCandidateToPrivateStage()
+                val operation = UUID.randomUUID()
+                var published: PhotoId? = null
+                try {
+                    val hash = sha256(exported.readBytes())
+                    val verified = PortableBackupArchive.readImportedHistoryCandidate(exported).cut
+                    assertEquals(2, verified.nodes.size)
+                    assertEquals(listOf(existing.documentId), verified.documents.map { it.head.documentId })
+                    val saved = saveWideBackupToSystemDocument(context, exported) { exactDocument ->
+                        try {
+                            documents.restoreOrganizationTrashCandidateFromDocument(
+                                backup, exactDocument, PortableBackupRestoreControl(), recordOutcome = true)
+                            fail("Direct restore must refuse an occupied workspace")
+                        } catch (_: BackupTargetNotEmpty) {
+                            assertEquals(listOf(existing), imports.list().confirmed)
+                            assertOriginal(imports.open(existing))
+                            assertEquals(job.id, organization.placement(existing))
+                        }
+                        val receipt = withContext(Dispatchers.IO) {
+                            documents.prepareZip64CopyFromDocument(
+                                backup, exactDocument, PortableBackupRestoreControl()).use { prepared ->
+                                assertEquals(hash, prepared.archiveSha256)
+                                assertEquals(listOf(existing), imports.list().confirmed)
+                                backup.publishZip64CopyCandidate(operation, prepared)
+                            }
+                        }
+                        published = assertCopy()
+                        assertEquals(hash, receipt.archiveSha256)
+                        assertEquals(receipt, backup.findZip64CopyReceipt(operation))
+                        withContext(Dispatchers.IO) {
+                            documents.prepareZip64CopyFromDocument(
+                                backup, exactDocument, PortableBackupRestoreControl()).use {
+                                assertEquals(receipt, backup.publishZip64CopyCandidate(operation, it))
+                            }
+                        }
+                        assertEquals(published, assertCopy())
+                        assertEquals(hash, checkNotNull(context.contentResolver.openInputStream(exactDocument))
+                            .use { sha256(it.readBytes()) })
+                    }
+                    assertEquals(hash, saved.sha256)
+                } finally { check(exported.delete()) }
+                copy = checkNotNull(published)
+            }
             assertNull(checkpoint.read())
             val inst = InstrumentationRegistry.getInstrumentation()
             val home = inst.startActivitySync(android.content.Intent(context, MainActivity::class.java)
-                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_MULTIPLE_TASK)) as MainActivity
             try {
                 StandardBackupRestartUi(inst.uiAutomation, context).await(R.string.organization_menu)
-                assertEquals(setOf(existing, checkNotNull(copy)), imports.list().confirmed.toSet())
+                assertEquals(setOf(existing, copy), imports.list().confirmed.toSet())
                 assertOriginal(imports.open(existing))
                 assertNull(checkpoint.read())
             } finally { inst.runOnMainSync { home.finish() } }
-            println("CRAFTPLAN_M2_INTEGRATED_CANDIDATE_ROUNDTRIP_OK")
+            println("CRAFTPLAN_M2_INTEGRATED_CANDIDATE_ROUNDTRIP_OK openPicker=$openInPicker")
+        }
+
+    /** New instrumentation process, read-only check of the fixture already
+     * committed by the exact-document test. Never import or clean it again. */
+    @Test
+    fun ordinaryStyleCandidateRetainsExactlyOneCopyAfterFreshProcess() =
+        isolated(allowStartupOnlyTablet = true, timeoutMs = 65_000) {
+            check(context.isolatedM2BackupCandidateQaEnabled() &&
+                InstrumentationRegistry.getArguments().getString("craftplanIntegratedVerifyPersistedQa") == "true")
+            val inst = InstrumentationRegistry.getInstrumentation()
+            val home = inst.startActivitySync(android.content.Intent(context, MainActivity::class.java)
+                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_MULTIPLE_TASK)) as MainActivity
+            try {
+                StandardBackupRestartUi(inst.uiAutomation, context).await(R.string.organization_menu)
+                val storage = AppDocumentStorage.get(context)
+                val imports = storage.imports
+                val organization = checkNotNull(storage.organization)
+                val photos = imports.list().confirmed
+                assertEquals(2, photos.size)
+                assertFalse(imports.hasBackupDrafts())
+                val nodes = organization.nodes().associateBy { it.id }
+                assertEquals(4, nodes.size)
+                val parents = photos.map { id ->
+                    val opened = imports.open(id)
+                    assertArrayEquals(photoBytes, opened.photoBytes)
+                    assertEquals(ManualLengthMeasurement.parse("1/3 in"), opened.snapshot.dimensions.single().measurement)
+                    val job = checkNotNull(nodes[organization.placement(id)])
+                    assertEquals(OrganizationKind.JOB, job.kind)
+                    assertEquals("Cvičné měření", job.name)
+                    val customer = checkNotNull(nodes[job.parentId])
+                    assertEquals(OrganizationKind.CUSTOMER, customer.kind)
+                    assertEquals("Cvičný zákazník", customer.name)
+                    job.id to customer.id
+                }
+                assertEquals(2, parents.map { it.first }.toSet().size)
+                assertEquals(2, parents.map { it.second }.toSet().size)
+                assertNull(PortableBackupCopyAttempt(context.filesDir, ::syncPrivateDirectory).read())
+                println("CRAFTPLAN_M2_PERSISTED_ONE_COPY photos=2 jobs=2 customers=2")
+            } finally { inst.runOnMainSync { home.finishAndRemoveTask() } }
         }
 
     @Test
