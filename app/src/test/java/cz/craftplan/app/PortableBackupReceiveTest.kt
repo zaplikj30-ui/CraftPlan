@@ -75,6 +75,18 @@ class PortableBackupReceiveTest {
     }
 
     @Test
+    fun zip64LargeKnownInputFailsForInsufficientSpaceAndNotTheFormerQaLimit() {
+        val bytes = 50_000_000_000L
+        val target = ByteArrayOutputStream()
+        val failure = runCatching {
+            receivePortableBackup(PortableBackupSizedSource(unreadable(), bytes), target,
+                PortableBackupArchivePolicy.ZIP64_CANDIDATE.maxBytes, { bytes })
+        }.exceptionOrNull()
+        assertTrue(failure is PhotoSpaceUnavailable)
+        assertEquals(0, target.size())
+    }
+
+    @Test
     fun declaredLengthDoesNotReplaceRealByteAccounting() {
         val target = ByteArrayOutputStream()
         val source = PortableBackupSizedSource(byteArrayOf(1, 2, 3).inputStream(), 2L)

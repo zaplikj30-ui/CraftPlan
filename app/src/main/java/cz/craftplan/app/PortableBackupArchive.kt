@@ -23,22 +23,28 @@ internal const val MAX_BACKUP_NODES = 10_000
 internal const val MAX_BACKUP_SNAPSHOT_BYTES = 32 * 1024 * 1024
 internal const val MAX_BACKUP_REVISIONS = 20_000
 private const val MAX_MANIFEST_BYTES = MAX_BACKUP_SNAPSHOT_BYTES + 16 * 1024 * 1024
+private const val ZIP_ENTRY_OVERHEAD_BUDGET = 1024L
+// Bound impossible input before spooling it, without a separate QA byte allotment.
+// This follows the maximum size/count of the current photo-only manifest.
+private const val MAX_ZIP64_FORMAT_BYTES =
+    MAX_BACKUP_DOCUMENTS.toLong() * MAX_PHOTO_BYTES + MAX_MANIFEST_BYTES +
+        ZIP_ENTRY_OVERHEAD_BUDGET * (MAX_BACKUP_DOCUMENTS + 2)
 private const val HEADER = "craftplan-backup.bin"
 private const val MANIFEST_DIGEST = "craftplan-backup.sha256"
 
 internal class InvalidPortableBackup(message: String, cause: Exception? = null) : IOException(message, cause)
 
-/** Transport limits only; the manifest, entries and measurement schemas do not change.
- * The upper candidate bound is a QA ceiling for later multi-GiB testing, not a UI limit. */
+/** Transport bounds only. Actual capacity is checked by export/restore, while the
+ * ZIP64 bound follows the payload the current format can represent. */
 internal enum class PortableBackupArchivePolicy(val maxBytes: Long, val allowsZip64: Boolean) {
     CLASSIC(MAX_BACKUP_FILE_BYTES, false),
-    ZIP64_CANDIDATE(21_000_000_000L, true);
+    ZIP64_CANDIDATE(MAX_ZIP64_FORMAT_BYTES, true);
 
     /** Conservative upper bound for the fixed, STORED entry layout. */
     fun checkedWriteUpperBound(mediaBytes: Long, manifestBytes: Int, mediaEntries: Int): Long {
         if (mediaBytes < 0 || manifestBytes !in 1..MAX_MANIFEST_BYTES ||
             mediaEntries !in 0..MAX_BACKUP_DOCUMENTS) throw InvalidPortableBackup("Archive size limit")
-        val overhead = manifestBytes.toLong() + 1024L * (mediaEntries + 2)
+        val overhead = manifestBytes.toLong() + ZIP_ENTRY_OVERHEAD_BUDGET * (mediaEntries + 2)
         // Subtract before adding; even out-of-range callers cannot wrap the total.
         if (overhead > maxBytes || mediaBytes > maxBytes - overhead)
             throw InvalidPortableBackup("Archive size limit")

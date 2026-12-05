@@ -27,9 +27,9 @@ class PortableBackupArchiveTest {
         return BackupCut(id(), id(), listOf(folder, customer, job), listOf(document(null), document(folder.id)))
     }
 
-    private fun document(nodeId: String?): BackupDocument {
+    private fun document(nodeId: String?, mediaBytes: Int = sample.size): BackupDocument {
         val photo = StoredPhoto.synthetic.copy(id = PhotoId(id()), mediaId = UUID.randomUUID(),
-            size = sample.size, sha256 = sha256(sample))
+            size = mediaBytes, sha256 = sha256(sample))
         val generation = id()
         val old = id()
         val current = id()
@@ -299,6 +299,28 @@ class PortableBackupArchiveTest {
         assertThrows(InvalidPortableBackup::class.java) {
             candidate.checkedWriteUpperBound(0, manifest, MAX_BACKUP_DOCUMENTS + 1)
         }
+    }
+
+    @Test
+    fun zip64ExportWithFiftyGbOfDeclaredPhotosReachesCapacityCheckBeforeWriting() {
+        val stage = folder.newFile()
+        val previous = folder.newFile().also { it.writeBytes(sample) }
+        val count = (50_000_000_000L / MAX_PHOTO_BYTES + 1).toInt()
+        val payload = count.toLong() * MAX_PHOTO_BYTES
+        val large = cut().copy(documents = List(count) { document(null, MAX_PHOTO_BYTES) })
+        val noSpace = java.io.IOException("No test space")
+        val caught = assertThrows(java.io.IOException::class.java) {
+            PortableBackupArchive.writeZip64CandidateForExport(stage, large, beforeWrite = { required ->
+                assertTrue(required > payload && payload > 50_000_000_000L)
+                assertEquals(0, stage.length())
+                throw noSpace
+            }, checkpoint = {}, beforeMedia = { error("Do not start a media entry") }) {
+                error("Do not read media before the space check")
+            }
+        }
+        assertSame(noSpace, caught)
+        assertEquals(0, stage.length())
+        assertArrayEquals(sample, previous.readBytes())
     }
 
     @Test

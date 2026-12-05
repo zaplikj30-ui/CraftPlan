@@ -4820,7 +4820,7 @@ class StorageRuntimeQaTest {
         val upper = when {
             aboveClassicLimit -> MAX_BACKUP_FILE_BYTES + 32L * 1024 * 1024
             nearClassicLimit -> MAX_BACKUP_FILE_BYTES
-            twentyGb -> PortableBackupArchivePolicy.ZIP64_CANDIDATE.maxBytes
+            twentyGb -> 21_000_000_000L // Keep the 20 GB fixture bounded independently of the archive policy.
             else -> 5 * gib
         }
         val count = if (nearClassicLimit) (upper / media.size).toInt() - 1
