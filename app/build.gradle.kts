@@ -84,6 +84,11 @@ require(!m2InternalBackups || (m2InternalVersion ?: 0) >= 1268) {
     "M2 internal backups require a distinct internal version newer than the recovery-only build 1267."
 }
 
+val m2InternalOrganization = providers.gradleProperty("craftplanM2InternalOrganization").orNull == "true"
+require(!m2InternalOrganization || (m2InternalBackups && (m2InternalVersion ?: 0) >= 1269)) {
+    "Integrated M2 organization requires backups and a new internal version (1269 or greater)."
+}
+
 android {
     namespace = "cz.craftplan.app"
     compileSdk {
@@ -107,6 +112,7 @@ android {
         buildConfigField("boolean", "ENABLE_M1_M2_UPGRADE_QA", "false")
         buildConfigField("boolean", "ENABLE_M2_INTERNAL_RECOVERY", "false")
         buildConfigField("boolean", "ENABLE_M2_INTERNAL_BACKUPS", "false")
+        buildConfigField("boolean", "ENABLE_M2_INTERNAL_ORGANIZATION", "false")
         if (isolatedM1M2UpgradeQa) versionCode = 1267
         buildConfigField("boolean", "USE_LEGACY_EDITOR_DEFAULTS", "false")
         buildConfigField("int", "M1_BUILD_NUMBER", "0")
@@ -115,9 +121,14 @@ android {
     if (m2InternalVersion != null) {
         buildTypes.getByName("release") {
             signingConfig = null
-            versionNameSuffix = if (m2InternalBackups) "-internal-backup" else "-internal-recovery"
+            versionNameSuffix = when {
+                m2InternalOrganization -> "-internal-m2"
+                m2InternalBackups -> "-internal-backup"
+                else -> "-internal-recovery"
+            }
             buildConfigField("boolean", "ENABLE_M2_INTERNAL_RECOVERY", "true")
             buildConfigField("boolean", "ENABLE_M2_INTERNAL_BACKUPS", m2InternalBackups.toString())
+            buildConfigField("boolean", "ENABLE_M2_INTERNAL_ORGANIZATION", m2InternalOrganization.toString())
         }
     }
 

@@ -2,6 +2,10 @@
 
 ## Aktuální stav a další krok
 
+**Tablet 1268: záloha aktivní a ověřená v původním CraftPlanu.** [Podpis, lokální ZIP a odezva obnovy](docs/QA_M2_TABLET_UPGRADE_1267.md#aktivace-zálohování-v-původním-craftplanu-tablet-1267--1268). Tentýž ZIP prošel jako kopie v oddělené obsazené aplikaci (šest nových fotek, sedm po restartu, původní soubor nezměněn).
+
+**Integrovaná zkouška M2 připravena ve zdroji:** k interním zálohám lze explicitně přidat `-PcraftplanM2InternalOrganization=true` pouze ve verzi nejméně 1269. Zapojí import jako kopii, vratný Koš celých zakázek a omezené vědomé sdílení přes Android. Trvalý výmaz a vývojové nástroje se neaktivují. Přímá obnova do obsazené aplikace zůstává zakázaná. V běžném APK dosud neinstalováno ani neověřeno; žádné veřejné vydání.
+
 **Aktualizace běžného CraftPlanu na tabletu 1267: PASS.** [Doklad přechodu a následných zkoušek přerušení obnovy](docs/QA_M2_TABLET_UPGRADE_1267.md). Na tabletu zůstalo všech šest zkušebních fotek, kontrolní vzorek měl všech šest kót. Telefon mimo rozsah. Zkoušky obnovy s přerušením 2/2 v odděleném sestavení.
 
 **Nástupce 1268 pro interní tabletovou zkoušku:** volby `-PcraftplanM2InternalVersionCode=1268 -PcraftplanM2InternalBackups=true` zpřístupní Nastavení → Zálohování a obnova (uložit s ověřením, přímá obnova pouze do prázdného prostoru). Ochrana startu, jediného zapisujícího okna a dřívějších výsledků zůstává zapnutá i v interním režimu bez nových operací. Import kopie do obsazeného prostoru, sdílení a operace Koše celých zakázek se touto volbou neaktivují. Výchozí sestavení se nemění. Podepsaná instalace a zkouška v běžném APK 1268 teprve následují; nejde o veřejné vydání ani o uzavření M2.

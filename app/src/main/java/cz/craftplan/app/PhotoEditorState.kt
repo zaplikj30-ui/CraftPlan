@@ -100,7 +100,7 @@ internal class PhotoEditorState(
             (!application.internalM2RecoveryEnabled() || application.internalM2BackupsEnabled()),
         reviewOnly = !trashPractice && application.internalM2RecoveryEnabled() && !application.internalM2BackupsEnabled(),
         builtInBackupReview = !trashPractice && application.internalM2RecoveryEnabled(),
-        shareEnabled = !application.internalM2BackupsEnabled(),
+        shareEnabled = !application.internalM2BackupsEnabled() || application.internalM2OrganizationEnabled(),
         copyCheckpointOverride = copyCheckpointOverride,
         startupGate = { storage.backupStartup },
         mayStart = {

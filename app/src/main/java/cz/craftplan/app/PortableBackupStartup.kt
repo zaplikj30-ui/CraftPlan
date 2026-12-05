@@ -8,10 +8,11 @@ import kotlinx.coroutines.sync.withLock
 internal fun Context.wideBackupEnabled(): Boolean =
     BuildConfig.DEBUG && BuildConfig.ENABLE_STRESS_TOOLS && packageName == "cz.craftplan.app.m2qa"
 
-/** Wide backup and reversible Trash can be checked without stress tools or physical deletion.
- * These profiles are isolated from the ordinary CraftPlan installation. */
+/** Deliberate internal organization trial: restorable Trash and checked import as a copy.
+ * The separately gated physical-retirement and stress tools are not enabled here. */
 internal fun Context.portableBackupTrialEnabled(): Boolean =
-    wideBackupEnabled() || standardBackupTrialEnabled() || isolatedM2BackupCandidateQaEnabled()
+    wideBackupEnabled() || standardBackupTrialEnabled() || isolatedM2BackupCandidateQaEnabled() ||
+        internalM2OrganizationEnabled()
 
 internal fun Context.backupDirectRestoreEvidenceEnabled(): Boolean =
     standardBackupTrialEnabled() || isolatedM2BackupCandidateQaEnabled() || internalM2BackupsEnabled()
@@ -46,7 +47,10 @@ internal fun Context.internalM2RecoveryEnabled(): Boolean =
 internal fun Context.internalM2BackupsEnabled(): Boolean =
     internalM2RecoveryEnabled() && BuildConfig.ENABLE_M2_INTERNAL_BACKUPS
 
-/** Save and clean restore do not grant copy import, tree Trash, or stress tools. */
+internal fun Context.internalM2OrganizationEnabled(): Boolean =
+    internalM2BackupsEnabled() && BuildConfig.ENABLE_M2_INTERNAL_ORGANIZATION
+
+/** Backup-only activation does not grant copy import, tree Trash, or stress tools. */
 internal fun Context.portableBackupTransferEnabled(): Boolean =
     portableBackupTrialEnabled() || internalM2BackupsEnabled()
 
