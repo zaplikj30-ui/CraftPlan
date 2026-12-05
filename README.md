@@ -4,6 +4,12 @@
 
 **[Mapa závazků a dalších kroků M2–M5](docs/CRAFTPLAN_MAPA_ZAVAZKU.md)** propojuje hlavní plán, katalog požadavků, schválené UX a skutečné ověření. Je to rozcestník, nikoli nový rozsah vývoje.
 
+### M2: běžící záloha blokuje kontrolu připravovaného výmazu
+
+**PASS, 5. 12. 2026: 78 cílených JVM testů a 5/5 fyzických testů na izolovaném SM-X936B (8,085 s).** V ověřeném exportu pozastaveném přímo při čtení cvičné fotografie byla žádost o náhled výmazu odmítnuta jako obsazený prostor. Po dokončení se ZIP dal otevřít, značka zakázky zůstala zachována a náhled byl opět dostupný. Prošly také vratný Koš, obnova přes systémový dialog, volitelné vynechání a opětovné načtení dokladu o kopii. Balíček běžné aplikace zůstal shodný. APK QA `9b3629dbdd53642d2252fbc8322bae134e8290789adc0c6f616a7df92e6ead4c`; Android QA `06bb9a6664dbb1b0a4082af41d31141f0edd7bed8fda2012994a55d5d01cb690`.
+
+Společný zámek v procesu drží export před načtením katalogu až do posledního čtení média; stejné úložiště jej používá pro obnovu, obnovu po chybě a potvrzenou kopii. Připravený ZIP už na originálních souborech nezávisí. **Další brána:** zavést trvalý doklad a opakovanou kontrolu přesného rozsahu v jediné Room transakci. [Atomický commit SQLite](https://www.sqlite.org/atomiccommit.html) nedělá z Room transakce zároveň transakci samostatných obrazových souborů; úklid médií lze dovolit jen po potvrzeném commitu, s důkazem vlastnictví a obnovou po přerušení. Tento krok žádný soubor z Koše trvale nemaže.
+
 ### M2: kontrola přesného rozsahu ručního výmazu z Koše (bez mazání)
 
 **PASS, 5. 12. 2026: 23 cílených JVM testů, z toho 8 nových pro rozsah; 3/3 scénáře snapshotu Room, editoru a obnovy zálohy na izolovaném fyzickém SM-X936B (6,006 s).** Náhled čte úplný ověřený katalog se stabilními ID a kontrolními součty všech dotčených revizí. Počítá jen skutečně vybrané fotografie a celé vybrané větve, beze změny původních bajtů, umístění a značek Koše. Odmítá neaktuální výběr, nevybranou samostatnou vnořenou značku, vazbu na historii kopie, sdílenou či poškozenou identitu nebo výslovně chráněný obsah. Samostatně uložená fotka mimo rozsah zůstává zachovaná, i pokud by ztratila původní místo. Na tabletu náhled nic nezměnil a po obnovení zakázky správně odmítl starý výběr. Běžný balíček zůstal shodný. APK QA `f7d34dda37b3ab54eb977ec89a75404be287b6a7466fdfc7b3b5c210bbcb3802`; Android QA `3179305266ced318165386e98bbca1d52b881dee0cb862137b7216ccb61660fb`.

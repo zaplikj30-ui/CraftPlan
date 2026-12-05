@@ -41,12 +41,16 @@ internal class PortableBackupStore(
     private val verifyPhoto: (StoredPhoto, ByteArray) -> Unit,
 ) {
     private val copyPreparationOwner = Any()
+    private val archiveAccess = WorkspaceArchiveAccess()
 
     internal enum class CandidatePublicationPoint { AFTER_MEDIA_RENAME, AFTER_DATABASE_COMMIT }
 
     /** Candidate only. Process-wide scratch lease and the same IMMEDIATE writer
      * serialize this with publication. We never infer ownership from a name alone. */
-    internal suspend fun reconcileZip64CandidatePublication() {
+    internal suspend fun reconcileZip64CandidatePublication() =
+        archiveAccess.archive { reconcileZip64CandidatePublicationLocked() }
+
+    private suspend fun reconcileZip64CandidatePublicationLocked() {
         reconcileCopyCandidatePublication()
         val journal = PortableBackupRestoreJournal(scratchDirectory(), syncDirectory)
         transactions.write {
@@ -173,16 +177,17 @@ internal class PortableBackupStore(
         if (protection.pendingWork || protection.backupOrRestoreActive) {
             return TrashPurgePreview.Refused(TrashPurgeRefusal.WORKSPACE_BUSY)
         }
-        val cut = try {
-            confirmedCut(allowOrganizationTrash = true)
-        } catch (_: BackupSourceNeedsReview) {
-            return TrashPurgePreview.Refused(TrashPurgeRefusal.WORKSPACE_BUSY)
-        } catch (_: InvalidPortableBackup) {
-            return TrashPurgePreview.Refused(TrashPurgeRefusal.INVALID_CATALOG)
-        } catch (_: IllegalArgumentException) {
-            return TrashPurgePreview.Refused(TrashPurgeRefusal.INVALID_CATALOG)
-        }
-        return previewTrashPurge(cut, selection, protection)
+        return archiveAccess.tryMaintenance {
+            try {
+                previewTrashPurge(confirmedCut(allowOrganizationTrash = true), selection, protection)
+            } catch (_: BackupSourceNeedsReview) {
+                TrashPurgePreview.Refused(TrashPurgeRefusal.WORKSPACE_BUSY)
+            } catch (_: InvalidPortableBackup) {
+                TrashPurgePreview.Refused(TrashPurgeRefusal.INVALID_CATALOG)
+            } catch (_: IllegalArgumentException) {
+                TrashPurgePreview.Refused(TrashPurgeRefusal.INVALID_CATALOG)
+            }
+        } ?: TrashPurgePreview.Refused(TrashPurgeRefusal.WORKSPACE_BUSY)
     }
 
     /** Caller owns this private temporary file and must later copy or discard it.
@@ -198,6 +203,10 @@ internal class PortableBackupStore(
 
     private suspend fun exportToPrivateStage(
         wide: Boolean, includeTrash: Boolean = true, allowOrganizationTrash: Boolean = false,
+    ): File = archiveAccess.archive { exportToPrivateStageLocked(wide, includeTrash, allowOrganizationTrash) }
+
+    private suspend fun exportToPrivateStageLocked(
+        wide: Boolean, includeTrash: Boolean, allowOrganizationTrash: Boolean,
     ): File {
         val cut = selectPortableBackupTrash(confirmedCut(allowOrganizationTrash), includeTrash)
         val context = currentCoroutineContext()
@@ -285,10 +294,15 @@ internal class PortableBackupStore(
     internal suspend fun publishZip64CopyCandidate(
         operationId: UUID,
         prepared: PortableBackupPreparedCopy,
+    ): BackupCopyReceipt = archiveAccess.archive { publishZip64CopyCandidateLocked(operationId, prepared) }
+
+    private suspend fun publishZip64CopyCandidateLocked(
+        operationId: UUID,
+        prepared: PortableBackupPreparedCopy,
     ): BackupCopyReceipt {
         prepared.requireOwner(copyPreparationOwner)
         return prepared.consume { cut, files ->
-            reconcileZip64CandidatePublication()
+            reconcileZip64CandidatePublicationLocked()
             val context = currentCoroutineContext()
             val journal = copyJournal()
             var pending: PortableBackupRestoreJournal.Attempt? = null
@@ -414,9 +428,16 @@ internal class PortableBackupStore(
         control: PortableBackupRestoreControl?,
         allowOrganizationTrash: Boolean = false,
         withSource: ((InputStream) -> Unit) -> Unit,
+    ): BackupCut = archiveAccess.archive { restoreCleanLocked(policy, control, allowOrganizationTrash, withSource) }
+
+    private suspend fun restoreCleanLocked(
+        policy: PortableBackupArchivePolicy,
+        control: PortableBackupRestoreControl?,
+        allowOrganizationTrash: Boolean,
+        withSource: ((InputStream) -> Unit) -> Unit,
     ): BackupCut {
         control?.checkpoint()
-        if (policy == PortableBackupArchivePolicy.ZIP64_CANDIDATE) reconcileZip64CandidatePublication()
+        if (policy == PortableBackupArchivePolicy.ZIP64_CANDIDATE) reconcileZip64CandidatePublicationLocked()
         if (transactions.read { backupDao.hasNonSyntheticWork() } || !noRecoverableDrafts()) {
             throw BackupTargetNotEmpty()
         }

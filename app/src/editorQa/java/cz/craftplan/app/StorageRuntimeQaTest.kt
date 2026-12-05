@@ -1224,7 +1224,28 @@ class StorageRuntimeQaTest {
             val marker = tree.put(job, UUID.randomUUID(), 1)
             val selection = TrashPurgeSelection(emptyList(), listOf(marker))
             val quiet = TrashPurgeProtection(false, false, emptySet(), emptySet(), emptySet())
-            val preview = backupStore(db, imports)
+            val archiveReadingMedia = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val allowArchiveToFinish = java.util.concurrent.CountDownLatch(1)
+            val preview = backupStore(db, imports, verify = { stored, bytes ->
+                archiveReadingMedia.complete(Unit)
+                check(allowArchiveToFinish.await(10, java.util.concurrent.TimeUnit.SECONDS))
+                previewJpeg(ImportCandidate(stored.id, stored.sha256), bytes, stored).bitmap.recycle()
+            })
+            kotlinx.coroutines.coroutineScope {
+                val exporting = async(Dispatchers.IO) { preview.exportOrganizationTrashCandidateToPrivateStage() }
+                try {
+                    withTimeout(10_000) { archiveReadingMedia.await() }
+                    assertEquals(TrashPurgePreview.Refused(TrashPurgeRefusal.WORKSPACE_BUSY),
+                        preview.previewTrashPurgeFromWorkspace(selection, quiet))
+                } finally {
+                    allowArchiveToFinish.countDown()
+                }
+                val archive = exporting.await()
+                try {
+                    val decoded = PortableBackupArchive.readOrganizationTrashCandidate(archive)
+                    assertEquals(listOf(marker), decoded.organizationTrash)
+                } finally { check(archive.delete()) }
+            }
             val result = preview.previewTrashPurgeFromWorkspace(selection, quiet) as TrashPurgePreview.Scope
             assertEquals(listOf(job.id), result.nodes.map { it.id })
             assertEquals(listOf(photo.name), result.documents.map { it.head.documentId })
