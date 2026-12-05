@@ -4,6 +4,12 @@
 
 **[Mapa závazků a dalších kroků M2–M5](docs/CRAFTPLAN_MAPA_ZAVAZKU.md)** propojuje hlavní plán, katalog požadavků, schválené UX a skutečné ověření. Je to rozcestník, nikoli nový rozsah vývoje.
 
+### M2: skutečné přerušení importu V6 před a po uložení
+
+**PASS 5. 12. 2026: Android runner sestaven strict offline, dvě skutečná ukončení testovacího procesu a 2/2 kontroly po restartu na SM-X936B.** Oba scénáře začaly výběrem V6 bez Koše v systémovém dialogu a potvrzením importu vedle existující fotky. Při ukončení po přesunu souboru, ale před potvrzením databáze nezůstala žádná nová fotografie, zakázka ani evidence (PID 23358 → 23535, ověření 2,791 s). Při ukončení po potvrzení databáze, ale před hláškou, zůstala právě jedna kopie, správná kóta i oddělený archivní doklad (23652 → 23802, 2,733 s). Opakování stejného pokusu nevytvořilo další kopii. Původní fotka a její revize se nezměnily. Systémový soubor byl vybrán a testovací řádek odstraněn ještě před přerušením.
+
+Testovací runner `a834e1eab1ee02404781c5a33bf3cee40a9381c27e0d898c57fb385e2f86a073`. Ověřený testovací CraftPlan `f4727d80e5693fc69e4cd8db5c6060a01208f55178ab1ca3b02c4122bbfab950` i běžná aplikace nezměněny. Pouze nový scenář v runneru; aplikace se znovu nesestavovala, JVM se znovu nespouštěly. Nešlo o výpadek napájení. **NOT RUN:** V6 čistá obnova dotykem přes systémovou nabídku a další závěrečné brány M2; backend čisté obnovy ověřen dříve.
+
 ### M2: import V6 bez Koše z nabídky oddělené testovací verze
 
 **PASS 5. 12. 2026: 94/94 striktních offline JVM, striktní QA APK a runner, 3/3 tablet SM-X936B (8,965 s).** Skutečná cesta přes hlavní nabídku, Nastavení, Záloha, Importovat jako kopii a systémový výběr přesného syntetického souboru zobrazila správný počet položek a upozornění „Koš není součástí zálohy“. Před potvrzením se nic nezapsalo; po něm přibyla právě jedna fotka s přesnou kótou vedle původní. Koš a vynechaný snímek nepřibyly. Další dva běhy ověřily výběr starší zálohy a dosavadní volbu bez Koše. Export i obnova V6 jsou zapojené pouze pro oddělený vývojový balíček; standardní balíček byl na tabletu beze změny.
