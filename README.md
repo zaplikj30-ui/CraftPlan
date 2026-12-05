@@ -4,6 +4,16 @@
 
 **[Mapa závazků a dalších kroků M2–M5](docs/CRAFTPLAN_MAPA_ZAVAZKU.md)** propojuje hlavní plán, katalog požadavků, schválené UX a skutečné ověření. Je to rozcestník, nikoli nový rozsah vývoje.
 
+### M2: důkaz výsledku přímé čisté obnovy po restartu
+
+Přímá obnova v oddělené standardní zkoušce má žurnál se skutečnou identitou přesunutých médií. Žurnál slouží k ochraně souborů při obnově, ne jako dlouhodobý doklad pro uživatele: po ověřeném dokončení nebo úklidu zanikne a archiv bez médií jej vůbec nemusí vytvořit. Z toho, že aplikace po startu není prázdná, nelze dovodit výsledek konkrétního pokusu.
+
+**PASS na SM-X936B, 5. 12. 2026: dvě ukončení procesu a 2/2 kontroly po restartu (0,197 s a 0,098 s).** Před potvrzením transakce se odstranilo jen vlastní nepotvrzené médium a stejný archiv šel obnovit znovu. Po potvrzení před odpovědí zůstaly přesné bajty a původní revize, bez duplikátu. Zdrojový ZIP ani srovnávací cizí soubor se nezměnily. Jde o výchozí stav skutečného Room a procesu, nikoli o test uživatelské hlášky či výpadku napájení. Ověřeno na nezměněném APK `178966c7e4a75c9b494dcb2ee9307e275901b533e3e0eb9d0e55d9011a398c63` novým, výhradně odděleným runnerem `546c1eefadb8c4d1ae8515c4af6fbc2908df3781ba9d4edd9d7c960db1dacf79`. Testy `killStandardDirectRestoreFixture` a `verifyStandardDirectRestoreFixtureAfterKill` používají jedinečný vlastní pracovní adresář; sestaven jen runner strict offline.
+
+Navržený nejmenší trvalý doklad: jeden pracovní záznam přímé obnovy v existující databázi Room, oddělený od dokladů importu jako kopie a od příštích záloh. Záznam svázat s lokálním jedinečným ID pokusu a ověřeným snímkem archivu. Připravit jej až po validaci před prvním nevratným krokem; úspěch zapsat stejnou transakcí jako obnovené fotky, organizaci a revize. Po restartu nejdřív stávající kontrola žurnálu a teprve poté ukázat ověřený výsledek; při chybě nebo nesouladu neurčovat výsledek odhadem. Potvrzení přesného pokusu nemá ovlivnit původní data ani spouštět nový import. Nepřidávat formát ZIP ani nečekané automatické pokračování.
+
+Tento krok zatím nemění schéma, běžnou aplikaci ani postup obnovy. Pro následný doplněk požadovat nedestruktivní migraci aktuální databáze, důkaz před/po transakci i pro zálohu bez médií, ověření proti starému či nesouvisejícímu pokusu, potvrzení v nabídce a cílenou nezávislou revizi.
+
 ### M2: zrušení příjmu při neodpovídajícím zdroji ZIP
 
 Pro otevření, čtení a zavření zdroje z výběru Androidu slouží jediná omezená čtečka na proces. Drží nejvýše jeden 256 KiB blok a nezačne číst před kontrolou známé velikosti. Čtečka sama nemá přístup k databázi, žurnálu ani dočasným výstupům obnovy. Po stisku Zrušit na skončení neodpovídajícího čtení nečeká ukládací část: zrušený pokus se ukončí a běžný úklid uvolní pracovní prostor. Pozdní výsledek se nepřebírá ani neukládá. Nový příjem přes systémový výběr může začít až po zavření předchozího zdroje; nedokončené pokusy se nehromadí. Příjem ze zaseklého zdroje se tím nevynucuje ukončit. Potvrzený zápis se dál nepřerušuje a neobchází se ani ověření dat nebo obnova po pádu.

@@ -4412,8 +4412,14 @@ class StorageRuntimeQaTest {
     /** The runner must die at the actual Room publication boundary. Only the
      * disposable tablet package may run this, never the product package. */
     @Test
-    fun killCandidateRestoreProducer(): Unit = runBlocking {
-        val (root, phase) = candidateKillRoot(create = true)
+    fun killCandidateRestoreProducer(): Unit = killDirectRestoreFixture(standard = false)
+
+    @Test
+    fun killStandardDirectRestoreFixture(): Unit = killDirectRestoreFixture(standard = true)
+
+    private fun killDirectRestoreFixture(standard: Boolean): Unit = runBlocking {
+        val (root, phase) = if (standard) standardDirectRestoreRoot(create = true)
+            else candidateKillRoot(create = true)
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val testContext = InstrumentationRegistry.getInstrumentation().context
         val source = Fixture(context, testContext, File(root, "source").apply { check(mkdir()) })
@@ -4445,14 +4451,25 @@ class StorageRuntimeQaTest {
                     error("Process kill did not terminate the isolated test runner")
                 }
             })
-            File(root, "fixture.zip").inputStream().use { backup.restoreZip64CleanCandidate(it) }
+            val fixture = File(root, "fixture.zip")
+            if (standard) {
+                backup.restoreOrganizationTrashCandidateFromDocument(PortableBackupRestoreControl()) {
+                    fixture.inputStream()
+                }
+            } else fixture.inputStream().use { backup.restoreZip64CleanCandidate(it) }
         }
         error("Restore did not reach the crash checkpoint")
     }
 
     @Test
-    fun verifyCandidateRestoreAfterKill(): Unit = runBlocking {
-        val (root, phase) = candidateKillRoot(create = false)
+    fun verifyCandidateRestoreAfterKill(): Unit = verifyDirectRestoreFixture(standard = false)
+
+    @Test
+    fun verifyStandardDirectRestoreFixtureAfterKill(): Unit = verifyDirectRestoreFixture(standard = true)
+
+    private fun verifyDirectRestoreFixture(standard: Boolean): Unit = runBlocking {
+        val (root, phase) = if (standard) standardDirectRestoreRoot(create = false)
+            else candidateKillRoot(create = false)
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val target = Fixture(instrumentation.targetContext, instrumentation.context, File(root, "target"))
         try {
@@ -4493,6 +4510,24 @@ class StorageRuntimeQaTest {
         } finally {
             check(root.deleteRecursively())
         }
+    }
+
+    private fun standardDirectRestoreRoot(create: Boolean): Pair<File, String> {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        val args = InstrumentationRegistry.getArguments()
+        check(BuildConfig.DEBUG && !BuildConfig.ENABLE_STRESS_TOOLS && Build.MODEL == "SM-X936B" &&
+            context.packageName == "cz.craftplan.app.m2standardqa" &&
+            args.getString("craftplanStandardTabletQa") == "true" &&
+            args.getString("craftplanDirectRestoreRestartQa") == "true")
+        val nonce = checkNotNull(args.getString("craftplanStandardRestartNonce"))
+        check(nonce.matches(Regex("[a-f0-9]{32}")))
+        val phase = checkNotNull(args.getString("craftplanStandardRestartPhase"))
+        check(phase in setOf("before", "after"))
+        val root = File(context.cacheDir, "standard-direct-restore-baseline-$phase-$nonce")
+        check(if (create) root.mkdir() else Files.isDirectory(root.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS))
+        syncPrivateDirectory(context.cacheDir)
+        return root to phase
     }
 
     /** Copy crash checks require the same isolated physical device as clean restore QA. */
