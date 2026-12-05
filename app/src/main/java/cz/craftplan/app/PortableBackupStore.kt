@@ -1,6 +1,7 @@
 package cz.craftplan.app
 
 import android.os.StatFs
+import android.system.Os
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -42,7 +43,14 @@ internal class PortableBackupStore(
     private val verifyPhoto: (StoredPhoto, ByteArray) -> Unit,
 ) {
     private val copyPreparationOwner = Any()
-    private val archiveAccess = WorkspaceArchiveAccess()
+    private val archiveAccess = if (directory.name.startsWith("storage-qa-")) fixtureArchiveAccess
+        else WorkspaceArchiveAccess()
+
+    private companion object {
+        // All stores opened on a private retirement fixture share the permit,
+        // including a store with no retirement capability doing an export.
+        val fixtureArchiveAccess = WorkspaceArchiveAccess()
+    }
 
     internal enum class CandidatePublicationPoint { AFTER_MEDIA_RENAME, AFTER_DATABASE_COMMIT }
 
@@ -204,10 +212,10 @@ internal class PortableBackupStore(
     internal suspend fun prepareQaTrashPhotoRetirement(
         entry: PhotoTrashEntry, operation: UUID,
     ): PreparedTrashPhotoRetirement {
-        checkNotNull(trashRetirementQa)
+        checkNotNull(trashRetirementQa).checkFixtureDirectory(directory)
         val room = checkNotNull(transactions as? RoomDocumentTransactions)
         return archiveAccess.tryMaintenance {
-            val prepared = room.writeTrashRetirement { (records, cutDaos) ->
+            val prepared = room.writeTrashRetirement(directory) { (records, cutDaos) ->
                 verifyQaRetirementJournalsAreClear()
                 if (records.receipt(operation.toString()) != null) throw TrashPhotoRetirementConflict()
                 val scope = currentQaPhotoScope(entry, cutDaos)
@@ -225,14 +233,14 @@ internal class PortableBackupStore(
     internal suspend fun commitQaTrashPhotoRetirement(
         prepared: PreparedTrashPhotoRetirement,
     ): TrashPhotoRetirementReceipt {
-        val qa = checkNotNull(trashRetirementQa)
+        val qa = checkNotNull(trashRetirementQa).also { it.checkFixtureDirectory(directory) }
         val room = checkNotNull(transactions as? RoomDocumentTransactions)
         val editorPermit = qa.editors.tryTrash() ?: throw TrashPhotoRetirementConflict()
         return editorPermit.use {
             archiveAccess.tryMaintenance {
                 val operation = prepared.operationId.toString()
                 val requestSha256 = prepared.requestFingerprint()
-                val result = room.writeTrashRetirement { (records, cutDaos) ->
+                val result = room.writeTrashRetirement(directory) { (records, cutDaos) ->
                     verifyQaRetirementJournalsAreClear()
                     val workspace = records.workspace() ?: throw TrashPhotoRetirementConflict()
                     if (workspace.workspaceId != prepared.workspaceId) throw TrashPhotoRetirementConflict()
@@ -247,6 +255,13 @@ internal class PortableBackupStore(
                     if (scope.singlePhotoRetirementFingerprint() != prepared.scopeSha256) throw TrashPhotoRetirementConflict()
                     val photo = scope.documents.single()
                     val head = photo.head
+                    if (records.hasRetiredIdentity(head.documentId, photo.media.mediaId.toString())) {
+                        throw TrashPhotoRetirementConflict()
+                    }
+                    val name = photo.media.mediaFileName()
+                    val file = File(directory, name)
+                    val proof = PortableBackupRestoreJournal.mediaForStage(name, photo.media.size, file)
+                    requireExactQaTrashMedia(file, proof)
                     if (cutDaos.organization.placement(head.documentId) != null ||
                         cutDaos.photoTrash.clear(head.documentId) != 1 ||
                         records.retireTrashCatalogEntry(head.documentId) != 1 ||
@@ -254,8 +269,9 @@ internal class PortableBackupStore(
                         records.retireTrashHead(head.documentId, head.storageGeneration, checkNotNull(head.revisionId)) != 1
                     ) throw TrashPhotoRetirementConflict()
                     TrashPhotoRetirementReceipt(operation, workspace.workspaceId, prepared.scopeSha256, requestSha256,
-                        head.documentId, photo.media.mediaId.toString(), photo.media.sha256, photo.media.size)
-                        .also { records.record(it) }
+                        head.documentId, photo.media.mediaId.toString(), photo.media.sha256, photo.media.size,
+                        name, proof.fileKey, TRASH_MEDIA_PENDING)
+                        .also { it.mediaProof(); records.record(it) }
                 }
                 syncDirectory(directory)
                 if (room.readTrashRetirement { receipt(operation) } != result) throw TrashPhotoRetirementConflict()
@@ -263,6 +279,93 @@ internal class PortableBackupStore(
                 result
             } ?: throw TrashPhotoRetirementConflict()
         }
+    }
+
+    /** QA fixture only. Persist permission to attempt unlink *after* verifying
+     * the original still exists. A subsequent absent path is recoverable only
+     * from that armed state; a legacy or initially missing file is not. */
+    internal suspend fun cleanupQaRetiredTrashPhoto(
+        prepared: PreparedTrashPhotoRetirement,
+    ): TrashPhotoRetirementReceipt {
+        val qa = checkNotNull(trashRetirementQa).also { it.checkFixtureDirectory(directory) }
+        val room = checkNotNull(transactions as? RoomDocumentTransactions)
+        val operation = prepared.operationId.toString()
+        val editorPermit = qa.editors.tryTrash() ?: throw TrashPhotoRetirementConflict()
+        return editorPermit.use {
+            archiveAccess.tryMaintenance {
+                val armed = room.writeTrashRetirement(directory) { (records, cut) ->
+                    val receipt = requireQaTrashCleanupReceipt(prepared, records, cut)
+                    val proof = receipt.mediaProof()
+                    when (receipt.cleanupPhase) {
+                        TRASH_MEDIA_PENDING -> {
+                            requireExactQaTrashMedia(File(directory, proof.canonicalName), proof)
+                            if (records.advanceCleanup(operation, TRASH_MEDIA_PENDING, TRASH_MEDIA_ARMED) != 1) {
+                                throw TrashPhotoRetirementConflict()
+                            }
+                            receipt.copy(cleanupPhase = TRASH_MEDIA_ARMED)
+                        }
+                        TRASH_MEDIA_ARMED, TRASH_MEDIA_COMPLETE -> receipt
+                        else -> throw TrashPhotoRetirementConflict()
+                    }
+                }
+                syncDirectory(directory)
+                if (room.readTrashRetirement { receipt(operation) } != armed) throw TrashPhotoRetirementConflict()
+                val completed = room.writeTrashRetirement(directory) { (records, cut) ->
+                    val current = requireQaTrashCleanupReceipt(prepared, records, cut)
+                    if (current != armed) throw TrashPhotoRetirementConflict()
+                    val proof = current.mediaProof()
+                    val file = File(directory, proof.canonicalName)
+                    if (current.cleanupPhase == TRASH_MEDIA_COMPLETE) {
+                        if (!Files.notExists(file.toPath(), NOFOLLOW_LINKS)) throw TrashPhotoRetirementConflict()
+                        return@writeTrashRetirement current
+                    }
+                    if (!Files.notExists(file.toPath(), NOFOLLOW_LINKS)) {
+                        requireExactQaTrashMedia(file, proof)
+                        // Private fixture, writer + editor + archive locked. Do not
+                        // substitute deleteIfExists or follow a replaced path.
+                        Files.delete(file.toPath())
+                        qa.afterMediaUnlink()
+                    }
+                    syncDirectory(directory)
+                    if (!Files.notExists(file.toPath(), NOFOLLOW_LINKS) ||
+                        records.advanceCleanup(operation, TRASH_MEDIA_ARMED, TRASH_MEDIA_COMPLETE) != 1
+                    ) throw TrashPhotoRetirementConflict()
+                    current.copy(cleanupPhase = TRASH_MEDIA_COMPLETE)
+                }
+                syncDirectory(directory)
+                if (room.readTrashRetirement { receipt(operation) } != completed) throw TrashPhotoRetirementConflict()
+                completed
+            } ?: throw TrashPhotoRetirementConflict()
+        }
+    }
+
+    private fun requireExactQaTrashMedia(file: File, proof: PortableBackupRestoreJournal.Media) {
+        val verifier = PortableBackupRestoreJournal(directory, syncDirectory)
+        if (!verifier.matches(file, proof, requireFileKey = true) || Os.lstat(file.path).st_nlink != 1L) {
+            throw TrashPhotoRetirementConflict()
+        }
+    }
+
+    private suspend fun DocumentDao.requireQaTrashCleanupReceipt(
+        prepared: PreparedTrashPhotoRetirement,
+        records: TrashPhotoRetirementDao,
+        cut: BackupCutDaos,
+    ): TrashPhotoRetirementReceipt {
+        verifyQaRetirementJournalsAreClear()
+        val receipt = records.receipt(prepared.operationId.toString()) ?: throw TrashPhotoRetirementConflict()
+        val id = prepared.selected.photoId
+        if (records.workspace()?.workspaceId != prepared.workspaceId || receipt.workspaceId != prepared.workspaceId ||
+            receipt.scopeSha256 != prepared.scopeSha256 || receipt.requestSha256 != prepared.requestFingerprint() ||
+            receipt.documentId != id || head(id) != null || hasRevisions(id) || cut.photos.exists(id) ||
+            cut.organization.placement(id) != null || cut.photoTrash.find(id) != null ||
+            cut.copies.originExists(id) || cut.copies.refersToSourcePhoto(id)
+        ) throw TrashPhotoRetirementConflict()
+        val snapshot = readConfirmedCut(allowOrganizationTrash = true, daos = cut)
+        if (PortableBackupArchive.verifyManifest(snapshot).any {
+                it.mediaId.toString() == receipt.mediaId || it.mediaFileName() == receipt.cleanupName
+            } || snapshot.copyOperations.any { operation -> operation.intent.sources.any { it.head.documentId == id } }
+        ) throw TrashPhotoRetirementConflict()
+        return receipt
     }
 
     private fun verifyQaRetirementJournalsAreClear() {

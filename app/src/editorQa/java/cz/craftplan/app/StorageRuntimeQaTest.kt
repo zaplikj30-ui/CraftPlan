@@ -228,7 +228,7 @@ class StorageRuntimeQaTest {
             db.useWriterConnection { writer ->
                 writer.usePrepared("PRAGMA user_version") {
                     assertTrue(it.step())
-                    assertEquals(9L, it.getLong(0))
+                    assertEquals(10L, it.getLong(0))
                 }
             }
         }
@@ -446,7 +446,7 @@ class StorageRuntimeQaTest {
             db.useWriterConnection { writer ->
                 writer.usePrepared("PRAGMA user_version") {
                     assertTrue(it.step())
-                    assertEquals(9L, it.getLong(0))
+                    assertEquals(10L, it.getLong(0))
                 }
                 writer.usePrepared("PRAGMA foreign_key_check") { assertFalse(it.step()) }
             }
@@ -909,7 +909,7 @@ class StorageRuntimeQaTest {
             db.useWriterConnection { writer ->
                 writer.usePrepared("PRAGMA user_version") {
                     assertTrue(it.step())
-                    assertEquals(9L, it.getLong(0))
+                    assertEquals(10L, it.getLong(0))
                 }
                 writer.usePrepared("PRAGMA foreign_key_check") { assertFalse(it.step()) }
             }
@@ -1098,7 +1098,7 @@ class StorageRuntimeQaTest {
                 db.useWriterConnection { writer ->
                     writer.usePrepared("PRAGMA user_version") {
                         assertTrue(it.step())
-                        assertEquals(9L, it.getLong(0))
+                        assertEquals(10L, it.getLong(0))
                     }
                     writer.usePrepared("PRAGMA foreign_key_check") { assertFalse(it.step()) }
                 }
@@ -1334,6 +1334,124 @@ class StorageRuntimeQaTest {
                     .exceptionOrNull() is TrashPhotoRetirementConflict)
                 assertTrue(runCatching { store.commitQaTrashPhotoRetirement(prepared.copy(workspaceId = UUID.randomUUID().toString())) }
                     .exceptionOrNull() is TrashPhotoRetirementConflict)
+            }
+        }
+
+    @Test
+    fun isolatedTrashMediaCleanupRejectsReplacementAndResumesAfterUnlink() =
+        isolated(allowIsolatedM2Tablet = true) {
+            val photo = PhotoId(UUID.randomUUID().toString())
+            val stored = seedV2Photo(photo).snapshot.photo
+            val media = mediaFile(stored)
+            val displaced = File(media.parentFile, "qa-original-held")
+            lateinit var prepared: PreparedTrashPhotoRetirement
+            lateinit var live: PhotoId
+            withDatabase { db ->
+                val (_, imports) = organizedImports(db, guardTreeTrash = true)
+                val staged = imports.receiveInto(photoBytes.inputStream(), null, PhotoQuality.FULL, null)
+                live = staged.photoId
+                imports.confirm(staged, StoredPhoto.synthetic.copy(id = live, mediaId = UUID.randomUUID()))
+                val editors = TrashEditorAccess()
+                val qa = TrashPhotoRetirementQa.forFixture(context, editors,
+                    afterMediaUnlink = { throw IOException("qa interrupted after unlink") })
+                val store = backupStore(db, imports, retirementQa = qa)
+                val trash = trashStore(db, guardTreeTrash = true)
+                trash.trash(mapOf(photo to PhotoTrashLocation(null)), UUID.randomUUID(), 1)
+                prepared = store.prepareQaTrashPhotoRetirement(checkNotNull(db.photoTrash().find(photo.name)), UUID.randomUUID())
+                assertTrue(runCatching { store.cleanupQaRetiredTrashPhoto(prepared) }.isFailure)
+                val otherDir = Files.createTempDirectory(backupDirectoryForTest().parentFile!!.toPath(),
+                    "storage-qa-crossed-").toFile()
+                try {
+                    val other = openDocumentDatabase(context, File(otherDir, "documents.db"))
+                    try {
+                        val crossed = backupStore(other, imports, retirementQa = qa)
+                        assertTrue(runCatching {
+                            crossed.prepareQaTrashPhotoRetirement(prepared.selected, UUID.randomUUID())
+                        }.exceptionOrNull() is TrashPhotoRetirementConflict)
+                        assertNull(other.trashPhotoRetirement().workspace())
+                    } finally {
+                        other.close()
+                    }
+                } finally {
+                    check(otherDir.deleteRecursively())
+                }
+                val receipt = store.commitQaTrashPhotoRetirement(prepared)
+                assertEquals(TRASH_MEDIA_PENDING, receipt.cleanupPhase)
+                assertArrayEquals(photoBytes, media.readBytes())
+                db.command("""
+                    UPDATE trash_photo_retirement SET cleanupPhase = NULL WHERE operationId = '${receipt.operationId}'
+                """.trimIndent())
+                assertTrue(runCatching { store.cleanupQaRetiredTrashPhoto(prepared) }.isFailure)
+                db.command("""
+                    UPDATE trash_photo_retirement SET cleanupPhase = 0 WHERE operationId = '${receipt.operationId}'
+                """.trimIndent())
+                editors.openEditor().use {
+                    assertTrue(runCatching { store.cleanupQaRetiredTrashPhoto(prepared) }.isFailure)
+                }
+                val hardLinkAvailable = try {
+                    Files.createLink(displaced.toPath(), media.toPath())
+                    true
+                } catch (_: java.nio.file.AccessDeniedException) {
+                    check(Files.notExists(displaced.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS))
+                    println("CRAFTPLAN_QA_HARDLINK_NOT_RUN_ANDROID_ACCESS_DENIED")
+                    false
+                }
+                if (hardLinkAvailable) {
+                    try {
+                        assertTrue(runCatching { store.cleanupQaRetiredTrashPhoto(prepared) }.isFailure)
+                        assertArrayEquals(photoBytes, media.readBytes())
+                    } finally {
+                        Files.delete(displaced.toPath())
+                    }
+                }
+                Files.move(media.toPath(), displaced.toPath())
+                try {
+                    assertTrue(runCatching { store.cleanupQaRetiredTrashPhoto(prepared) }.isFailure)
+                    val symbolicLinkAvailable = try {
+                        Files.createSymbolicLink(media.toPath(), displaced.toPath())
+                        true
+                    } catch (_: java.nio.file.AccessDeniedException) {
+                        check(Files.notExists(media.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS))
+                        println("CRAFTPLAN_QA_SYMLINK_NOT_RUN_ANDROID_ACCESS_DENIED")
+                        false
+                    }
+                    if (symbolicLinkAvailable) {
+                        assertTrue(runCatching { store.cleanupQaRetiredTrashPhoto(prepared) }.isFailure)
+                        assertTrue(Files.isSymbolicLink(media.toPath()))
+                        Files.delete(media.toPath())
+                    }
+                    media.writeBytes(photoBytes)
+                    assertTrue(runCatching { store.cleanupQaRetiredTrashPhoto(prepared) }.isFailure)
+                    assertArrayEquals(photoBytes, media.readBytes())
+                    assertArrayEquals(photoBytes, displaced.readBytes())
+                    Files.delete(media.toPath())
+                } finally {
+                    if (Files.notExists(media.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                        Files.move(displaced.toPath(), media.toPath())
+                    }
+                }
+                assertEquals(TRASH_MEDIA_PENDING, db.trashPhotoRetirement().receipt(receipt.operationId)?.cleanupPhase)
+                assertEquals("qa interrupted after unlink",
+                    runCatching { store.cleanupQaRetiredTrashPhoto(prepared) }.exceptionOrNull()?.message)
+                assertFalse(media.exists())
+                assertEquals(TRASH_MEDIA_ARMED, db.trashPhotoRetirement().receipt(receipt.operationId)?.cleanupPhase)
+                assertArrayEquals(photoBytes, imports.open(live).photoBytes)
+            }
+            withDatabase { db ->
+                val (_, imports) = organizedImports(db, guardTreeTrash = true)
+                val store = backupStore(db, imports,
+                    retirementQa = TrashPhotoRetirementQa.forFixture(context, TrashEditorAccess()))
+                assertTrue(runCatching {
+                    store.cleanupQaRetiredTrashPhoto(prepared.copy(workspaceId = UUID.randomUUID().toString()))
+                }.isFailure)
+                val complete = store.cleanupQaRetiredTrashPhoto(prepared)
+                assertEquals(TRASH_MEDIA_COMPLETE, complete.cleanupPhase)
+                assertEquals(complete, store.cleanupQaRetiredTrashPhoto(prepared))
+                assertFalse(media.exists())
+                media.writeBytes(photoBytes)
+                assertTrue(runCatching { store.cleanupQaRetiredTrashPhoto(prepared) }.isFailure)
+                assertArrayEquals(photoBytes, media.readBytes())
+                assertArrayEquals(photoBytes, imports.open(live).photoBytes)
             }
         }
 

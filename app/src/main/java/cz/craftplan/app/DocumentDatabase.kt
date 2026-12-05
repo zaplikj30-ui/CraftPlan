@@ -283,12 +283,21 @@ internal val TRASH_PHOTO_RETIREMENT_MIGRATION = object : Migration(8, 9) {
     }
 }
 
+// A v9 receipt proves the catalog outcome but contains no original file identity.
+internal val TRASH_MEDIA_CLEANUP_MIGRATION = object : Migration(9, 10) {
+    override suspend fun migrate(connection: SQLiteConnection) {
+        connection.executeSQL("ALTER TABLE trash_photo_retirement ADD COLUMN cleanupName TEXT")
+        connection.executeSQL("ALTER TABLE trash_photo_retirement ADD COLUMN cleanupFileKey TEXT")
+        connection.executeSQL("ALTER TABLE trash_photo_retirement ADD COLUMN cleanupPhase INTEGER")
+    }
+}
+
 @Database(
     entities = [DocumentHead::class, DocumentRevision::class, PhotoImportRow::class,
         OrganizationNode::class, PhotoPlacement::class, PhotoCopyOperationRow::class, PhotoCopyOriginRow::class,
         PhotoTrashEntry::class, BackupCopyReceipt::class, OrganizationTrashMarker::class, OrganizationTrashRestoreReceipt::class,
         TrashRetirementWorkspace::class, TrashPhotoRetirementReceipt::class],
-    version = 9,
+    version = 10,
 )
 internal abstract class DocumentDatabase : RoomDatabase() {
     abstract fun documents(): DocumentDao

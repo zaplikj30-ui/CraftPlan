@@ -9,6 +9,9 @@ import androidx.room3.Query
 import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
 import java.io.IOException
+import java.io.File
+import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.util.UUID
 
 /** Created only by explicit isolated QA preparation, never by opening storage. */
@@ -27,7 +30,27 @@ internal data class TrashPhotoRetirementReceipt(
     val mediaId: String,
     val mediaSha256: String,
     val mediaBytes: Int,
+    val cleanupName: String? = null,
+    val cleanupFileKey: String? = null,
+    val cleanupPhase: Int? = null,
+) {
+    fun mediaProof(): PortableBackupRestoreJournal.Media {
+        val name = cleanupName ?: throw TrashPhotoRetirementConflict()
+        val key = cleanupFileKey ?: throw TrashPhotoRetirementConflict()
+        if (!TRASH_MEDIA_NAME.matches(name) || !name.startsWith("photo-$documentId-$mediaSha256.") ||
+            key.length !in 1..96 || key.any { it !in ' '..'~' } || mediaBytes !in 1..MAX_PHOTO_BYTES
+        ) throw TrashPhotoRetirementConflict()
+        return PortableBackupRestoreJournal.Media(name, mediaBytes, key)
+    }
+}
+
+private val TRASH_MEDIA_NAME = Regex(
+    """photo-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-[0-9a-f]{64}\.(jpg|png|heic)""",
 )
+
+internal const val TRASH_MEDIA_PENDING = 0
+internal const val TRASH_MEDIA_ARMED = 1
+internal const val TRASH_MEDIA_COMPLETE = 2
 
 @Dao
 internal interface TrashPhotoRetirementDao {
@@ -39,6 +62,13 @@ internal interface TrashPhotoRetirementDao {
 
     @Query("SELECT * FROM trash_photo_retirement WHERE operationId = :operation")
     suspend fun receipt(operation: String): TrashPhotoRetirementReceipt?
+
+    @Query("SELECT EXISTS(SELECT 1 FROM trash_photo_retirement WHERE documentId = :id OR mediaId = :media)")
+    suspend fun hasRetiredIdentity(id: String, media: String): Boolean
+
+    @Query("""UPDATE trash_photo_retirement SET cleanupPhase = :next
+        WHERE operationId = :operation AND cleanupPhase = :expected""")
+    suspend fun advanceCleanup(operation: String, expected: Int, next: Int): Int
 
     @Query("DELETE FROM document_revision WHERE documentId = :id AND storageGeneration = :generation")
     suspend fun retireTrashRevisions(id: String, generation: String): Int
@@ -76,12 +106,21 @@ internal data class PreparedTrashPhotoRetirement(
 internal class TrashPhotoRetirementQa private constructor(
     val editors: TrashEditorAccess,
     val afterDurableCommit: () -> Unit,
+    val afterMediaUnlink: () -> Unit,
+    private val cache: File,
 ) {
+    /** Restrict even a mistaken QA caller to its private temporary fixture. */
+    fun checkFixtureDirectory(directory: File) {
+        val root = directory.canonicalFile
+        check(root.parentFile == cache && root.name.startsWith("storage-qa-") &&
+            Files.isDirectory(directory.toPath(), NOFOLLOW_LINKS))
+    }
+
     companion object {
         fun forFixture(context: Context, editors: TrashEditorAccess,
-            afterDurableCommit: () -> Unit = {}): TrashPhotoRetirementQa {
+            afterDurableCommit: () -> Unit = {}, afterMediaUnlink: () -> Unit = {}): TrashPhotoRetirementQa {
             check(context.wideBackupEnabled())
-            return TrashPhotoRetirementQa(editors, afterDurableCommit)
+            return TrashPhotoRetirementQa(editors, afterDurableCommit, afterMediaUnlink, context.cacheDir.canonicalFile)
         }
     }
 }

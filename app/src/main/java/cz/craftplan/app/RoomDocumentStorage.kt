@@ -106,7 +106,7 @@ internal fun openDocumentDatabase(context: Context, file: File): DocumentDatabas
         .setDriver(BundledSQLiteDriver())
         .addMigrations(PHOTO_CATALOG_MIGRATION, ORGANIZATION_MIGRATION, PHOTO_COPY_MIGRATION,
             PHOTO_TRASH_MIGRATION, BACKUP_COPY_RECEIPT_MIGRATION, ORGANIZATION_TREE_TRASH_MIGRATION,
-            ORGANIZATION_TREE_TRASH_RECEIPT_MIGRATION, TRASH_PHOTO_RETIREMENT_MIGRATION)
+            ORGANIZATION_TREE_TRASH_RECEIPT_MIGRATION, TRASH_PHOTO_RETIREMENT_MIGRATION, TRASH_MEDIA_CLEANUP_MIGRATION)
         .setJournalMode(RoomDatabase.JournalMode.TRUNCATE)
         .setQueryCoroutineContext(Dispatchers.IO)
         .build()
@@ -114,13 +114,14 @@ internal fun openDocumentDatabase(context: Context, file: File): DocumentDatabas
 internal class RoomDocumentTransactions(private val database: DocumentDatabase) : DocumentTransactions {
     /** Receipt and document DAOs are derived from this one Room instance,
      * inside the same transaction. A caller cannot inject a different DAO. */
-    suspend fun <T> writeTrashRetirement(block: suspend DocumentDao.(TrashRetirementDaos) -> T): T =
-        write {
-            block(this, TrashRetirementDaos(database.trashPhotoRetirement(), BackupCutDaos(
-                database.organization(), database.photoImports(), database.backupCatalog(), database.photoCopies(),
-                database.photoTrash(), database.organizationTreeTrash(),
-            )))
-        }
+    suspend fun <T> writeTrashRetirement(
+        fixtureDirectory: File, block: suspend DocumentDao.(TrashRetirementDaos) -> T,
+    ): T = writeChecked(File(fixtureDirectory, "documents.db").canonicalFile) {
+        block(this, TrashRetirementDaos(database.trashPhotoRetirement(), BackupCutDaos(
+            database.organization(), database.photoImports(), database.backupCatalog(), database.photoCopies(),
+            database.photoTrash(), database.organizationTreeTrash(),
+        )))
+    }
 
     suspend fun <T> readTrashRetirement(block: suspend TrashPhotoRetirementDao.() -> T): T =
         read { block(database.trashPhotoRetirement()) }
@@ -130,7 +131,9 @@ internal class RoomDocumentTransactions(private val database: DocumentDatabase) 
             connection.withTransaction(DEFERRED) { block(database.documents()) }
         }
 
-    override suspend fun <T> write(block: suspend DocumentDao.() -> T): T =
+    override suspend fun <T> write(block: suspend DocumentDao.() -> T): T = writeChecked(null, block)
+
+    private suspend fun <T> writeChecked(expectedFixture: File?, block: suspend DocumentDao.() -> T): T =
         database.useWriterConnection { connection ->
             // Room configures FULL in rollback journal mode. Verify it on
             // the actual writer rather than assuming a SQLite or Room default.
@@ -140,6 +143,20 @@ internal class RoomDocumentTransactions(private val database: DocumentDatabase) 
             storagePhase(StoragePhase.DB_SYNC_MODE) {
                 check(connection.usePrepared("PRAGMA synchronous") { it.step() && it.getLong(0) == 2L })
             }
-            connection.withTransaction(IMMEDIATE) { block(database.documents()) }
+            connection.withTransaction(IMMEDIATE) {
+                if (expectedFixture != null) {
+                    val actual = connection.usePrepared("PRAGMA database_list") { statement ->
+                        var path: String? = null
+                        while (statement.step()) {
+                            if (statement.getText(1) == "main") path = statement.getText(2)
+                        }
+                        path
+                    }
+                    if (actual.isNullOrEmpty() || File(actual).canonicalFile != expectedFixture) {
+                        throw TrashPhotoRetirementConflict()
+                    }
+                }
+                block(database.documents())
+            }
         }
 }
