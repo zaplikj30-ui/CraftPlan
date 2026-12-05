@@ -4,6 +4,12 @@
 
 **[Mapa závazků a dalších kroků M2–M5](docs/CRAFTPLAN_MAPA_ZAVAZKU.md)** propojuje hlavní plán, katalog požadavků, schválené UX a skutečné ověření. Je to rozcestník, nikoli nový rozsah vývoje.
 
+### M2: Vysypat koš s přesným náhledem a potvrzením
+
+**PASS 5. 12. 2026: 84 cílených JVM bez chyb, selhání či přeskočení; 3/3 dotykových zkoušek na SM-X936B (16,682 s).** Samostatná volba **Vysypat koš** v CraftPlan M2 (test) zobrazila dvě cvičné zakázky a dvě fotografie, přestože ručně označená byla jen část. Návrat ponechal položky i původní označení. Až druhé výslovné potvrzení odebralo obě zakázky a fotky z izolované testovací databáze; zákazník mimo Koš zůstal nezměněný. Prázdný Koš akci už nenabídne. Regrese původního ručního výběru a dokončení po přerušení prošly. Aktuální výběr je přesný snímek, nikdy budoucí wildcard; používá stejnou zámkovou a potvrzovací cestu, beze změny databázového nebo ZIP formátu.
+
+Instalace jen testovacího balíčku na tabletu, běžný balíček měl stejný SHA před a po. QA APK `5c7d3dac7ab493efefdd263e97ae5240ecc17c5e1d06dbdaf65defc30001e984`, runner `73f4bad6f482c53eb226aa4886c86f395ec72716bbfe4435afaa99c02e8e1ed9`. **NOT RUN:** telefon. Automatické mazání zůstává vypnuté. Otevřený případ: potvrzené kopírování používá trvalý doklad s přesnou mapou zdrojů a cílů. M2 záloha dnes kontroluje, že každý zapsaný cíl existuje; pouhé odebrání kontroly nebo části dokladu by mohlo porušit obnovu a opakování. Před uvolněním trvalého výmazu takových fotografií je nutné oddělit doložené odstranění od chybějících dat a ověřit, že kopie mimo výběr zůstanou beze změny i po záloze/obnově. Jde o vývoj testovací M2, nikoli nasazení do běžného balíčku.
+
 ### M2: přesný přehled přerušeného ručního smazání v Koši
 
 **PASS 5. 12. 2026: 84 cílených JVM bez chyb, selhání či přeskočení; 3/3 dotykových a úložných zkoušek na SM-X936B (10,481 s) a 2/2 ověření po skutečném ukončení pouze testovacího procesu.** Po přerušení mezi dvěma soubory ukázalo UI zvlášť fotografii č. 1 (soubor není vidět; zatím není potvrzeno) a č. 2 (čeká), nikoli celkový úspěch. Stejná čísla jsou v potvrzovacím náhledu; stav neodhaluje interní názvy, cesty ani ID. Volba dokončení ověřila a dokončila jen předem potvrzený výmaz; ostatní zakázka zůstala v Koši. Ověření po ukončení před či po prvním odebrání potvrdilo správně odlišné stavy, že samotné otevření přehledu nic nemění, a že aktivní fotografie zůstala přesná. Chybějící nepřipravený soubor nebo náhrada se stejnými bajty se označí jako neověřená, ne jako odstraněná.

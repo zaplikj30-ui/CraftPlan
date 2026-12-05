@@ -241,6 +241,7 @@
     <string name="organization_trash_empty">Koš je prázdný.</string>
     <string name="organization_trash_photo">Fotografie v Koši %1$d</string>
     <string name="organization_trash_choose_named">Označit položku %1$s</string>
+    <string name="organization_trash_empty_all">Vysypat koš</string>
     <string name="organization_trash_open_purge_preview">Zkontrolovat rozsah výmazu</string>
     <string name="organization_trash_purge_preview_title">Náhled trvalého výmazu</string>
     <string name="organization_trash_purge_preview_warning">Trvalý výmaz nejde vrátit. V tomto náhledu se nic nemaže.</string>

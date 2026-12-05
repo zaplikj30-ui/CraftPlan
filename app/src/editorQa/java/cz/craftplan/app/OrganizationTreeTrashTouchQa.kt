@@ -15,7 +15,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 internal fun exerciseTreeTrashUserControls(
     context: Context, storage: DocumentStorage, customer: OrganizationNode,
     first: OrganizationNode, second: OrganizationNode, protectedPhoto: PhotoId, previewMixed: Boolean = false,
-    confirmMixed: Boolean = false, resumeMixed: Boolean = false,
+    confirmMixed: Boolean = false, resumeMixed: Boolean = false, emptyAll: Boolean = false,
 ) {
     val inst = InstrumentationRegistry.getInstrumentation()
     val app = context.applicationContext as Application
@@ -153,6 +153,26 @@ internal fun exerciseTreeTrashUserControls(
             clickLabel(R.string.organization_trash_purge_back)
             wait("original branch remains in Trash after preview") {
                 find(label) != null && find("✓  " + app.getString(R.string.organization_trash_photo, 1)) != null
+            }
+            if (emptyAll) {
+                // Starting with only one branch checked must still preview all items.
+                clickLabel(R.string.organization_trash_empty_all)
+                wait("empty all gives a separate exact preview including the unchecked branch") {
+                    find(app.getString(R.string.organization_trash_purge_preview_counts, 2, 2)) != null &&
+                        find(app.getString(R.string.organization_trash_empty_all)) != null
+                }
+                clickLabel(R.string.organization_trash_purge_back)
+                wait("cancel retains items and previous selected subset") {
+                    find(label) != null && find("✓  " + app.getString(R.string.organization_trash_photo, 1)) != null
+                }
+                clickLabel(R.string.organization_trash_empty_all)
+                clickLabel(R.string.organization_trash_purge_confirm)
+                wait("only explicit confirmation empties the Trash") {
+                    find(app.getString(R.string.organization_trash_purge_complete)) != null &&
+                        find(app.getString(R.string.organization_trash_empty)) != null &&
+                        find(app.getString(R.string.organization_trash_empty_all)) == null
+                }
+                return
             }
             if (confirmMixed) {
                 val otherLabel = app.getString(R.string.organization_trash_branch_label,

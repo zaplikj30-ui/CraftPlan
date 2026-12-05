@@ -21,12 +21,13 @@ import androidx.compose.ui.unit.dp
 internal fun OrganizationTrashPurgePreviewDialog(
     preview: TrashPurgeConfirmationPreview, thumbnails: OrganizationThumbnails,
     originalPhotoNumbers: Map<String, Int>, onConfirm: (() -> Unit)? = null,
-    busy: Boolean = false, onClose: () -> Unit,
+    busy: Boolean = false, onClose: () -> Unit, wholeTrash: Boolean = false,
 ) {
     val details = (preview as? TrashPurgeConfirmationPreview.Ready)?.confirmation?.details()
     AlertDialog(
         onDismissRequest = { if (!busy) onClose() },
-        title = { Text(stringResource(R.string.organization_trash_purge_preview_title)) },
+        title = { Text(stringResource(if (wholeTrash) R.string.organization_trash_empty_all
+            else R.string.organization_trash_purge_preview_title)) },
         text = {
             if (details == null) {
                 val reason = (preview as TrashPurgeConfirmationPreview.Refused).reason

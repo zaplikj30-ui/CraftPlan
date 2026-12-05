@@ -26,6 +26,12 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 
+private data class TrashPurgeDialogRequest(
+    val selection: TrashPurgeSelection,
+    val preview: TrashPurgeConfirmationPreview,
+    val wholeTrash: Boolean,
+)
+
 @Composable
 internal fun OrganizationTrashDialog(
     snapshot: PhotoList,
@@ -58,16 +64,16 @@ internal fun OrganizationTrashDialog(
     val selection = TrashPurgeSelection(valid, validBranches)
     // On any rotation or changed marker rebuild the preview, never retain an
     // old confirmation through state restoration or selection changes.
-    var preview by remember(selection, entries, treeItems) { mutableStateOf<TrashPurgeConfirmationPreview?>(null) }
-    preview?.let { result ->
-        val confirmation = (result as? TrashPurgeConfirmationPreview.Ready)?.confirmation
+    var request by remember(selection, entries, treeItems) { mutableStateOf<TrashPurgeDialogRequest?>(null) }
+    request?.let { current ->
+        val confirmation = (current.preview as? TrashPurgeConfirmationPreview.Ready)?.confirmation
         val confirm = if (onPurgeConfirm != null && confirmation != null) ({
-            preview = null
-            onPurgeConfirm(selection, confirmation)
+            request = null
+            onPurgeConfirm(current.selection, confirmation)
         }) else null
-        OrganizationTrashPurgePreviewDialog(result, thumbnails,
+        OrganizationTrashPurgePreviewDialog(current.preview, thumbnails,
             entries.mapIndexed { index, photo -> photo.photoId to index + 1 }.toMap(),
-            onConfirm = confirm, busy = busy, onClose = { preview = null })
+            onConfirm = confirm, busy = busy, onClose = { request = null }, wholeTrash = current.wholeTrash)
         return
     }
     AlertDialog(
@@ -165,9 +171,18 @@ internal fun OrganizationTrashDialog(
                 }
                 if (validBranches.isNotEmpty()) Text(stringResource(R.string.organization_trash_branch_restore_hint))
                 if (onPurgePreview != null && (valid.isNotEmpty() || validBranches.isNotEmpty())) {
-                    TextButton(onClick = { onPurgePreview(selection) { preview = it } }, enabled = !busy) {
+                    TextButton(onClick = {
+                        onPurgePreview(selection) { request = TrashPurgeDialogRequest(selection, it, false) }
+                    }, enabled = !busy) {
                         Text(stringResource(R.string.organization_trash_open_purge_preview))
                     }
+                }
+                if (onPurgePreview != null && onPurgeConfirm != null && (entries.isNotEmpty() || branchMarkers.isNotEmpty())) {
+                    TextButton(onClick = {
+                        // Snapshot all top-level entries shown by this workspace, not a future wildcard.
+                        val all = TrashPurgeSelection(entries, branchMarkers)
+                        onPurgePreview(all) { request = TrashPurgeDialogRequest(all, it, true) }
+                    }, enabled = !busy) { Text(stringResource(R.string.organization_trash_empty_all)) }
                 }
             }
         },

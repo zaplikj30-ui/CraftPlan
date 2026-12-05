@@ -1191,7 +1191,11 @@ class StorageRuntimeQaTest {
     @Test
     fun isolatedTrashPurgeTouchResumesOwnCommittedBatch() = touchSharedTrash(confirm = true, resume = true)
 
-    private fun touchSharedTrash(confirm: Boolean, resume: Boolean = false) = isolated(allowIsolatedM2Tablet = true) {
+    @Test
+    fun isolatedEmptyTrashPreviewsAllAndRequiresExplicitTouch() = touchSharedTrash(confirm = true, emptyAll = true)
+
+    private fun touchSharedTrash(confirm: Boolean, resume: Boolean = false, emptyAll: Boolean = false) =
+        isolated(allowIsolatedM2Tablet = true) {
         check(context.wideBackupEnabled())
         val protectedPhoto = PhotoId(UUID.randomUUID().toString())
         seedV2Photo(protectedPhoto)
@@ -1232,9 +1236,11 @@ class StorageRuntimeQaTest {
                 trashStore(db, guardTreeTrash = true),
                 PortableBackupStartup { backup.reconcileZip64CandidatePublication() }, tree, editors)
             exerciseTreeTrashUserControls(context, storage, customer, first, second, protectedPhoto,
-                previewMixed = true, confirmMixed = confirm, resumeMixed = resume)
+                previewMixed = true, confirmMixed = confirm, resumeMixed = resume, emptyAll = emptyAll)
             if (confirm) {
-                assertEquals(listOf(second.id), tree.entries().map { it.rootId })
+                assertEquals(if (emptyAll) emptyList() else listOf(second.id), tree.entries().map { it.rootId })
+                assertEquals(emptyAll, db.organization().node(second.id) == null)
+                assertEquals(customer, db.organization().node(customer.id))
                 assertNull(db.organization().node(first.id))
                 assertNull(db.documents().head(protectedPhoto.name))
                 assertNull(db.documents().head(standalone.name))
