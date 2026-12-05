@@ -4,6 +4,12 @@
 
 **[Mapa závazků a dalších kroků M2–M5](docs/CRAFTPLAN_MAPA_ZAVAZKU.md)** propojuje hlavní plán, katalog požadavků, schválené UX a skutečné ověření. Je to rozcestník, nikoli nový rozsah vývoje.
 
+### M2: dotykový import jako kopie a úplný restart před a po uložení
+
+**PASS 5. 12. 2026: 2/2 přerušení a nová spuštění na izolovaném SM-X936B.** Potvrzení skutečným tlačítkem přes Domů → Nastavení → Zálohování a obnova → Importovat jako kopii; systémový výběr otevřel jediný nově vytvořený cvičný ZIP. Před potvrzením byl přesný dočasný dokument ve Stažených odstraněn, protože aplikace už měla ověřený soukromý obsah. Izolovaný proces skončil záměrně ve dvou odlišných stavech. **Před commitem** (9937 → 10091, 2,600 s verifikace) nové otevření potvrdilo, že se kopie neuložila, nepřiřazené médium uklidilo a samo nic nespustilo. **Po commitu** (10339 → 10529, 2,625 s) nové otevření ukázalo uložený počet a zůstala právě jedna kopie s přesnou kótou. V obou případech souhlasí původní revize, fotka i otisk vstupního ZIPu. Dotyk „Rozumím“ uklidil potvrzení. Použita stejná logika obrazovky nad odděleným cvičným úložištěm; ne skutečná uživatelská databáze.
+
+Striktní offline sestavení pouze runneru `fb3bd126b1b6ec49d12266a6cc8073823c5d1a2a1ea1df9fada059e5ac79614a`; testovací APK z předešlého kroku zůstalo `f380a277c30095b69206e4e743132c0059f7d070db1e9b001d6e854714bca811`, běžná aplikace nezměněna. **Mimo ověření:** výpadek napájení, druhé zařízení a obsazený import zálohy s historií dřívějšího kopírování (stále bezpečně odmítnut). Bez produkčního zapnutí.
+
 ### M2: import jako kopie při dvou otevřených oknech
 
 **PASS 5. 12. 2026: 66/66 cílených JVM, striktní QA APK a runner, 3/3 fyzické scénáře na izolovaném SM-X936B (8,976 s).** Regresní scénář nejprve na předchozím APK reprodukoval vadu: druhé okno po návratu z výběru nabízelo další import, ačkoli první okno už kopii dokončilo a výsledek nebyl přečtený. Stará verze druhou kopii v tomto scénáři nevytvořila, ale nenabídla cestu k jejímu již uloženému výsledku. Po opravě zastaralá obrazovka nabídne ověřit předchozí import a zobrazí stejný výsledek; opožděné potvrzení druhého okna jej nesmaže znovu. Jedna kopie s přesnou kótou, zdroj nezměněn. Prošlo i zobrazení výsledku po ztraceném potvrzení v nové instanci stavu a dotykový tok z Domů přes systémový výběr. Souběh je testován jako dvě instance stavu obrazovky nad jednou Room a jedním sdíleným zámkem, ne dvě fyzicky otevřená okna systému.

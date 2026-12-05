@@ -3405,17 +3405,21 @@ class StorageRuntimeQaTest {
         val target = Fixture(inst.targetContext, inst.context, File(root, "target").apply { check(mkdir()) })
         val id = PhotoId(UUID.randomUUID().toString())
         val saved = target.seedV2Photo(id)
+        val useTouch = InstrumentationRegistry.getArguments().getString("craftplanCopyTouchQa") == "true"
+        val checkpoint = PortableBackupCopyAttempt(root, ::syncPrivateDirectory)
         val operation = UUID.randomUUID()
-        File(root, "expected").writeText(listOf(id.name, saved.targetId, operation.toString()).joinToString("\n"))
+        File(root, "expected").writeText(listOf(id.name, saved.targetId,
+            if (useTouch) "touch" else operation.toString()).joinToString("\n"))
         syncPrivateDirectory(root)
         target.withDatabase { db ->
-            val (_, imports) = target.organizedImports(db)
+            val (organization, imports) = target.organizedImports(db)
             val backup = target.backupStore(db, imports, publication = { point ->
                 val expected = if (phase == "before") PortableBackupStore.CandidatePublicationPoint.AFTER_MEDIA_RENAME
                     else PortableBackupStore.CandidatePublicationPoint.AFTER_DATABASE_COMMIT
                 if (point == expected) {
                     checkNotNull(PortableBackupRestoreJournal(target.backupDirectoryForTest(),
                         ::syncPrivateDirectory, PortableBackupRestoreJournal.Mode.COPY).read())
+                    if (useTouch) checkNotNull(checkpoint.read())
                     File(root, "kill-ready").outputStream().use { out ->
                         out.write("$phase ${android.os.Process.myPid()}".toByteArray())
                         out.fd.sync()
@@ -3427,9 +3431,18 @@ class StorageRuntimeQaTest {
                 }
             })
             val zip = backup.exportZip64CandidateToPrivateStage()
-            check(zip.renameTo(File(root, "fixture.zip")))
-            backup.publishZip64CopyCandidate(operation,
-                backup.prepareZip64CopyCandidate { File(root, "fixture.zip").inputStream() })
+            val fixtureZip = File(root, "fixture.zip")
+            check(zip.renameTo(fixtureZip))
+            if (useTouch) {
+                val storage = DocumentStorage(target.repository(db), imports, organization, backup,
+                    backupStartup = PortableBackupStartup { backup.reconcileZip64CandidatePublication() })
+                exerciseWideBackupCopyTouch(storage, checkpoint, fixtureZip) {
+                    error("Import result became visible before the expected process crash")
+                }
+            } else {
+                backup.publishZip64CopyCandidate(operation,
+                    backup.prepareZip64CopyCandidate { fixtureZip.inputStream() })
+            }
         }
         error("Copy did not reach the crash checkpoint")
     }
@@ -3445,10 +3458,15 @@ class StorageRuntimeQaTest {
             assertEquals(phase, writtenPhase)
             assertNotEquals(previousPid.toInt(), android.os.Process.myPid())
             val (originalId, originalRevision, expectedOperation) = File(root, "expected").readLines()
-            val operation = UUID.fromString(expectedOperation)
+            val useTouch = InstrumentationRegistry.getArguments().getString("craftplanCopyTouchQa") == "true"
+            val checkpoint = PortableBackupCopyAttempt(root, ::syncPrivateDirectory)
+            assertEquals(expectedOperation == "touch", useTouch)
+            val uiAttempt = if (useTouch) checkNotNull(checkpoint.read()) else null
+            val operation = uiAttempt?.id ?: UUID.fromString(expectedOperation)
             val old = PhotoId(originalId)
             val archive = File(root, "fixture.zip")
             val archiveHash = sha256(archive.readBytes())
+            if (uiAttempt != null) assertEquals(archiveHash, uiAttempt.archiveSha256)
             val journal = PortableBackupRestoreJournal(target.backupDirectoryForTest(),
                 ::syncPrivateDirectory, PortableBackupRestoreJournal.Mode.COPY)
             val record = checkNotNull(journal.read()).media.single()
@@ -3458,10 +3476,21 @@ class StorageRuntimeQaTest {
             assertTrue(copyFile.isFile)
             val committed = phase == "after"
             target.withDatabase { db ->
-                val (_, imports) = target.organizedImports(db)
+                val (organization, imports) = target.organizedImports(db)
                 val backup = target.backupStore(db, imports)
                 assertEquals(committed, db.photoImports().exists(copy.name))
-                PortableBackupStartup { backup.reconcileZip64CandidatePublication() }.ensureReady()
+                val startup = PortableBackupStartup { backup.reconcileZip64CandidatePublication() }
+                if (useTouch) {
+                    val storage = DocumentStorage(target.repository(db), imports, organization, backup,
+                        backupStartup = startup)
+                    exerciseWideBackupCopyTouch(storage, checkpoint, archive = null, restartedWithCommit = committed) {
+                        assertNull(journal.read())
+                        assertEquals(if (committed) setOf(old, copy) else setOf(old),
+                            imports.list().confirmed.toSet())
+                        assertEquals(committed, backup.findZip64CopyReceipt(operation) != null)
+                    }
+                    assertNull(checkpoint.read())
+                } else startup.ensureReady()
                 assertNull(journal.read())
                 assertEquals(committed, copyFile.isFile)
                 assertEquals(if (committed) setOf(old, copy) else setOf(old), imports.list().confirmed.toSet())
@@ -3472,7 +3501,7 @@ class StorageRuntimeQaTest {
                 assertEquals(committed, receipt != null)
                 if (committed) {
                     assertEquals(BackupCopyReceipt(operation.toString(), archiveHash, 1, 0), receipt)
-                    assertEquals(receipt, backup.publishZip64CopyCandidate(operation,
+                    if (!useTouch) assertEquals(receipt, backup.publishZip64CopyCandidate(operation,
                         backup.prepareZip64CopyCandidate { archive.inputStream() }))
                     assertEquals(setOf(old, copy), imports.list().confirmed.toSet())
                     val reopened = imports.open(copy)
@@ -3485,7 +3514,7 @@ class StorageRuntimeQaTest {
                 assertNull(journal.read())
             }
             assertEquals(archiveHash, sha256(archive.readBytes()))
-            println("CRAFTPLAN_COPY_KILL_OK phase=$phase producer=$previousPid verifier=${android.os.Process.myPid()}")
+            println("CRAFTPLAN_COPY_KILL_OK phase=$phase touch=$useTouch producer=$previousPid verifier=${android.os.Process.myPid()}")
         } finally {
             check(root.deleteRecursively())
         }

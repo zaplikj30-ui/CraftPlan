@@ -25,16 +25,22 @@ import java.util.UUID
 internal suspend fun exerciseWideBackupCopyTouch(
     storage: DocumentStorage,
     checkpoint: PortableBackupCopyAttempt,
-    archive: File,
+    archive: File?,
+    restartedWithCommit: Boolean? = null,
     checkCopied: suspend () -> Unit,
 ) {
     val inst = InstrumentationRegistry.getInstrumentation()
     val app = inst.targetContext.applicationContext as Application
     check(app.wideBackupEnabled() && Build.MODEL == "SM-X936B" &&
         InstrumentationRegistry.getArguments().getString("craftplanCopyTouchQa") == "true")
+    check((archive == null) == (restartedWithCommit != null))
+    if (restartedWithCommit != null) {
+        check(InstrumentationRegistry.getArguments().getString("craftplanCandidateCopyKillQa") == "true")
+        check(checkpoint.read() != null)
+    }
     val resolver = app.contentResolver
     val name = "CraftPlan-QA-" + UUID.randomUUID().toString() + ".zip"
-    val media = checkNotNull(resolver.insert(MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),
+    var media = if (archive == null) null else checkNotNull(resolver.insert(MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),
         ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, name)
             put(MediaStore.MediaColumns.MIME_TYPE, PortableBackupAndroidDocuments.ZIP_MIME_TYPE)
@@ -44,14 +50,17 @@ internal suspend fun exerciseWideBackupCopyTouch(
     var activity: MainActivity? = null
     val owners = ViewModelStore()
     try {
-        android.os.ParcelFileDescriptor.AutoCloseOutputStream(
-            checkNotNull(resolver.openFileDescriptor(media, "w"))
-        ).use { out ->
-            archive.inputStream().use { check(it.copyTo(out) == archive.length()) }
-            out.fd.sync()
+        if (archive != null) {
+            val row = checkNotNull(media)
+            android.os.ParcelFileDescriptor.AutoCloseOutputStream(
+                checkNotNull(resolver.openFileDescriptor(row, "w"))
+            ).use { out ->
+                archive.inputStream().use { check(it.copyTo(out) == archive.length()) }
+                out.fd.sync()
+            }
+            check(resolver.update(row, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) },
+                null, null) == 1)
         }
-        check(resolver.update(media, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) },
-            null, null) == 1)
         val launched = inst.startActivitySync(Intent(app, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
         activity = launched
@@ -125,12 +134,22 @@ internal suspend fun exerciseWideBackupCopyTouch(
         tapLabel(R.string.organization_menu)
         tapLabel(R.string.editor_settings)
         tapLabel(R.string.backup_settings)
-        tapLabel(R.string.backup_import_copy)
-        selectExactPickerRow()
-        find(app.getString(R.string.backup_import_copy_summary, 0, 0, 0, 1, 1))
-        check(checkpoint.read() == null) // No confirmation or write at preflight.
-        tapLabel(R.string.backup_import_copy_confirm)
-        find(app.getString(R.string.backup_import_copy_done, 1, 0))
+        if (restartedWithCommit == null) {
+            tapLabel(R.string.backup_import_copy)
+            selectExactPickerRow()
+            find(app.getString(R.string.backup_import_copy_summary, 0, 0, 0, 1, 1))
+            check(checkpoint.read() == null) // No confirmation or write at preflight.
+            // Preflight already owns a verified private copy. Remove the exact
+            // temporary public row before a test can kill this process.
+            check(resolver.delete(checkNotNull(media), null, null) == 1)
+            media = null
+            tapLabel(R.string.backup_import_copy_confirm)
+        }
+        if (restartedWithCommit == false) {
+            find(app.getString(R.string.backup_import_copy_not_done))
+        } else {
+            find(app.getString(R.string.backup_import_copy_done, 1, 0))
+        }
         checkCopied()
         tapLabel(R.string.backup_import_copy_acknowledge)
         find(app.getString(R.string.backup_import_copy))
@@ -138,7 +157,7 @@ internal suspend fun exerciseWideBackupCopyTouch(
         try {
             inst.runOnMainSync { owners.clear(); activity?.finish() }
         } finally {
-            check(resolver.delete(media, null, null) == 1)
+            media?.let { check(resolver.delete(it, null, null) == 1) }
         }
     }
 }
