@@ -411,10 +411,13 @@ internal class PortableBackupUiState(
         }
     }
 
-    fun restoreSelected(uri: Uri) {
-        if (!canOpenDirectRestore) return
+    val canConfirmDirectRestore: Boolean
+        get() = canOpenDirectRestore && !busy && !pickerOpen && !recoveryBlocked
+
+    fun restoreSelected(uri: Uri): Boolean {
+        if (!canConfirmDirectRestore) return false
         val control = PortableBackupRestoreControl()
-        start(R.string.backup_working_restore, refresh = true, control = control,
+        return start(R.string.backup_working_restore, refresh = true, control = control,
             checkDirectOutcome = hasDirectRestoreReceipt) {
             if (wideCandidate) {
                 val startup = withContext(Dispatchers.IO) { checkNotNull(startupGate()) }
@@ -480,10 +483,10 @@ internal class PortableBackupUiState(
     private fun start(
         working: Int, refresh: Boolean = false, control: PortableBackupRestoreControl? = null,
         checkDirectOutcome: Boolean = false, action: suspend () -> Unit,
-    ) {
+    ): Boolean {
         if (busy || pickerOpen || directRestoreChecking || recoveryBlocked || !mayStart()) {
             notice = R.string.backup_workspace_busy
-            return
+            return false
         }
         busy = true
         restoreControl = control
@@ -532,6 +535,7 @@ internal class PortableBackupUiState(
                 }
             }
         }
+        return true
     }
 }
 
@@ -729,7 +733,10 @@ internal fun PortableBackupDialog(state: PortableBackupUiState, onDismiss: () ->
                 }
             },
             confirmButton = {
-                Button(onClick = { candidate = null; state.restoreSelected(uri) }) {
+                Button(
+                    enabled = state.canConfirmDirectRestore,
+                    onClick = { if (state.restoreSelected(uri)) candidate = null },
+                ) {
                     Text(stringResource(R.string.backup_restore_now))
                 }
             },
