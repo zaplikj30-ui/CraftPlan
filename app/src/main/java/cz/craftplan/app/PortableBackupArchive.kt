@@ -84,29 +84,40 @@ internal object PortableBackupArchive {
     internal fun writeZip64Candidate(output: File, cut: BackupCut, media: (StoredPhoto) -> ByteArray) =
         writeWithPolicy(output, cut, PortableBackupArchivePolicy.ZIP64_CANDIDATE, media)
 
+    /** Check the conservative write budget before writing even the header. */
+    internal fun writeForExport(
+        output: File, cut: BackupCut, beforeWrite: (Long) -> Unit, checkpoint: () -> Unit,
+        media: (StoredPhoto) -> ByteArray,
+    ) = writeWithPolicy(output, cut, PortableBackupArchivePolicy.CLASSIC, media, beforeWrite, checkpoint)
+
     private fun writeWithPolicy(
         output: File, cut: BackupCut, policy: PortableBackupArchivePolicy, media: (StoredPhoto) -> ByteArray,
+        beforeWrite: (Long) -> Unit = {}, checkpoint: () -> Unit = {},
     ) {
+        checkpoint()
         val photos = verifyManifest(cut)
         val manifest = encode(cut)
         rejectUnless(output.isFile && output.length() == 0L, "Expected empty private stage")
-        policy.checkedWriteUpperBound(photos.sumOf { it.size.toLong() }, manifest.size, photos.size)
+        beforeWrite(policy.checkedWriteUpperBound(photos.sumOf { it.size.toLong() }, manifest.size, photos.size))
+        checkpoint()
         FileOutputStream(output).use { file ->
             ZipOutputStream(file.buffered()).use { zip ->
                 zip.entry(HEADER, manifest)
                 zip.entry(MANIFEST_DIGEST, sha256(manifest).toByteArray(Charsets.US_ASCII))
                 for (photo in photos) {
+                    checkpoint()
                     val bytes = media(photo)
                     checkMedia(photo, bytes)
                     zip.entry(path(photo), bytes)
                 }
+                checkpoint()
                 zip.finish()
                 zip.flush()
                 file.fd.sync()
             }
         }
         // Verify the exact finalized file, not just the input records.
-        readWithDirectoryPolicy(output, policy, { _, _ -> })
+        readWithDirectoryPolicy(output, policy, { _, _ -> }, checkpoint = checkpoint)
     }
 
     /** Reads and verifies the entire archive. The callback may only stage into a
@@ -136,8 +147,10 @@ internal object PortableBackupArchive {
     private fun readWithDirectoryPolicy(
         file: File, policy: PortableBackupArchivePolicy, stageMedia: (StoredPhoto, ByteArray) -> Unit,
         beforeStagingMedia: (Long) -> Unit = {},
+        checkpoint: () -> Unit = {},
     ): BackupCut {
         try {
+            checkpoint()
             val entryCount = checkZipDirectoryBounds(file, policy)
             ZipFile(file).use { zip ->
                 rejectUnless(zip.size() == entryCount, "ZIP directory count differs")
@@ -162,10 +175,12 @@ internal object PortableBackupArchive {
                     "Declared photo length differs")
                 beforeStagingMedia(mediaBytes)
                 for (photo in photos) {
+                    checkpoint()
                     val bytes = zip.readExact(byName.getValue(path(photo)), photo.size)
                     checkMedia(photo, bytes)
                     stageMedia(photo, bytes)
                 }
+                checkpoint()
                 return cut
             }
         } catch (error: InvalidPortableBackup) {

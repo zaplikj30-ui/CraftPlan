@@ -87,8 +87,8 @@ internal class PortableBackupStore(
         val stage = Files.createTempFile(directory.toPath(), ".craftplan-backup-", ".zip").toFile()
         var completed = false
         try {
-            PortableBackupArchive.write(stage, cut) { photo ->
-                context.ensureActive()
+            PortableBackupArchive.writeForExport(stage, cut, beforeWrite = ::requireBackupSpace,
+                checkpoint = { context.ensureActive() }) { photo ->
                 // A legacy confirmed JPG can still be viewable in the editor even
                 // though its bytes fail strict admission. Do not promise that a
                 // backup can be restored unless export uses the same media gate.
@@ -139,7 +139,7 @@ internal class PortableBackupStore(
             }
             val beforeStagingMedia: (Long) -> Unit = {
                 context.ensureActive()
-                requireRestoreSpace(it)
+                requireBackupSpace(it)
             }
             val stageMedia: (StoredPhoto, ByteArray) -> Unit = { photo, bytes ->
                 context.ensureActive()
@@ -170,7 +170,7 @@ internal class PortableBackupStore(
             val remaining = media.keys.sumOf { it.size.toLong() } +
                 cut.documents.sumOf { document -> document.revisions.sumOf { it.snapshot.size.toLong() } } +
                 cut.copyOperations.sumOf { OrganizationPhotoCopyIntentCodec.encode(it.intent).size.toLong() }
-            requireRestoreSpace(remaining)
+            requireBackupSpace(remaining)
 
             try {
                 transactions.write {
@@ -251,11 +251,11 @@ internal class PortableBackupStore(
         }
     }
 
-    // A lower bound, not a reservation: block allocation, quotas and
-    // concurrent writers are still covered by the existing write/rollback path.
-    private fun requireRestoreSpace(requiredPayload: Long) {
+    // Admission estimate only, not a reservation: actual writes and rollback
+    // still handle block allocation, quotas and concurrent space use.
+    private fun requireBackupSpace(requiredBytes: Long) {
         val available = availableBytes?.invoke() ?: StatFs(directory.absolutePath).availableBytes
-        if (requiredPayload > available) throw PhotoSpaceUnavailable()
+        if (requiredBytes > available) throw PhotoSpaceUnavailable()
     }
 
     private fun store(photo: StoredPhoto, load: () -> ByteArray = { error("Missing staged photo") }) =

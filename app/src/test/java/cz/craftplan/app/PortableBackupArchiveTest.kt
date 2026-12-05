@@ -95,6 +95,44 @@ class PortableBackupArchiveTest {
     }
 
     @Test
+    fun exportRejectsInsufficientSpaceBeforeChangingStageOrLoadingPhotos() {
+        val stage = folder.newFile()
+        val previous = folder.newFile().also { it.writeBytes(sample) }
+        val source = cut()
+        val noSpace = java.io.IOException("No test space")
+        val caught = assertThrows(java.io.IOException::class.java) {
+            PortableBackupArchive.writeForExport(stage, source, beforeWrite = { required ->
+                assertTrue(required > source.documents.size * sample.size)
+                assertEquals(0, stage.length())
+                throw noSpace
+            }, checkpoint = {}) { error("Do not load media without sufficient space") }
+        }
+        assertSame(noSpace, caught)
+        assertEquals(0, stage.length())
+        assertArrayEquals(sample, previous.readBytes())
+    }
+
+    @Test
+    fun exportChecksCancellationAgainWhileReadingFinalizedArchive() {
+        val stage = folder.newFile()
+        val source = cut()
+        val cancelled = kotlinx.coroutines.CancellationException("Interrupted final verification")
+        var written = 0
+        var verification = 0
+        val caught = assertThrows(kotlinx.coroutines.CancellationException::class.java) {
+            PortableBackupArchive.writeForExport(stage, source, beforeWrite = {}, checkpoint = {
+                if (written == source.documents.size && ++verification == 3) throw cancelled
+            }) { written++; sample }
+        }
+        assertSame(cancelled, caught)
+        assertEquals(source.documents.size, written)
+        assertEquals(3, verification)
+        // The helper finalized the private stage, but reported no success.
+        // PortableBackupStore, its owner, removes the stage on failure.
+        assertEquals(source.snapshotCutId, PortableBackupArchive.read(stage).snapshotCutId)
+    }
+
+    @Test
     fun candidateWriterVerifiesFinalFileAndKeepsSmallBackupCompatibleWithRegularReader() {
         val source = cut()
         val file = folder.newFile()
