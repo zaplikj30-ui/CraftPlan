@@ -226,7 +226,7 @@ class StorageRuntimeQaTest {
             db.useWriterConnection { writer ->
                 writer.usePrepared("PRAGMA user_version") {
                     assertTrue(it.step())
-                    assertEquals(6L, it.getLong(0))
+                    assertEquals(7L, it.getLong(0))
                 }
             }
         }
@@ -444,7 +444,7 @@ class StorageRuntimeQaTest {
             db.useWriterConnection { writer ->
                 writer.usePrepared("PRAGMA user_version") {
                     assertTrue(it.step())
-                    assertEquals(6L, it.getLong(0))
+                    assertEquals(7L, it.getLong(0))
                 }
                 writer.usePrepared("PRAGMA foreign_key_check") { assertFalse(it.step()) }
             }
@@ -907,7 +907,7 @@ class StorageRuntimeQaTest {
             db.useWriterConnection { writer ->
                 writer.usePrepared("PRAGMA user_version") {
                     assertTrue(it.step())
-                    assertEquals(6L, it.getLong(0))
+                    assertEquals(7L, it.getLong(0))
                 }
                 writer.usePrepared("PRAGMA foreign_key_check") { assertFalse(it.step()) }
             }
@@ -1067,6 +1067,110 @@ class StorageRuntimeQaTest {
                 } finally {
                     check(archive.delete())
                 }
+            }
+        }
+
+    @Test
+    fun organizationTreeTrashMigratesAndKeepsNestedMarkersAndOriginalPhoto() =
+        isolated(allowIsolatedM2Tablet = true) {
+            val photo = PhotoId(UUID.randomUUID().toString())
+            val original = seedV2Photo(photo, schemaVersion = 6)
+            val rootToken = UUID.randomUUID()
+            val nestedToken = UUID.randomUUID()
+            lateinit var job: OrganizationNode
+            lateinit var nested: OrganizationNode
+            lateinit var nestedMarker: OrganizationTrashMarker
+            lateinit var jobMarker: OrganizationTrashMarker
+            withDatabase { db ->
+                val (organization, imports) = organizedImports(db)
+                val (_, created) = organization.createJobWithCustomer(
+                    UUID.randomUUID().toString(), listOf("Cvičný", "", ""),
+                    UUID.randomUUID().toString(), "Cvičná zakázka", "", "")
+                job = created
+                nested = organization.create(UUID.randomUUID().toString(), OrganizationKind.FOLDER,
+                    job.id, "Cvičná složka", "", "")
+                val semantic = OrganizationTreeTrashStore(RoomDocumentTransactions(db), db.organization(),
+                    db.organizationTreeTrash(), db.photoCopies(), db.photoTrash(),
+                    { !imports.hasBackupDrafts() }, { syncPrivateDirectory(dbFile.parentFile!!) })
+                assertTrue(semantic.entries().isEmpty())
+                db.useWriterConnection { writer ->
+                    writer.usePrepared("PRAGMA user_version") {
+                        assertTrue(it.step())
+                        assertEquals(7L, it.getLong(0))
+                    }
+                    writer.usePrepared("PRAGMA foreign_key_check") { assertFalse(it.step()) }
+                }
+                organization.moveConfirmedPhotos(mapOf(photo to null), nested.id)
+                val pending = PhotoId(UUID.randomUUID().toString())
+                organization.reserve(pending, nested.id)
+                assertTrue(runCatching { semantic.put(job, rootToken, 2) }
+                    .exceptionOrNull() is OrganizationTreeTrashConflict)
+                assertTrue(semantic.entries().isEmpty())
+                RoomDocumentTransactions(db).write { assertEquals(1, db.organization().deletePlacement(pending.name)) }
+                db.command("""
+                    CREATE TRIGGER reject_qa_tree_trash BEFORE INSERT ON organization_tree_trash
+                    BEGIN SELECT RAISE(ABORT, 'qa rejects tree trash'); END
+                """.trimIndent())
+                assertTrue(generateSequence(runCatching { semantic.put(nested, nestedToken, 1) }.exceptionOrNull()) {
+                    it.cause
+                }.any { it.message.orEmpty().contains("qa rejects tree trash") })
+                assertTrue(semantic.entries().isEmpty())
+                assertEquals(nested.id, organization.placement(photo))
+                db.command("DROP TRIGGER reject_qa_tree_trash")
+                val backup = backupStore(db, imports)
+                val archive = backup.exportZip64CandidateToPrivateStage()
+                try {
+                    nestedMarker = semantic.put(nested, nestedToken, 1)
+                    val prepared = backup.prepareZip64CopyCandidate { archive.inputStream() }
+                    val copyId = UUID.randomUUID()
+                    prepared.use {
+                        assertTrue(runCatching { backup.publishZip64CopyCandidate(copyId, it) }
+                            .exceptionOrNull() is BackupOrganizationTrashNeedsSupport)
+                    }
+                    assertNull(backup.findZip64CopyReceipt(copyId))
+                    assertEquals(listOf(photo), imports.list().confirmed)
+                    assertEquals(nested.id, organization.placement(photo))
+                } finally { check(archive.delete()) }
+                val lostAck = OrganizationTreeTrashStore(RoomDocumentTransactions(db), db.organization(),
+                    db.organizationTreeTrash(), db.photoCopies(), db.photoTrash(),
+                    { !imports.hasBackupDrafts() }, { throw IOException("qa lost tree trash acknowledgement") })
+                assertEquals("qa lost tree trash acknowledgement",
+                    runCatching { lostAck.put(job, rootToken, 2) }.exceptionOrNull()?.message)
+                jobMarker = semantic.put(job, rootToken, 2)
+                assertEquals(jobMarker, semantic.put(job, rootToken, 2))
+                assertEquals(setOf(job.id, nested.id), semantic.hiddenNodes())
+                assertEquals(nested.id, organization.placement(photo))
+                assertTrue(runCatching { semantic.restore(nestedMarker) }
+                    .exceptionOrNull() is OrganizationTreeTrashConflict)
+                assertTrue(runCatching { backup.exportToPrivateStage() }
+                    .exceptionOrNull() is BackupOrganizationTrashNeedsSupport)
+                assertTrue(runCatching { backup.exportZip64CandidateToPrivateStage(false) }
+                    .exceptionOrNull() is BackupOrganizationTrashNeedsSupport)
+                assertFalse(hasPrivateBackupStage())
+            }
+            withDatabase { db ->
+                val (organization, imports) = organizedImports(db)
+                val semantic = OrganizationTreeTrashStore(RoomDocumentTransactions(db), db.organization(),
+                    db.organizationTreeTrash(), db.photoCopies(), db.photoTrash(),
+                    { !imports.hasBackupDrafts() }, { syncPrivateDirectory(dbFile.parentFile!!) })
+                assertEquals(listOf(nestedMarker, jobMarker), semantic.entries())
+                assertTrue(runCatching { semantic.restore(jobMarker.copy(token = UUID.randomUUID().toString())) }
+                    .exceptionOrNull() is OrganizationTreeTrashConflict)
+                semantic.restore(jobMarker)
+                assertEquals(listOf(nestedMarker), semantic.entries())
+                assertEquals(setOf(nested.id), semantic.hiddenNodes())
+                semantic.restore(nestedMarker)
+                assertTrue(semantic.entries().isEmpty())
+                assertTrue(semantic.hiddenNodes().isEmpty())
+                val opened = imports.open(photo)
+                assertEquals(original.version, opened.version)
+                assertEquals(original.snapshot, opened.snapshot)
+                assertArrayEquals(photoBytes, opened.photoBytes)
+                assertEquals(nested.id, organization.placement(photo))
+                val exported = backupStore(db, imports).exportZip64CandidateToPrivateStage()
+                try {
+                    assertEquals(nested.id, PortableBackupArchive.readZip64Candidate(exported).documents.single().nodeId)
+                } finally { check(exported.delete()) }
             }
         }
 
@@ -2183,7 +2287,7 @@ class StorageRuntimeQaTest {
         }
 
         fun seedV2Photo(id: PhotoId, schemaVersion: Int = 2): DocumentSave {
-            require(schemaVersion in 2..5)
+            require(schemaVersion in 2..6)
             val document = StoredPhoto.synthetic.copy(id = id, mediaId = UUID.randomUUID())
             PrivatePhotoStore(directory, ::syncPrivateDirectory, photo = document) { photoBytes }.prepareForNewRevision()
             val oldSnapshot = snapshot("1/3 in").let {

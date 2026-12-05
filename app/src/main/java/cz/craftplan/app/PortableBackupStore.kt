@@ -15,6 +15,7 @@ import kotlinx.coroutines.withContext
 
 internal class BackupCopyTargetChanged : IOException("A generated copy identity already exists")
 internal class BackupCopyOperationConflict : IOException("Copy operation was confirmed for a different archive")
+internal class BackupOrganizationTrashNeedsSupport : IOException("Workspace contains organization Trash that cannot yet be exported or updated by backup")
 internal class BackupTargetNotEmpty : IOException("Restore requires a clean workspace")
 internal class BackupSourceNeedsReview : IOException("Resolve pending photo work before exporting")
 internal class BackupPublicationUncertain(cause: Exception) : IOException("Restore result must be verified", cause)
@@ -115,6 +116,7 @@ internal class PortableBackupStore(
      * immutable; reversible trash only changes placement and its journal. Future purge must
      * coordinate an explicit pin before this reader transaction is released. */
     private suspend fun confirmedCut(): BackupCut = transactions.read {
+        if (backupDao.hasOrganizationTrash()) throw BackupOrganizationTrashNeedsSupport()
         if (!noRecoverableDrafts() || copyDao.hasPending()) throw BackupSourceNeedsReview()
         val nodes = organizationDao.nodes()
         val placements = organizationDao.publishedPlacements().associate { it.photoId to it.nodeId }
@@ -265,6 +267,7 @@ internal class PortableBackupStore(
                         if (existing.archiveSha256 != prepared.archiveSha256) throw BackupCopyOperationConflict()
                         return@write existing to false
                     }
+                    if (backupDao.hasOrganizationTrash()) throw BackupOrganizationTrashNeedsSupport()
                     if (!noRecoverableDrafts() || copyDao.hasPending()) throw BackupSourceNeedsReview()
                     if (journal.read() != null) throw IOException("Previous copy needs review")
                     val newNodes = cut.nodes.mapTo(hashSetOf()) { it.id }

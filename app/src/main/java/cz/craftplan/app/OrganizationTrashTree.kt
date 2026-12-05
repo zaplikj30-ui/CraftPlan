@@ -1,11 +1,23 @@
 package cz.craftplan.app
 
+import androidx.room3.Entity
+import androidx.room3.ForeignKey
+import androidx.room3.Index
+import androidx.room3.PrimaryKey
 import java.util.UUID
 
 /** An explicit reversible move of one root. Descendants keep their identities,
  * parent links, media and revisions; separately trashed nodes have their own markers. */
+@Entity(
+    tableName = "organization_tree_trash",
+    foreignKeys = [
+        ForeignKey(entity = OrganizationNode::class, parentColumns = ["id"], childColumns = ["rootId"]),
+        ForeignKey(entity = OrganizationNode::class, parentColumns = ["id"], childColumns = ["originalParentId"]),
+    ],
+    indices = [Index("originalParentId"), Index(value = ["token"], unique = true)],
+)
 internal data class OrganizationTrashMarker(
-    val rootId: String,
+    @PrimaryKey val rootId: String,
     val originalParentId: String,
     val token: String,
     val trashedAt: Long,

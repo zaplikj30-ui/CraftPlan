@@ -75,6 +75,11 @@ internal interface OrganizationDao {
     @Query("""SELECT p.* FROM photo_placement p
         INNER JOIN document_head d ON d.documentId = p.photoId AND d.revisionId IS NOT NULL""")
     suspend fun publishedPlacements(): List<PhotoPlacement>
+
+    @Query("""SELECT p.* FROM photo_placement p
+        LEFT JOIN document_head d ON d.documentId = p.photoId
+        WHERE d.revisionId IS NULL""")
+    suspend fun pendingPlacements(): List<PhotoPlacement>
 }
 
 internal class OrganizationStore(

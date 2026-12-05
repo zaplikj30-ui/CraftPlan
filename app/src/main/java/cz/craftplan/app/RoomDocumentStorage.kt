@@ -96,7 +96,7 @@ internal fun openDocumentDatabase(context: Context, file: File): DocumentDatabas
     Room.databaseBuilder<DocumentDatabase>(context, file.absolutePath)
         .setDriver(BundledSQLiteDriver())
         .addMigrations(PHOTO_CATALOG_MIGRATION, ORGANIZATION_MIGRATION, PHOTO_COPY_MIGRATION,
-            PHOTO_TRASH_MIGRATION, BACKUP_COPY_RECEIPT_MIGRATION)
+            PHOTO_TRASH_MIGRATION, BACKUP_COPY_RECEIPT_MIGRATION, ORGANIZATION_TREE_TRASH_MIGRATION)
         .setJournalMode(RoomDatabase.JournalMode.TRUNCATE)
         .setQueryCoroutineContext(Dispatchers.IO)
         .build()

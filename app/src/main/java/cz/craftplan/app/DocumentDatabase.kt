@@ -188,8 +188,11 @@ internal interface BackupCatalogDao {
         UNION ALL SELECT 1 FROM document_revision WHERE documentId != '$SYNTHETIC_DOCUMENT_ID'
         UNION ALL SELECT 1 FROM photo_import UNION ALL SELECT 1 FROM organization_node
         UNION ALL SELECT 1 FROM photo_placement UNION ALL SELECT 1 FROM photo_copy_operation
-        UNION ALL SELECT 1 FROM photo_trash)""")
+        UNION ALL SELECT 1 FROM photo_trash UNION ALL SELECT 1 FROM organization_tree_trash)""")
     suspend fun hasNonSyntheticWork(): Boolean
+
+    @Query("SELECT EXISTS(SELECT 1 FROM organization_tree_trash)")
+    suspend fun hasOrganizationTrash(): Boolean
 }
 
 // Local acknowledgement only. Not a portable business record and not a
@@ -226,11 +229,31 @@ internal val BACKUP_COPY_RECEIPT_MIGRATION = object : Migration(5, 6) {
     }
 }
 
+internal val ORGANIZATION_TREE_TRASH_MIGRATION = object : Migration(6, 7) {
+    override suspend fun migrate(connection: SQLiteConnection) {
+        storagePhase(StoragePhase.DB_JOURNAL_MODE) {
+            check(connection.prepare("PRAGMA journal_mode").use { it.step() && it.getText(0) == "truncate" })
+        }
+        storagePhase(StoragePhase.DB_SYNC_MODE) {
+            check(connection.prepare("PRAGMA synchronous").use { it.step() && it.getLong(0) == 2L })
+        }
+        connection.executeSQL("""CREATE TABLE `organization_tree_trash` (
+            `rootId` TEXT NOT NULL, `originalParentId` TEXT NOT NULL,
+            `token` TEXT NOT NULL, `trashedAt` INTEGER NOT NULL, PRIMARY KEY(`rootId`),
+            FOREIGN KEY(`rootId`) REFERENCES `organization_node`(`id`) ON UPDATE NO ACTION ON DELETE NO ACTION,
+            FOREIGN KEY(`originalParentId`) REFERENCES `organization_node`(`id`) ON UPDATE NO ACTION ON DELETE NO ACTION)""")
+        connection.executeSQL("""CREATE INDEX `index_organization_tree_trash_originalParentId`
+            ON `organization_tree_trash` (`originalParentId`)""")
+        connection.executeSQL("""CREATE UNIQUE INDEX `index_organization_tree_trash_token`
+            ON `organization_tree_trash` (`token`)""")
+    }
+}
+
 @Database(
     entities = [DocumentHead::class, DocumentRevision::class, PhotoImportRow::class,
         OrganizationNode::class, PhotoPlacement::class, PhotoCopyOperationRow::class, PhotoCopyOriginRow::class,
-        PhotoTrashEntry::class, BackupCopyReceipt::class],
-    version = 6,
+        PhotoTrashEntry::class, BackupCopyReceipt::class, OrganizationTrashMarker::class],
+    version = 7,
 )
 internal abstract class DocumentDatabase : RoomDatabase() {
     abstract fun documents(): DocumentDao
@@ -240,4 +263,5 @@ internal abstract class DocumentDatabase : RoomDatabase() {
     abstract fun photoCopies(): PhotoCopyDao
     abstract fun photoTrash(): PhotoTrashDao
     abstract fun backupCopyReceipts(): BackupCopyReceiptDao
+    abstract fun organizationTreeTrash(): OrganizationTreeTrashDao
 }
