@@ -44,8 +44,9 @@ internal class PortableBackupAndroidDocuments(private val context: Context) {
     }
 
     /** Caller invokes only after a deliberate OpenDocument choice and confirmation. */
-    suspend fun restoreFromDocument(store: PortableBackupStore, selectedDocument: Uri): BackupCut =
-        readSelectedDocument(selectedDocument, store::restoreClean)
+    suspend fun restoreFromDocument(
+        store: PortableBackupStore, selectedDocument: Uri, control: PortableBackupRestoreControl,
+    ): BackupCut = readSelectedDocument(selectedDocument) { store.restoreClean(it, control) }
 
     /** Only the separately packaged tablet QA may exercise the wide transport path. */
     internal suspend fun restoreZip64CandidateFromDocument(

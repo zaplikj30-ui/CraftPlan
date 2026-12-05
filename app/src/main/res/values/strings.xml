@@ -427,7 +427,11 @@
     <string name="backup_workspace_busy">Dokonči práci s právě otevřenou fotografií.</string>
     <string name="backup_working_prepare">Vytvářím a ověřuji zálohu…</string>
     <string name="backup_working_save">Předávám a ověřuji ZIP…</string>
-    <string name="backup_working_restore">Ověřuji a obnovuji zálohu…</string>
+    <string name="backup_working_restore">Připravuji a ověřuji zálohu…</string>
+    <string name="backup_cancel_restore">Zrušit obnovu</string>
+    <string name="backup_restore_stopping">Zastavuji obnovu…</string>
+    <string name="backup_restore_finalizing">Dokončuji zápis obnovených dat…</string>
+    <string name="backup_restore_cancelled">Obnova byla zrušena před zápisem dat.</string>
     <string name="backup_target_not_empty">Aplikace už obsahuje práci. Nic se nepřepsalo.</string>
     <string name="backup_pending_photos">Nejdřív dokonči nebo vyřeš rozpracované fotografie.</string>
     <string name="backup_restore_uncertain">Výsledek obnovy se nepodařilo potvrdit. Nejdřív zkontroluj, co je v aplikaci uložené.</string>

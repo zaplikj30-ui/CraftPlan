@@ -105,14 +105,17 @@ internal class PortableBackupStore(
 
     /** Input is copied into a bounded private stage. Decode/validation has no
      * effect on live data, and publication uses the existing FULL writer. */
-    suspend fun restoreClean(source: InputStream): BackupCut =
-        restoreClean(source, PortableBackupArchivePolicy.CLASSIC)
+    suspend fun restoreClean(source: InputStream, control: PortableBackupRestoreControl? = null): BackupCut =
+        restoreClean(source, PortableBackupArchivePolicy.CLASSIC, control)
 
     /** Isolated QA entry point; no UI or document provider enables this profile. */
     internal suspend fun restoreZip64CleanCandidate(source: InputStream): BackupCut =
-        restoreClean(source, PortableBackupArchivePolicy.ZIP64_CANDIDATE)
+        restoreClean(source, PortableBackupArchivePolicy.ZIP64_CANDIDATE, control = null)
 
-    private suspend fun restoreClean(source: InputStream, policy: PortableBackupArchivePolicy): BackupCut {
+    private suspend fun restoreClean(
+        source: InputStream, policy: PortableBackupArchivePolicy, control: PortableBackupRestoreControl?,
+    ): BackupCut {
+        control?.checkpoint()
         if (transactions.read { backupDao.hasNonSyntheticWork() } || !noRecoverableDrafts()) {
             throw BackupTargetNotEmpty()
         }
@@ -130,7 +133,9 @@ internal class PortableBackupStore(
                 var total = 0L
                 while (true) {
                     context.ensureActive()
+                    control?.checkpoint()
                     val n = source.read(buffer)
+                    control?.checkpoint()
                     if (n < 0) break
                     if (n.toLong() > policy.maxBytes - total) throw InvalidPortableBackup("Archive size limit")
                     total += n
@@ -140,11 +145,14 @@ internal class PortableBackupStore(
             }
             val beforeStagingMedia: (Long) -> Unit = {
                 context.ensureActive()
+                control?.checkpoint()
                 requireBackupSpace(it)
             }
             val stageMedia: (StoredPhoto, ByteArray) -> Unit = { photo, bytes ->
                 context.ensureActive()
+                control?.checkpoint()
                 verifyPhoto(photo, bytes)
+                control?.checkpoint()
                 val privateFile = File(stage, photo.mediaId.toString())
                 media[photo] = privateFile
                 FileOutputStream(privateFile).use { output ->
@@ -172,6 +180,8 @@ internal class PortableBackupStore(
                 cut.documents.sumOf { document -> document.revisions.sumOf { it.snapshot.size.toLong() } } +
                 cut.copyOperations.sumOf { OrganizationPhotoCopyIntentCodec.encode(it.intent).size.toLong() }
             requireBackupSpace(remaining)
+            context.ensureActive()
+            control?.beginPublication()
 
             try {
                 transactions.write {

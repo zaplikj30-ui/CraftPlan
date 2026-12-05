@@ -15,6 +15,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -45,6 +46,10 @@ internal class PortableBackupUiState(
 ) {
     private val documents = PortableBackupAndroidDocuments(context.applicationContext)
     private var archive: File? = null
+    var restoreControl by mutableStateOf<PortableBackupRestoreControl?>(null)
+        private set
+
+    fun cancelRestore() { restoreControl?.requestCancellation() }
     var prepared by mutableStateOf(false)
         private set
     var busy by mutableStateOf(false)
@@ -104,9 +109,12 @@ internal class PortableBackupUiState(
     fun consumeChooser(): Intent? = chooser.also { chooser = null }
 
     fun restoreSelected(uri: Uri) {
-        start(R.string.backup_working_restore, refresh = true) {
+        val control = PortableBackupRestoreControl()
+        start(R.string.backup_working_restore, refresh = true, control = control) {
+            control.checkpoint()
             val store = withContext(Dispatchers.IO) { backupStore() }
-            documents.restoreFromDocument(store, uri)
+            control.checkpoint()
+            documents.restoreFromDocument(store, uri, control)
             releasePrivateStage()
             notice = R.string.backup_restored
         }
@@ -132,12 +140,16 @@ internal class PortableBackupUiState(
         if (old != null) scope.launch(Dispatchers.IO) { old.delete() }
     }
 
-    private fun start(working: Int, refresh: Boolean = false, action: suspend () -> Unit) {
+    private fun start(
+        working: Int, refresh: Boolean = false, control: PortableBackupRestoreControl? = null,
+        action: suspend () -> Unit,
+    ) {
         if (busy || pickerOpen || !mayStart()) {
             notice = R.string.backup_workspace_busy
             return
         }
         busy = true
+        restoreControl = control
         notice = working
         scope.launch {
             try {
@@ -147,6 +159,7 @@ internal class PortableBackupUiState(
                 throw error
             } catch (error: Exception) {
                 notice = when (error) {
+                    is BackupRestoreCancelled -> R.string.backup_restore_cancelled
                     is BackupTargetNotEmpty -> R.string.backup_target_not_empty
                     is BackupSourceNeedsReview -> R.string.backup_pending_photos
                     is BackupPublicationUncertain -> R.string.backup_restore_uncertain
@@ -157,6 +170,7 @@ internal class PortableBackupUiState(
                         else R.string.backup_operation_failed
                 }
             } finally {
+                restoreControl = null
                 busy = false
                 operationEnded(refresh)
             }
@@ -186,6 +200,12 @@ internal fun PortableBackupDialog(state: PortableBackupUiState, onDismiss: () ->
     }
     fun dismiss() {
         if (state.dismiss()) onDismiss()
+    }
+    val phase = state.restoreControl?.phase?.collectAsState()?.value
+    val currentNotice = when (phase) {
+        PortableBackupRestoreControl.Phase.FINALIZING -> R.string.backup_restore_finalizing
+        PortableBackupRestoreControl.Phase.STOPPING -> R.string.backup_restore_stopping
+        else -> state.notice
     }
     val interactive = !state.busy && !state.pickerOpen && candidate == null
     val chooserTitle = stringResource(R.string.backup_share)
@@ -218,7 +238,10 @@ internal fun PortableBackupDialog(state: PortableBackupUiState, onDismiss: () ->
                         } catch (_: Exception) { state.reportPickerError() }
                     }
                 }, enabled = interactive) { Text(stringResource(R.string.backup_restore)) }
-                state.notice?.let { Text(stringResource(it)) }
+                currentNotice?.let { Text(stringResource(it)) }
+                if (phase == PortableBackupRestoreControl.Phase.PREPARING) {
+                    TextButton(onClick = state::cancelRestore) { Text(stringResource(R.string.backup_cancel_restore)) }
+                }
             }
         },
         confirmButton = {

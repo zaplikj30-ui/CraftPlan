@@ -1101,6 +1101,20 @@ class StorageRuntimeQaTest {
             assertFalse(db.backupCatalog().hasNonSyntheticWork())
             assertFalse(target.hasRestoredMedia())
             assertTrue(target.restoreStageNames().isEmpty())
+            val control = PortableBackupRestoreControl()
+            var checks = 0
+            val stoppedBeforePublication = target.backupStore(db, imports, available = {
+                if (++checks == 2) assertTrue(control.requestCancellation())
+                Long.MAX_VALUE
+            })
+            val stopped = archive.inputStream().use {
+                runCatching { stoppedBeforePublication.restoreClean(it, control) }.exceptionOrNull()
+            }
+            assertTrue(stopped is BackupRestoreCancelled)
+            assertEquals(2, checks)
+            assertFalse(db.backupCatalog().hasNonSyntheticWork())
+            assertFalse(target.hasRestoredMedia())
+            assertTrue(target.restoreStageNames().isEmpty())
             db.command("""CREATE TRIGGER reject_backup_placement BEFORE INSERT ON photo_placement
                 BEGIN SELECT RAISE(ABORT, 'qa rejects restored placement'); END""")
             val failure = archive.inputStream().use { runCatching { backup.restoreClean(it) } }.exceptionOrNull()
@@ -1109,7 +1123,10 @@ class StorageRuntimeQaTest {
             assertFalse(db.backupCatalog().hasNonSyntheticWork())
             assertFalse(target.hasRestoredMedia())
             db.command("DROP TRIGGER reject_backup_placement")
-            val restored = archive.inputStream().use { backup.restoreClean(it) }
+            val completing = PortableBackupRestoreControl()
+            val restored = archive.inputStream().use { backup.restoreClean(it, completing) }
+            assertEquals(PortableBackupRestoreControl.Phase.FINALIZING, completing.phase.value)
+            assertFalse(completing.requestCancellation())
             assertEquals(3, restored.nodes.size)
             assertEquals(setOf(loose.name, placed.name), restored.documents.map { it.head.documentId }.toSet())
         }
