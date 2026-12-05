@@ -1375,6 +1375,29 @@ class StorageRuntimeQaTest {
                             retirementQa = TrashPhotoRetirementQa.forFixture(context, TrashEditorAccess()))
                         trashStore(db).trash(mapOf(photoToRemove to PhotoTrashLocation(carried.audit.single().localDestinationId)),
                             UUID.randomUUID(), 1)
+                        val omitted = selectedStore.exportImportedHistoryFixture(includeTrash = false)
+                        try {
+                            val omission = PortableBackupArchive.readImportedHistoryCandidate(omitted)
+                            assertFalse(omission.cut.includesTrash)
+                            assertEquals(after - photoToRemove, omission.cut.documents.map { PhotoId(it.head.documentId) }.toSet())
+                            assertTrue(omission.cut.trashEntries.none { it.photoId == photoToRemove.name })
+                            val archived = omission.history.single { it.importOperation == carried.importOperation }
+                            assertEquals(setOf(carried.audit.single().links.single().archiveTargetId), archived.omittedArchiveTargets)
+                            assertTrue(archived.locallyRetiredTargets.isEmpty())
+                            assertArrayEquals(photoBytes, mediaFile(exactCopy.snapshot.photo).readBytes())
+                            assertNotNull(db.photoTrash().find(photoToRemove.name))
+                            assertFalse(db.trashPhotoRetirement().hasAnyRetirement())
+                            val clean = newBackupTarget()
+                            clean.withDatabase { cleanDb ->
+                                val (_, cleanImports) = clean.organizedImports(cleanDb)
+                                val cleanStore = clean.backupStore(cleanDb, cleanImports, copyHistoryFixture = true)
+                                val restored = omitted.inputStream().use { cleanStore.restoreImportedHistoryFixture(it) }
+                                assertFalse(restored.includesTrash)
+                                assertEquals(after - photoToRemove, cleanImports.list().confirmed.toSet())
+                                assertEquals(original.version, cleanImports.open(existing).version)
+                                assertFalse(cleanDb.trashPhotoRetirement().hasAnyRetirement())
+                            }
+                        } finally { check(omitted.delete()) }
                         val preparedDeletion = selectedStore.prepareQaTrashPhotoRetirement(
                             checkNotNull(db.photoTrash().find(photoToRemove.name)), UUID.randomUUID())
                         assertEquals(TRASH_MEDIA_PENDING, selectedStore.commitQaTrashPhotoRetirement(preparedDeletion).cleanupPhase)

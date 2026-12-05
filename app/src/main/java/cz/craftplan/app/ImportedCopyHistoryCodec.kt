@@ -17,6 +17,8 @@ internal data class ImportedCopyHistoryEvidence(
     val audit: List<ImportedBackupCopyAudit>,
     // IDs were once allocated here, unlike targets already missing in the source.
     val locallyRetiredTargets: Set<String> = emptySet(),
+    // Explicitly left out of a previous exported selection, not deleted.
+    val omittedArchiveTargets: Set<String> = emptySet(),
 ) {
     companion object {
         fun fromPlan(operation: UUID, plan: PortableBackupHistoryImportPlan) =
@@ -60,6 +62,38 @@ internal fun projectCompletedHistoryRetirements(
     })
 }
 
+/** Export scope is a projection of the validated full catalog, not a local deletion. */
+internal fun projectHistoryWithoutTrash(
+    full: BackupCut,
+    selected: BackupCut,
+    history: List<ImportedCopyHistoryEvidence>,
+): List<ImportedCopyHistoryEvidence> {
+    check(full.includesTrash && !selected.includesTrash)
+    val selectedPhotos = selected.documents.mapTo(hashSetOf()) { it.head.documentId }
+    val omittedPhotos = full.documents.mapNotNullTo(hashSetOf()) {
+        it.head.documentId.takeUnless(selectedPhotos::contains)
+    }
+    val selectedNodes = selected.nodes.mapTo(hashSetOf()) { it.id }
+    return history.map { evidence ->
+        val omitted = evidence.omittedArchiveTargets.toMutableSet()
+        val audit = evidence.audit.map { entry ->
+            entry.copy(localDestinationId = entry.localDestinationId?.takeIf(selectedNodes::contains),
+                links = entry.links.map { link ->
+                    var projected = link
+                    if (link.localTargetId in omittedPhotos) {
+                        omitted += link.archiveTargetId
+                        projected = projected.copy(localTargetId = null)
+                    }
+                    if (link.localSourceId in omittedPhotos) {
+                        projected = projected.copy(localSourceId = null, localSourceRevisionId = null)
+                    }
+                    projected
+                })
+        }
+        evidence.copy(audit = audit, omittedArchiveTargets = omitted)
+    }
+}
+
 /** Internal envelope prototype. Both encoding and decoding are bounded. The
  * checksum detects damaged storage; it does not authenticate a backup provider. */
 internal object ImportedCopyHistoryCodec {
@@ -91,6 +125,7 @@ internal object ImportedCopyHistoryCodec {
                     out.writeId(link.archiveTargetId)
                     out.writeByte(when {
                         link.archiveTargetId in operation.retiredTargetIds -> 0
+                        link.archiveTargetId in evidence.omittedArchiveTargets -> 3
                         link.localTargetId in evidence.locallyRetiredTargets -> 2
                         else -> 1
                     })
@@ -122,6 +157,7 @@ internal object ImportedCopyHistoryCodec {
                 checkFormat(operation == expectedOperation && archiveSha == expectedArchiveSha256,
                     "History belongs to another import")
                 val retiredLocally = hashSetOf<String>()
+                val omitted = hashSetOf<String>()
                 var origins = 0
                 val count = input.readInt()
                 checkFormat(count in 1..MAX_ORIGINS, "Wrong history operation count")
@@ -143,6 +179,10 @@ internal object ImportedCopyHistoryCodec {
                             2 -> input.readId().also {
                                 checkFormat(retiredLocally.add(it), "Repeated locally retired target")
                             }
+                            3 -> {
+                                checkFormat(omitted.add(archiveTarget), "Repeated omitted archive target")
+                                null
+                            }
                             else -> invalid("Unknown history target state")
                         }
                         receiptLinks += PhotoCopyOrigin(archiveTarget, pin.head.documentId, checkNotNull(pin.head.revisionId))
@@ -152,7 +192,7 @@ internal object ImportedCopyHistoryCodec {
                     ImportedBackupCopyAudit(BackupCopyOperation(intent, receipt, retiredAtSource), destination, links)
                 }
                 checkFormat(input.read() == -1, "Trailing history data")
-                ImportedCopyHistoryEvidence(operation, archiveId, cutId, archiveSha, audit, retiredLocally)
+                ImportedCopyHistoryEvidence(operation, archiveId, cutId, archiveSha, audit, retiredLocally, omitted)
                     .also(::validate)
             }
         }
@@ -207,13 +247,17 @@ internal object ImportedCopyHistoryCodec {
         }
         val retired = hashSetOf<String>()
         val live = hashSetOf<String>()
+        val omitted = hashSetOf<String>()
         for (item in evidence.audit) {
             val op = item.archiveOperation
             bind("node", op.intent.destination, item.localDestinationId)
             for ((origin, link) in op.receipt.origins.zip(item.links)) {
                 checkFormat(origin.targetId == link.archiveTargetId, "History target order differs")
                 val retiredAtSource = origin.targetId in op.retiredTargetIds
-                checkFormat(retiredAtSource == (link.localTargetId == null), "Wrong target state")
+                val intentionallyOmitted = origin.targetId in evidence.omittedArchiveTargets
+                checkFormat(!(retiredAtSource && intentionallyOmitted) &&
+                    (retiredAtSource || intentionallyOmitted) == (link.localTargetId == null), "Wrong target state")
+                if (intentionallyOmitted) omitted += origin.targetId
                 checkFormat(link.localSourceRevisionId == null || link.localSourceId != null,
                     "Source revision has no local photo")
                 bind("photo", origin.sourceId, link.localSourceId)
@@ -226,6 +270,7 @@ internal object ImportedCopyHistoryCodec {
         }
         checkFormat(retired == evidence.locallyRetiredTargets && live.intersect(retired).isEmpty(),
             "Unmatched retired local targets")
+        checkFormat(omitted == evidence.omittedArchiveTargets, "Unmatched omitted archive targets")
         return encoded
     }
 

@@ -474,7 +474,6 @@ internal object PortableBackupArchive {
 
     internal fun verifyImportedHistory(cut: BackupCut, history: List<ImportedCopyHistoryEvidence>) {
         if (history.isEmpty()) return
-        rejectUnless(cut.includesTrash, "Detached history requires a full cut")
         rejectUnless(history.size <= MAX_HISTORY_BUNDLES, "Too many imported history bundles")
         val documents = cut.documents.associateBy { it.head.documentId }
         val nodes = cut.nodes.mapTo(hashSetOf()) { it.id }
@@ -697,7 +696,7 @@ internal object PortableBackupArchive {
         val history = if (format < IMPORTED_HISTORY_FORMAT) emptyList() else {
             var remaining = MAX_HISTORY_BYTES
             val n = d.count(MAX_HISTORY_BUNDLES)
-            rejectUnless(n > 0 && includesTrash, "Empty or projected imported history")
+            rejectUnless(n > 0, "Empty imported history")
             List(n) {
                 val operation = UUID(d.readLong(), d.readLong())
                 val archiveSha = d.readUTF()

@@ -143,11 +143,16 @@ internal class PortableBackupStore(
         allowOrganizationTrash: Boolean, includeTrash: Boolean, allowDetachedHistory: Boolean,
     ): BackupWithImportedHistory = transactions.read {
         val detached = hasDetachedHistory()
-        if (detached && (!allowDetachedHistory || !includeTrash)) throw BackupImportedHistoryExportUnsupported()
+        if (detached && !allowDetachedHistory) throw BackupImportedHistoryExportUnsupported()
         val full = readConfirmedCut(allowOrganizationTrash)
         val history = if (detached) projectDetachedRetirements(full, readDetachedHistory(checkNotNull(importedHistory)))
             else emptyList()
-        BackupWithImportedHistory(selectPortableBackupTrash(full, includeTrash), history)
+        val selected = selectPortableBackupTrash(full, includeTrash)
+        if (!includeTrash && history.isNotEmpty()) {
+            // Validate before projecting so an opt-out cannot hide invalid evidence.
+            PortableBackupArchive.verifyImportedHistory(full, history)
+            BackupWithImportedHistory(selected, projectHistoryWithoutTrash(full, selected, history))
+        } else BackupWithImportedHistory(selected, history)
     }
 
     private suspend fun projectDetachedRetirements(
@@ -1071,9 +1076,10 @@ internal class PortableBackupStore(
     internal suspend fun exportOrganizationTrashCandidateToPrivateStage(includeTrash: Boolean = true): File =
         exportToPrivateStage(wide = true, includeTrash = includeTrash, allowOrganizationTrash = true)
 
-    internal suspend fun exportImportedHistoryFixture(): File {
+    internal suspend fun exportImportedHistoryFixture(includeTrash: Boolean = true): File {
         check(allowCopyHistoryForFixture)
-        return exportToPrivateStage(wide = true, allowOrganizationTrash = true, allowDetachedHistory = true)
+        return exportToPrivateStage(wide = true, includeTrash = includeTrash,
+            allowOrganizationTrash = true, allowDetachedHistory = true)
     }
 
     private suspend fun exportToPrivateStage(

@@ -691,6 +691,42 @@ class PortableBackupArchiveTest {
     }
 
     @Test
+    fun omittedTrashDropsItsMediaAndLocalLinksWithoutRecordingDeletion() {
+        val backup = historyBackup()
+        val previous = backup.history.single()
+        val audit = previous.audit.single()
+        val link = audit.links.single { it.localTargetId != null }
+        val target = checkNotNull(link.localTargetId)
+        val destination = backup.cut.nodes.single { it.id == audit.localDestinationId }
+        val full = backup.cut.copy(organizationTrash = listOf(
+            OrganizationTrashMarker(destination.id, checkNotNull(destination.parentId), id(), 12)))
+        val selected = selectPortableBackupTrash(full, includeTrash = false)
+        val projection = projectHistoryWithoutTrash(full, selected, backup.history)
+        val projected = projection.single()
+        assertFalse(selected.includesTrash)
+        assertTrue(selected.organizationTrash.isEmpty())
+        assertTrue(selected.documents.none { it.head.documentId == target })
+        assertTrue(selected.nodes.none { it.id == destination.id })
+        assertTrue(full.documents.any { it.head.documentId == target })
+        assertTrue(projected.locallyRetiredTargets.isEmpty())
+        assertTrue(link.archiveTargetId in projected.omittedArchiveTargets)
+        assertEquals(audit.archiveOperation, projected.audit.single().archiveOperation)
+        assertNull(projected.audit.single().localDestinationId)
+        assertNull(projected.audit.single().links.single { it.archiveTargetId == link.archiveTargetId }.localTargetId)
+
+        val file = folder.newFile()
+        PortableBackupArchive.writeImportedHistoryCandidate(file, BackupWithImportedHistory(selected, projection)) { sample }
+        val recovered = PortableBackupArchive.readImportedHistoryCandidate(file)
+        assertFalse(recovered.cut.includesTrash)
+        assertEquals(projection, recovered.history)
+        val copied = planPortableBackupDetachedReimport(recovered)
+        assertEquals(selected.documents.map(::firstMeasurement), copied.content.remapped.documents.map(::firstMeasurement))
+        assertEquals(projected.omittedArchiveTargets, copied.carried.single().omittedArchiveTargets)
+        assertTrue(copied.carried.single().locallyRetiredTargets.isEmpty())
+        assertTrue(copied.carried.single().audit.single().links.none { it.localTargetId != null })
+    }
+
+    @Test
     fun v6InvalidHistoryFailsBeforeWriteAndWithoutStaging() {
         val backup = historyBackup()
         val evidence = backup.history.single()
@@ -705,7 +741,7 @@ class PortableBackupArchiveTest {
             backup.copy(history = listOf(evidence, evidence)),
             backup.copy(history = listOf(evidence, evidence.copy(importOperation = UUID.randomUUID()))),
             backup.copy(history = listOf(evidence.copy(locallyRetiredTargets = setOf(checkNotNull(live.localTargetId))))),
-            backup.copy(cut = backup.cut.copy(includesTrash = false)),
+            backup.copy(history = listOf(evidence.copy(omittedArchiveTargets = setOf(live.archiveTargetId)))),
         )) {
             val blank = folder.newFile()
             assertThrows(InvalidPortableBackup::class.java) {

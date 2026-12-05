@@ -4,6 +4,12 @@
 
 **[Mapa závazků a dalších kroků M2–M5](docs/CRAFTPLAN_MAPA_ZAVAZKU.md)** propojuje hlavní plán, katalog požadavků, schválené UX a skutečné ověření. Je to rozcestník, nikoli nový rozsah vývoje.
 
+### M2: záloha bez Koše zachovává pracovní data i po opakovaném importu
+
+**PASS 5. 12. 2026: 94/94 striktních offline JVM, striktní QA APK a runner, 2/2 tablet SM-X936B (3,272 s).** V izolovaném exportu V6 se do nového souboru záměrně nedostala fotografie v Koši ani její místní vazba. Obnova ukázala přesně pět ostatních fotek, původní revize i kóty zůstaly. Původní fotografie v Koši zůstala na zařízení beze změny. Archivní doklad rozlišuje vynechání na přání od trvalého výmazu a nikdy z něj nevznikne oprávnění k mazání. Zkouška JVM potvrdila také vynechání celé větve a další import bez jejího návratu. Stávající ochrana nativních živých vazeb se nemění: pokud by vynechání zasáhlo médium, na které odkazuje aktivní práce, export tento rozsah nepotvrdí.
+
+Testovací APK `b05b446a17e385bc0eac63f5662953e8389c01f6a186a75efcd43c911c0b51c8`, runner `8bc6cfa45d8e07882e069b52fb476aed72ab3a6361de50c4509301711b0fdf26`. Běžná verze beze změny. **NOT RUN:** V6 přes skutečnou nabídku izolovaného CraftPlanu, skutečný pád procesu V6 a případně další otevřené scénáře v mapě závazků. Navazuje zapojení zabezpečeného V6 postupu do testovací nabídky, nepřepínat běžný balíček.
+
 ### M2: nová záloha už neoživí definitivně smazanou importovanou kopii
 
 **PASS 5. 12. 2026: 93/93 striktních offline JVM, striktní QA APK a runner, 2/2 tablet SM-X936B (2,896 s).** V izolovaném scénáři se importovaná kopie přesunula do Koše, po nedokončeném výmazu se záloha bezpečně odmítla a po prokázaném odstranění souboru se vystavila a obnovila do nové Room. Zůstalo přesně pět ostatních fotek, včetně původní; původní archivní doklad zůstal, smazaná kopie se nevrátila a z dokladu nevzniklo místní oprávnění k mazání. Zkouška JVM pokryla řetězec A→B→C, v němž po výmazu prostřední kopie B přežije C, vazba na B není živá a při dalším obsazeném importu se B neobnoví. Nedoložené zmizení se odmítá; doklad o výmazu se odvozuje ze stejné databázové transakce jako fotky, ne z nepřítomnosti souboru.
