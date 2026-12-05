@@ -374,7 +374,7 @@ internal class PortableBackupStore(
                         val id = item.head.documentId
                         val mediaId = item.media.mediaId.toString()
                         if (records.hasRetiredIdentity(id, mediaId) || cut.copies.originExists(id) ||
-                            cut.copies.refersToSourcePhoto(id)
+                            (scope.retainedCopyProofSha256 == null && cut.copies.refersToSourcePhoto(id))
                         ) throw TrashPhotoRetirementConflict()
                         val name = item.media.mediaFileName()
                         val file = File(directory, name)
@@ -416,7 +416,9 @@ internal class PortableBackupStore(
                         records.record(member)
                     }
                     TrashGroupRetirementReceipt(key, frozen.workspaceId, frozen.scopeSha256, fingerprint,
-                        nodeProofs.size, memberProofs.size, trashGroupMembersFingerprint(nodeProofs, memberProofs))
+                        nodeProofs.size, memberProofs.size,
+                        trashGroupMembersFingerprint(nodeProofs, memberProofs, scope.retainedCopyProofSha256),
+                        scope.retainedCopyProofSha256)
                         .also { records.recordGroup(it) }
                 }
                 syncDirectory(directory)
@@ -614,21 +616,83 @@ internal class PortableBackupStore(
         for (photo in photos) {
             val id = photo.documentId
             if (head(id) != null || hasRevisions(id) || cut.photos.exists(id) || cut.organization.placement(id) != null ||
-                cut.photoTrash.find(id) != null || cut.copies.originExists(id) || cut.copies.refersToSourcePhoto(id)
+                cut.photoTrash.find(id) != null || cut.copies.originExists(id) ||
+                (group.retainedCopyProofSha256 == null && cut.copies.refersToSourcePhoto(id))
             ) throw TrashPhotoRetirementConflict()
         }
         val snapshot = readTrashOwnership(cut)
-        val memberIds = photos.mapTo(hashSetOf()) { it.documentId }
         val mediaIds = photos.mapTo(hashSetOf()) { it.mediaId }
         val mediaNames = photos.mapTo(hashSetOf()) { it.cleanupName }
         val nodeIds = nodes.mapTo(hashSetOf()) { it.nodeId }
         if (snapshot.mediaIds.any { it.toString() in mediaIds } ||
             snapshot.mediaNames.any { it in mediaNames } || snapshot.copies.any { operation ->
                 operation.intent.destination in nodeIds ||
-                    operation.intent.sources.any { it.head.documentId in memberIds || it.placement in nodeIds }
+                    operation.intent.sources.any { it.placement in nodeIds }
             }
         ) throw TrashPhotoRetirementConflict()
+        if (group.retainedCopyProofSha256 != null && photos.any { it.cleanupPhase != TRASH_MEDIA_COMPLETE }) {
+            val current = retainedCopyProofSha256(snapshot, cut, photos.associate { photo ->
+                val proof = photo.mediaProof()
+                photo.documentId to TrashSourceMedia(photo.mediaId, photo.mediaSha256, proof.size,
+                    proof.canonicalName, proof.fileKey)
+            }, sourceRevisionsRetired = true)
+            if (current != group.retainedCopyProofSha256) throw TrashPhotoRetirementConflict()
+        }
         return group to photos
+    }
+
+    private data class TrashSourceMedia(
+        val id: String,
+        val sha256: String,
+        val bytes: Int,
+        val name: String,
+        val fileKey: String? = null,
+    )
+
+    /** Compare every retained target to the independent live catalog and the exact
+     * source bytes. Operates under archive maintenance, and under the Room writer
+     * both before logical retirement and before removing any file. */
+    private suspend fun DocumentDao.retainedCopyProofSha256(
+        workspace: TrashOwnership, daos: BackupCutDaos, sources: Map<String, TrashSourceMedia>,
+        sourceRevisionsRetired: Boolean = false,
+    ): String? {
+        val affected = workspace.copies.flatMap { operation ->
+            operation.receipt.origins.filter { it.sourceId in sources }.map { operation to it }
+        }.sortedBy { it.second.targetId }
+        if (affected.isEmpty()) return null
+        val hiddenNodes = daos.organizationTrash.hiddenNodesInTransaction(daos.organization)
+        val trashedPhotos = workspace.photoMarkers.filterNot { it.restoredToRecovery }.mapTo(hashSetOf()) { it.photoId }
+        val proofs = affected.map { (operation, origin) ->
+            currentCoroutineContext().ensureActive()
+            val source = sources.getValue(origin.sourceId)
+            val sourceKey = source.fileKey ?: PortableBackupRestoreJournal.mediaForStage(
+                source.name, source.bytes, File(directory, source.name)).fileKey
+            if (sourceRevisionsRetired && revision(origin.sourceRevision) != null) {
+                throw TrashPhotoRetirementConflict()
+            }
+            if (origin.targetId in sources || origin.targetId in trashedPhotos ||
+                origin.targetId !in workspace.heads || workspace.placements[origin.targetId] in hiddenNodes) {
+                throw TrashPhotoRetirementConflict()
+            }
+            val catalog = daos.photos.find(origin.targetId) ?: throw TrashPhotoRetirementConflict()
+            val target = SnapshotCodec.decode(catalog.metadata).photo
+            val name = target.mediaFileName()
+            if (target.id.documentId != origin.targetId || target.mediaId.toString() == source.id ||
+                name == source.name || target.sha256 != source.sha256 || target.size != source.bytes) {
+                throw TrashPhotoRetirementConflict()
+            }
+            val targetFile = File(directory, name)
+            val media = PortableBackupRestoreJournal.mediaForStage(name, target.size, targetFile)
+            if (media.fileKey == sourceKey) throw TrashPhotoRetirementConflict()
+            requireExactQaTrashMedia(targetFile, media)
+            listOf(operation.receipt.operationId.toString(), operation.receipt.fingerprint,
+                origin.sourceId, origin.sourceRevision, origin.targetId, target.mediaId.toString(),
+                name, target.sha256, target.size.toString(), media.fileKey)
+        }
+        return trashGroupHash("craftplan-trash-retained-copy-proof-1") {
+            writeInt(proofs.size)
+            proofs.forEach { row -> row.forEach { writeUTF(it) } }
+        }
     }
 
     private class TrashOwnership(
@@ -722,12 +786,22 @@ internal class PortableBackupStore(
         }
         val media = PortableBackupArchive.verifyDocumentHistory(histories, workspace.nodeIds)
             .associateBy { it.id.documentId }
-        val revisions = histories.flatMapTo(hashSetOf()) { doc -> doc.revisions.map { it.revisionId } }
-        if (workspace.copies.any { op -> op.receipt.origins.any { it.sourceRevision in revisions } }) {
-            return TrashPurgePreview.Refused(TrashPurgeRefusal.COPY_PROVENANCE)
+        val scope = calculateVerifiedTrashPurge(workspace.nodes, histories, workspace.copies, workspace.photoMarkers,
+            workspace.branchMarkers, media, selected, protection,
+            allowHistoricalCopySource = trashRetirementQa != null)
+        if (scope !is TrashPurgePreview.Scope || trashRetirementQa == null) return scope
+        return try {
+            scope.copy(retainedCopyProofSha256 = retainedCopyProofSha256(workspace, daos,
+                scope.documents.associate { item ->
+                    val photo = item.media
+                    item.head.documentId to TrashSourceMedia(photo.mediaId.toString(), photo.sha256, photo.size,
+                        photo.mediaFileName())
+                }))
+        } catch (_: IOException) {
+            TrashPurgePreview.Refused(TrashPurgeRefusal.COPY_PROVENANCE)
+        } catch (_: android.system.ErrnoException) {
+            TrashPurgePreview.Refused(TrashPurgeRefusal.COPY_PROVENANCE)
         }
-        return calculateVerifiedTrashPurge(workspace.nodes, histories, workspace.copies, workspace.photoMarkers,
-            workspace.branchMarkers, media, selected, protection)
     }
 
     private fun requireQaGroupJournalsAbsent() {
@@ -757,7 +831,8 @@ internal class PortableBackupStore(
         val nodes = groupNodes(group.operationId)
         if (nodes.size != group.nodeCount || photos.size != group.photoCount ||
             photos.any { it.cleanupPhase != photos.firstOrNull()?.cleanupPhase } ||
-            trashGroupMembersFingerprint(nodes, photos) != group.membersSha256 || photos.any {
+            group.retainedCopyProofSha256?.let { !it.matches(Regex("[0-9a-f]{64}")) } == true ||
+            trashGroupMembersFingerprint(nodes, photos, group.retainedCopyProofSha256) != group.membersSha256 || photos.any {
                 it.workspaceId != group.workspaceId || it.scopeSha256 != group.scopeSha256 ||
                     it.requestSha256 != group.requestSha256 ||
                     (it.cleanupPhase != TRASH_MEDIA_BATCH_DEFERRED && it.cleanupPhase != TRASH_MEDIA_ARMED &&

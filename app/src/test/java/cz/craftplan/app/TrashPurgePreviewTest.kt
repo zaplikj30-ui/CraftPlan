@@ -101,6 +101,29 @@ class TrashPurgePreviewTest {
     }
 
     @Test
+    fun historicalSourceRelaxationNeverAdmitsARevisionAliasOrCopiedTarget() {
+        val token = UUID.randomUUID()
+        val media = PortableBackupArchive.verifyManifest(cut).associateBy { it.id.documentId }
+        val selection = TrashPurgeSelection(listOf(individualMarker), emptyList())
+        fun result(pinned: DocumentHead, target: BackupDocument = outside): TrashPurgePreview {
+            val intent = OrganizationPhotoCopyIntent(token, other.id, listOf(PhotoCopySourcePin(pinned, null)))
+            val receipt = PhotoCopyReceipt(token, "f".repeat(64), other.id, listOf(
+                PhotoCopyOrigin(target.head.documentId, pinned.documentId, checkNotNull(pinned.revisionId)),
+            ))
+            return calculateVerifiedTrashPurge(cut.nodes, cut.documents, listOf(BackupCopyOperation(intent, receipt)),
+                cut.trashEntries, cut.organizationTrash, media, selection, quiet, allowHistoricalCopySource = true)
+        }
+        assertTrue(result(individuallyTrashed.head) is TrashPurgePreview.Scope)
+        assertEquals(refused(TrashPurgeRefusal.COPY_PROVENANCE),
+            result(individuallyTrashed.head.copy(revisionId = inside.head.revisionId)))
+        assertEquals(refused(TrashPurgeRefusal.COPY_PROVENANCE),
+            result(inside.head.copy(revisionId = individuallyTrashed.head.revisionId)))
+        assertEquals(refused(TrashPurgeRefusal.COPY_PROVENANCE),
+            result(individuallyTrashed.head.copy(storageGeneration = inside.head.storageGeneration)))
+        assertEquals(refused(TrashPurgeRefusal.COPY_PROVENANCE), result(inside.head, individuallyTrashed))
+    }
+
+    @Test
     fun incompleteScopeCorruptRevisionAndSharedMediaFailClosed() {
         val mediaId = SnapshotCodec.decode(inside.revisions.single().snapshot).photo.mediaId
         val alias = photo(other, mediaId)

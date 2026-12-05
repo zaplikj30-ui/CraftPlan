@@ -234,7 +234,7 @@ class StorageRuntimeQaTest {
             db.useWriterConnection { writer ->
                 writer.usePrepared("PRAGMA user_version") {
                     assertTrue(it.step())
-                    assertEquals(11L, it.getLong(0))
+                    assertEquals(12L, it.getLong(0))
                 }
             }
         }
@@ -357,6 +357,96 @@ class StorageRuntimeQaTest {
             }
         }
     }
+
+    @Test
+    fun trashHistoricalCopySourceOnlyAfterExactSurvivingFileProofAndRestoresCopy() =
+        isolated(allowIsolatedM2Tablet = true) {
+            val source = PhotoId(UUID.randomUUID().toString())
+            val sourceSave = seedV2Photo(source)
+            val sourceFile = mediaFile(sourceSave.snapshot.photo)
+            val operation = UUID.randomUUID()
+            lateinit var prepared: PreparedTrashGroupRetirement
+            lateinit var copy: PhotoId
+            lateinit var copyBefore: OpenDocument
+            lateinit var receipt: PhotoCopyReceipt
+            lateinit var intent: OrganizationPhotoCopyIntent
+            lateinit var targetFile: File
+            val held = File(backupDirectoryForTest(), "qa-original-copy-held")
+            withDatabase { db ->
+                val (organization, imports) = organizedImports(db, guardTreeTrash = true)
+                val (_, destination) = organization.createJobWithCustomer(
+                    UUID.randomUUID().toString(), listOf("Cvičný", "", ""), UUID.randomUUID().toString(),
+                    "Cvičná cílová zakázka", "", "",
+                )
+                val copying = copyStore(db, guardTreeTrash = true)
+                intent = copying.pin(operation, mapOf(source to null), destination.id)
+                copying.reserve(intent)
+                receipt = copying.resume(operation)
+                copy = PhotoId(receipt.origins.single().targetId)
+                copyBefore = imports.open(copy)
+                targetFile = mediaFile(copyBefore.snapshot.photo)
+                val trash = trashStore(db, guardTreeTrash = true)
+                trash.trash(mapOf(source to PhotoTrashLocation(null)), UUID.randomUUID(), 1)
+                val selected = TrashPurgeSelection(listOf(checkNotNull(db.photoTrash().find(source.name))), emptyList())
+                val store = backupStore(db, imports,
+                    retirementQa = TrashPhotoRetirementQa.forFixture(context, TrashEditorAccess()))
+                val quiet = TrashPurgeProtection(false, false, emptySet(), emptySet(), emptySet())
+                val first = store.prepareTrashPurgeConfirmation(selected, quiet) as TrashPurgeConfirmationPreview.Ready
+                prepared = store.prepareQaTrashGroupRetirement(selected, UUID.randomUUID(), first.confirmation)
+                Files.move(targetFile.toPath(), held.toPath())
+                assertEquals(TrashPurgeConfirmationPreview.Refused(TrashPurgeRefusal.COPY_PROVENANCE),
+                    store.prepareTrashPurgeConfirmation(selected, quiet))
+                assertTrue(runCatching { store.commitQaTrashGroupRetirement(prepared, first.confirmation) }.isFailure)
+                assertNotNull(db.documents().head(source.name))
+                assertArrayEquals(photoBytes, sourceFile.readBytes())
+                Files.move(held.toPath(), targetFile.toPath())
+                val committed = store.commitQaTrashGroupRetirement(prepared, first.confirmation)
+                assertNotNull(committed.retainedCopyProofSha256)
+                assertNull(db.documents().head(source.name))
+                assertArrayEquals(photoBytes, sourceFile.readBytes())
+            }
+            Files.move(targetFile.toPath(), held.toPath())
+            targetFile.writeBytes(photoBytes) // Identical bytes but a different physical file.
+            withDatabase { db ->
+                val (_, imports) = organizedImports(db, guardTreeTrash = true)
+                val store = backupStore(db, imports,
+                    retirementQa = TrashPhotoRetirementQa.forFixture(context, TrashEditorAccess()))
+                assertTrue(runCatching { store.resumeQaConfirmedTrashGroups() }.isFailure)
+                assertArrayEquals(photoBytes, sourceFile.readBytes())
+                check(targetFile.delete())
+                Files.move(held.toPath(), targetFile.toPath())
+                val damaged = photoBytes.copyOf().also { it[it.lastIndex] = (it.last() + 1).toByte() }
+                targetFile.writeBytes(damaged)
+                assertTrue(runCatching { store.resumeQaConfirmedTrashGroups() }.isFailure)
+                assertArrayEquals(photoBytes, sourceFile.readBytes())
+                targetFile.writeBytes(photoBytes)
+                assertEquals(1, store.resumeQaConfirmedTrashGroups())
+                assertFalse(sourceFile.exists())
+                val survivor = imports.open(copy)
+                assertEquals(copyBefore.version, survivor.version)
+                assertEquals(copyBefore.snapshot, survivor.snapshot)
+                assertArrayEquals(copyBefore.photoBytes, survivor.photoBytes)
+                val archive = store.exportOrganizationTrashCandidateToPrivateStage()
+                try {
+                    val restored = newBackupTarget()
+                    restored.withDatabase { destination ->
+                        val (_, restoredImports) = restored.organizedImports(destination, guardTreeTrash = true)
+                        val backup = restored.backupStore(destination, restoredImports)
+                        val cut = archive.inputStream().use { backup.restoreOrganizationTrashCleanCandidate(it) }
+                        assertEquals(listOf(BackupCopyOperation(intent, receipt)), cut.copyOperations)
+                        assertNull(destination.documents().head(source.name))
+                        val replay = restored.copyStore(destination,
+                            beforeMedia = { error("Historical acknowledgement must not copy again") })
+                        assertEquals(receipt, replay.resume(operation))
+                        val recovered = restoredImports.open(copy)
+                        assertEquals(copyBefore.snapshot, recovered.snapshot)
+                        assertArrayEquals(copyBefore.photoBytes, recovered.photoBytes)
+                    }
+                } finally {
+                    check(archive.delete())
+                }
+            }
+        }
 
     @Test
     fun completedCopyWithHistoricalSourceRestoresAndReplaysWithoutWritingMedia() =
@@ -506,7 +596,7 @@ class StorageRuntimeQaTest {
             db.useWriterConnection { writer ->
                 writer.usePrepared("PRAGMA user_version") {
                     assertTrue(it.step())
-                    assertEquals(11L, it.getLong(0))
+                    assertEquals(12L, it.getLong(0))
                 }
                 writer.usePrepared("PRAGMA foreign_key_check") { assertFalse(it.step()) }
             }
@@ -969,7 +1059,7 @@ class StorageRuntimeQaTest {
             db.useWriterConnection { writer ->
                 writer.usePrepared("PRAGMA user_version") {
                     assertTrue(it.step())
-                    assertEquals(11L, it.getLong(0))
+                    assertEquals(12L, it.getLong(0))
                 }
                 writer.usePrepared("PRAGMA foreign_key_check") { assertFalse(it.step()) }
             }
@@ -1158,7 +1248,7 @@ class StorageRuntimeQaTest {
                 db.useWriterConnection { writer ->
                     writer.usePrepared("PRAGMA user_version") {
                         assertTrue(it.step())
-                        assertEquals(11L, it.getLong(0))
+                        assertEquals(12L, it.getLong(0))
                     }
                     writer.usePrepared("PRAGMA foreign_key_check") { assertFalse(it.step()) }
                 }

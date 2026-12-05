@@ -43,6 +43,7 @@ internal sealed interface TrashPurgePreview {
         /** Ancestors displayed as context only; none are implied targets. */
         val contextNodes: List<OrganizationNode> = emptyList(),
         val contextTrashMarkers: List<OrganizationTrashMarker> = emptyList(),
+        val retainedCopyProofSha256: String? = null,
     ) : TrashPurgePreview
 }
 
@@ -77,6 +78,7 @@ internal fun calculateVerifiedTrashPurge(
     nodes: List<OrganizationNode>, selectedHistories: List<BackupDocument>, copyOperations: List<BackupCopyOperation>,
     trashEntries: List<PhotoTrashEntry>, organizationTrash: List<OrganizationTrashMarker>,
     media: Map<String, StoredPhoto>, selected: TrashPurgeSelection, protection: TrashPurgeProtection,
+    allowHistoricalCopySource: Boolean = false,
 ): TrashPurgePreview {
     fun refuse(reason: TrashPurgeRefusal) = TrashPurgePreview.Refused(reason)
     if (selected.photos.isEmpty() && selected.branches.isEmpty()) return refuse(TrashPurgeRefusal.EMPTY_SELECTION)
@@ -103,12 +105,26 @@ internal fun calculateVerifiedTrashPurge(
         return refuse(TrashPurgeRefusal.INVALID_CATALOG)
     }
     val affectedIds = documents.mapTo(hashSetOf()) { it.head.documentId }
-    // A copy can still need its historical references even when all affected
-    // documents are in Trash. This preview never rewrites/retires copy receipts.
+    val historyById = documents.associateBy { it.head.documentId }
+    val revisionOwners = documents.flatMap { doc -> doc.revisions.map { it.revisionId to doc.head.documentId } }.toMap()
+    // Completed targets and retained branch references are never deletion candidates.
+    // In the isolated development writer a source pin may be historical, but
+    // only if it resolves to the exact selected owner's verified revision chain.
     if (copyOperations.any { operation ->
         operation.intent.destination in nodeIds ||
-            operation.intent.sources.any { it.head.documentId in affectedIds || it.placement in nodeIds } ||
-            operation.receipt.origins.any { it.sourceId in affectedIds || it.targetId in affectedIds }
+        operation.intent.sources.any { it.placement in nodeIds } ||
+        operation.receipt.origins.any { origin ->
+            val owner = revisionOwners[origin.sourceRevision]
+            origin.targetId in affectedIds || (owner != null && owner != origin.sourceId) ||
+                if (origin.sourceId in affectedIds) {
+                    val pin = operation.intent.sources.singleOrNull { it.head.documentId == origin.sourceId }?.head
+                    val doc = historyById.getValue(origin.sourceId)
+                    val rev = doc.revisions.firstOrNull { it.revisionId == origin.sourceRevision }
+                    !allowHistoricalCopySource || pin == null || rev == null ||
+                        pin.revisionId != rev.revisionId || pin.storageGeneration != rev.storageGeneration ||
+                        pin.previousRevisionId != rev.previousRevisionId
+                } else false
+        }
     }) return refuse(TrashPurgeRefusal.COPY_PROVENANCE)
     if (nodeIds.any { it in protection.pinnedNodeIds } || documents.any {
             it.head.documentId in protection.pinnedDocumentIds ||

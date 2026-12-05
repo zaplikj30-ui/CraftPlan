@@ -19,6 +19,7 @@ internal data class TrashGroupRetirementReceipt(
     val nodeCount: Int,
     val photoCount: Int,
     val membersSha256: String,
+    val retainedCopyProofSha256: String? = null,
 )
 
 @Entity(tableName = "trash_node_retirement", indices = [Index("operationId")])
@@ -65,12 +66,14 @@ internal fun TrashPurgePreview.Scope.groupRetirementFingerprint(): String =
                 writeUTF(digest)
             }
         }
+        retainedCopyProofSha256?.let { writeUTF(it) }
     }
 
 /** Bind the exact original members and their immutable local file proofs.
  * The phase is validated separately and may eventually transition. */
 internal fun trashGroupMembersFingerprint(
     nodes: List<TrashNodeRetirement>, photos: List<TrashPhotoRetirementReceipt>,
+    retainedCopyProofSha256: String? = null,
 ): String = trashGroupHash("craftplan-trash-group-members-1") {
     writeRows(nodes.sortedBy { it.nodeId }) {
         writeUTF(it.nodeId)
@@ -86,9 +89,10 @@ internal fun trashGroupMembersFingerprint(
         writeNullable(it.cleanupFileKey)
         writeNullable(it.batchOperation)
     }
+    retainedCopyProofSha256?.let { writeUTF(it) }
 }
 
-private fun trashGroupHash(domain: String, write: DataOutputStream.() -> Unit): String {
+internal fun trashGroupHash(domain: String, write: DataOutputStream.() -> Unit): String {
     val digest = MessageDigest.getInstance("SHA-256")
     DataOutputStream(DigestOutputStream(OutputStream.nullOutputStream(), digest)).use {
         it.writeUTF(domain)

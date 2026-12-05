@@ -312,13 +312,19 @@ internal val TRASH_GROUP_RETIREMENT_MIGRATION = object : Migration(10, 11) {
     }
 }
 
+internal val TRASH_RETAINED_COPY_PROOF_MIGRATION = object : Migration(11, 12) {
+    override suspend fun migrate(connection: SQLiteConnection) {
+        connection.executeSQL("ALTER TABLE trash_group_retirement ADD COLUMN retainedCopyProofSha256 TEXT")
+    }
+}
+
 @Database(
     entities = [DocumentHead::class, DocumentRevision::class, PhotoImportRow::class,
         OrganizationNode::class, PhotoPlacement::class, PhotoCopyOperationRow::class, PhotoCopyOriginRow::class,
         PhotoTrashEntry::class, BackupCopyReceipt::class, OrganizationTrashMarker::class, OrganizationTrashRestoreReceipt::class,
         TrashRetirementWorkspace::class, TrashPhotoRetirementReceipt::class, TrashGroupRetirementReceipt::class,
         TrashNodeRetirement::class],
-    version = 11,
+    version = 12,
 )
 internal abstract class DocumentDatabase : RoomDatabase() {
     abstract fun documents(): DocumentDao

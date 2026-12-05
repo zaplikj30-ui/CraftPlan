@@ -4,6 +4,14 @@
 
 **[Mapa závazků a dalších kroků M2–M5](docs/CRAFTPLAN_MAPA_ZAVAZKU.md)** propojuje hlavní plán, katalog požadavků, schválené UX a skutečné ověření. Je to rozcestník, nikoli nový rozsah vývoje.
 
+### M2: bezpečné ruční smazání historického zdroje při zachování samostatných kopií
+
+**PASS 5. 12. 2026: 86 cílených JVM bez chyb, selhání či přeskočení; 4/4 zkoušky na SM-X936B (4,566 s).** Nový scénář v oddělené Room ověřil odmítnutí chybějící cílové kopie před potvrzením. Po potvrzení a znovuotevření databáze odstranění zdrojového souboru odmítlo jak nahrazený cílový soubor se shodnými bajty, tak poškození souboru původního. Po návratu původního neporušeného cíle Koš dokončil pouze potvrzené odstranění zdrojové fotky. Samostatná kopie, její aktuální kóty a vazby zůstaly přesné i po vytvoření nové zálohy a obnově do čisté Room databáze. Opakování potvrzené kopírovací operace nezaložilo druhou kopii. JVM navíc odmítlo záměnu majitele revize a pokus zahrnout samotnou cílovou kopii.
+
+Pouze pro testovací balíček. V11→12 přidává volitelný otisk do dokladu skupiny, stará hodnota NULL zachovává původní otisky a ochranu. Přesná kopírovací vazba a nezávislé cílové soubory se ověřují pod zámkem před logickým vyřazením i před trvalým odebráním zdroje nebo přerušeným pokračováním. Staré ani nové pravidlo nepovoluje chybějící, neaktivní, nahrazenou nebo poškozenou cílovou kopii. Doklady dokončených kopií a formát ZIP jsou beze změny. Statickou nezávislou kontrolou nebyla zjištěna blokující chyba. Běžný balíček nebyl změněn. QA APK `5dbc1b0bb110a5080c70d3cca0a6202aa6e5c3d1fdc68de1778e9ec39ec0b96b`, runner `a1f92cdc74b8e1b087ebf1ca4d955034806f8db4a4637e3fa6d2e7d239d6a892`.
+
+**NOT RUN:** telefon ani speciální řízené pokračování rozpracované dávky založené ještě ve schématu v11 (staticky zachován původní hash; aktualizace běžné QA aplikace na tabletu a stávající scénář Koše prošly). **Otevřené:** trvalé odstranění samotného již zkopírovaného cíle a souvisejících historických složek, přenosná evidence těchto odstranění a širší brány M2. Automatické mazání zůstává vypnuté.
+
 ### M2: ověření čisté obnovy samostatné kopie bez historického zdroje
 
 **PASS 5. 12. 2026: 40/40 cílených JVM a 2/2 fyzické zkoušky na SM-X936B (1,050 s).** Test vytvořil fotografii a samostatnou kopii, sestavil cvičný archiv pouze s cílem a nedotčeným dokladem kopírování, obnovil jej do prázdné oddělené Room databáze a ověřil přesnou revizi, kóty, bajty, umístění i opakované převzetí již potvrzeného výsledku bez zápisu další kopie. Zdroj v původní databázi zůstal; v obnovené nebyl. Samostatný archivní test potvrdil, že chybějící cílová kopie zůstává odmítnutá. První fyzický běh odmítl nevytvořený prázdný staging soubor; opravena jen testovací fixture, nezměněno ověřování ZIP. Oba aplikační balíčky zůstaly nezměněny; aktualizován jen testovací runner `e0d4f365851e976679d2854d06c06a5502d9cd19814ed252c79592c593afc5ab`.
