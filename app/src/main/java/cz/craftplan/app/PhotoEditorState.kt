@@ -81,6 +81,8 @@ internal class PhotoEditorState(
     private val storage get() = documentStorageOverride ?: AppDocumentStorage.get(getApplication())
     val portableBackup = PortableBackupUiState(
         application, viewModelScope, { checkNotNull(storage.backup) },
+        wideCandidate = application.wideBackupEnabled(),
+        startupGate = { storage.backupStartup },
         mayStart = {
             !importBusy && !organizationBusy && !openingPhoto && photo == null &&
                 captureInFlight == null && cameraPreviewId == null && importCandidate == null &&

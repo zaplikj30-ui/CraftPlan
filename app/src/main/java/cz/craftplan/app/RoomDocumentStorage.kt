@@ -27,6 +27,7 @@ internal data class DocumentStorage(
     val backup: PortableBackupStore? = null,
     val copies: OrganizationCopySession? = null,
     val trash: PhotoTrashStore? = null,
+    val backupStartup: PortableBackupStartup? = null,
 )
 
 private fun openDocumentStorage(context: Context): DocumentStorage {
@@ -86,7 +87,9 @@ private fun openDocumentStorage(context: Context): DocumentStorage {
     }
     val trash = PhotoTrashStore(transactions, database.organization(), database.photoTrash(),
         database.photoCopies()) { sync(privateDirectory) }
-    return DocumentStorage(synthetic, imports, organization, backup, copies, trash)
+    val backupStartup = if (context.wideBackupEnabled())
+        PortableBackupStartup { backup.reconcileZip64CandidatePublication() } else null
+    return DocumentStorage(synthetic, imports, organization, backup, copies, trash, backupStartup)
 }
 
 internal fun openDocumentDatabase(context: Context, file: File): DocumentDatabase =

@@ -43,6 +43,8 @@ internal class PortableBackupUiState(
     private val mayStart: () -> Boolean,
     private val pausePhotoRefresh: suspend () -> Unit,
     private val operationEnded: (restoreAttempt: Boolean) -> Unit,
+    private val wideCandidate: Boolean = false,
+    private val startupGate: () -> PortableBackupStartup? = { null },
 ) {
     private val documents = PortableBackupAndroidDocuments(context.applicationContext)
     private var archive: File? = null
@@ -51,6 +53,8 @@ internal class PortableBackupUiState(
 
     fun cancelRestore() { restoreControl?.requestCancellation() }
     var prepared by mutableStateOf(false)
+        private set
+    var canSharePrepared by mutableStateOf(false)
         private set
     var busy by mutableStateOf(false)
         private set
@@ -66,10 +70,17 @@ internal class PortableBackupUiState(
         start(R.string.backup_working_prepare) {
             var generated: File? = null
             try {
-                withContext(Dispatchers.IO) { generated = backupStore().exportToPrivateStage() }
+                val shareable = withContext(Dispatchers.IO) {
+                    val store = backupStore()
+                    val file = if (wideCandidate) store.exportZip64CandidateToPrivateStage()
+                        else store.exportToPrivateStage()
+                    generated = file
+                    file.length() <= MAX_BACKUP_FILE_BYTES
+                }
                 archive = generated
+                canSharePrepared = shareable
                 prepared = true
-                notice = R.string.backup_prepared
+                notice = if (shareable) R.string.backup_prepared else R.string.backup_share_too_large
             } finally {
                 val abandoned = generated?.takeIf { it != archive }
                 if (abandoned != null) withContext(NonCancellable + Dispatchers.IO) { abandoned.delete() }
@@ -78,7 +89,7 @@ internal class PortableBackupUiState(
     }
 
     fun openPicker(): Boolean {
-        if (busy || pickerOpen || !mayStart()) return false
+        if (busy || pickerOpen || recoveryBlocked || !mayStart()) return false
         pickerOpen = true
         return true
     }
@@ -93,13 +104,15 @@ internal class PortableBackupUiState(
             return
         }
         start(R.string.backup_working_save) {
-            documents.saveNewDocument(source, uri)
+            if (wideCandidate) documents.saveZip64CandidateDocument(source, uri)
+            else documents.saveNewDocument(source, uri)
             notice = R.string.backup_saved_verified
         }
     }
 
     fun prepareShare(title: String) {
         val source = archive ?: return
+        if (!canSharePrepared) return
         start(R.string.backup_working_save) {
             chooser = documents.prepareShareChooser(source, title)
             notice = R.string.backup_share_waiting
@@ -108,15 +121,66 @@ internal class PortableBackupUiState(
 
     fun consumeChooser(): Intent? = chooser.also { chooser = null }
 
+    var recoveryBlocked by mutableStateOf(false)
+        private set
+    var recoveryRetrying by mutableStateOf(false)
+        private set
+
+    fun retryBlockedRecovery() {
+        if (!recoveryBlocked || recoveryRetrying) return
+        recoveryRetrying = true
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) { checkNotNull(startupGate()).ensureReady() }
+                recoveryBlocked = false
+                busy = false
+                operationEnded(true)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Keep all project mutations gated until the situation is understood.
+            } finally {
+                recoveryRetrying = false
+            }
+        }
+    }
+
     fun restoreSelected(uri: Uri) {
         val control = PortableBackupRestoreControl()
         start(R.string.backup_working_restore, refresh = true, control = control) {
+            if (wideCandidate) {
+                val startup = withContext(Dispatchers.IO) { checkNotNull(startupGate()) }
+                startup.duringRestore { restoreSelectedDocument(uri, control) }
+            } else restoreSelectedDocument(uri, control)
+        }
+    }
+
+    private suspend fun restoreSelectedDocument(uri: Uri, control: PortableBackupRestoreControl) {
+        var openedStore: PortableBackupStore? = null
+        var restored = false
+        try {
             control.checkpoint()
             val store = withContext(Dispatchers.IO) { backupStore() }
+            openedStore = store
             control.checkpoint()
-            documents.restoreFromDocument(store, uri, control)
+            if (wideCandidate) documents.restoreZip64CandidateFromDocument(store, uri, control)
+            else documents.restoreFromDocument(store, uri, control)
+            restored = true
             releasePrivateStage()
             notice = R.string.backup_restored
+        } finally {
+            // The user can otherwise leave this dialog after a live-process
+            // write failure and create unrelated work before restart repair.
+            if (wideCandidate && !restored) openedStore?.let { store ->
+                recoveryBlocked = !withContext(NonCancellable + Dispatchers.IO) {
+                    try {
+                        store.reconcileZip64CandidatePublication()
+                        true
+                    } catch (_: Exception) {
+                        false
+                    }
+                }
+            }
         }
     }
 
@@ -137,6 +201,7 @@ internal class PortableBackupUiState(
         val old = archive
         archive = null
         prepared = false
+        canSharePrepared = false
         if (old != null) scope.launch(Dispatchers.IO) { old.delete() }
     }
 
@@ -144,7 +209,7 @@ internal class PortableBackupUiState(
         working: Int, refresh: Boolean = false, control: PortableBackupRestoreControl? = null,
         action: suspend () -> Unit,
     ) {
-        if (busy || pickerOpen || !mayStart()) {
+        if (busy || pickerOpen || recoveryBlocked || !mayStart()) {
             notice = R.string.backup_workspace_busy
             return
         }
@@ -166,6 +231,7 @@ internal class PortableBackupUiState(
                     is BackupArchiveTooLarge -> R.string.backup_archive_too_large
                     is InvalidPortableBackup, is ImportValidationFailure -> R.string.backup_archive_invalid
                     is BackupHandoffUnverified -> R.string.backup_copy_unverified
+                    is BackupShareCacheLimit -> R.string.backup_share_cache_full
                     is PhotoSpaceUnavailable -> R.string.backup_no_space
                     else -> when {
                         storageFailureCode(error, StoragePhase.IMPORT_STAGE).endsWith(" / NO_SPACE") ->
@@ -176,8 +242,10 @@ internal class PortableBackupUiState(
                 }
             } finally {
                 restoreControl = null
-                busy = false
-                operationEnded(refresh)
+                // Keep the existing command-side busy guards active even before
+                // Compose has hidden stale controls after a rejected recovery.
+                busy = recoveryBlocked
+                if (!recoveryBlocked) operationEnded(refresh)
             }
         }
     }
@@ -235,7 +303,7 @@ internal fun PortableBackupDialog(state: PortableBackupUiState, onDismiss: () ->
                             } catch (_: Exception) { state.reportPickerError() }
                         }
                     }, enabled = interactive) { Text(stringResource(R.string.backup_save)) }
-                    TextButton(onClick = { state.prepareShare(chooserTitle) }, enabled = interactive) {
+                    if (state.canSharePrepared) TextButton(onClick = { state.prepareShare(chooserTitle) }, enabled = interactive) {
                         Text(stringResource(R.string.backup_share))
                     }
                 }

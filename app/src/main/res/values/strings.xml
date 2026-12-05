@@ -427,6 +427,12 @@
     <string name="backup_workspace_busy">Dokonči práci s právě otevřenou fotografií.</string>
     <string name="backup_working_prepare">Vytvářím a ověřuji zálohu…</string>
     <string name="backup_working_save">Předávám a ověřuji ZIP…</string>
+    <string name="backup_startup_title">Kontrola předchozí obnovy</string>
+    <string name="backup_startup_checking">Ověřuji výsledek poslední obnovy, než půjde upravovat zakázky nebo fotografie…</string>
+    <string name="backup_startup_failed">Výsledek obnovy zatím nelze bezpečně ověřit. CraftPlan nic dalšího nezapíše.</string>
+    <string name="backup_startup_retry">Zkusit znovu</string>
+    <string name="backup_share_cache_full">CraftPlan ještě uchovává dříve nabídnuté kopie. Tuto zálohu místo sdílení ulož jako ZIP.</string>
+    <string name="backup_share_too_large">Tuto velkou zálohu nejdřív ulož jako ZIP.</string>
     <string name="backup_restore_receiving">Načítám soubor zálohy…</string>
     <string name="backup_restore_received">Načteno %1$d MiB</string>
     <string name="backup_restore_verifying">Ověřuji zálohu a připravuji fotografie…</string>

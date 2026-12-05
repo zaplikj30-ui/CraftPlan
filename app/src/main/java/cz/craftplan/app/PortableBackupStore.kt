@@ -119,19 +119,29 @@ internal class PortableBackupStore(
 
     /** Caller owns this private temporary file and must later copy or discard it.
      * Creating the archive never sends it or replaces a user's existing file. */
-    suspend fun exportToPrivateStage(): File {
+    suspend fun exportToPrivateStage(): File = exportToPrivateStage(wide = false)
+
+    internal suspend fun exportZip64CandidateToPrivateStage(): File = exportToPrivateStage(wide = true)
+
+    private suspend fun exportToPrivateStage(wide: Boolean): File {
         val cut = confirmedCut()
         val context = currentCoroutineContext()
         val stage = Files.createTempFile(scratchDirectory().toPath(), ".craftplan-backup-", ".zip").toFile()
         var completed = false
         try {
-            PortableBackupArchive.writeForExport(stage, cut, beforeWrite = ::requireBackupSpace,
-                checkpoint = { context.ensureActive() }) { photo ->
+            val readMedia: (StoredPhoto) -> ByteArray = { photo ->
                 // A legacy confirmed JPG can still be viewable in the editor even
                 // though its bytes fail strict admission. Do not promise that a
                 // backup can be restored unless export uses the same media gate.
                 store(photo).readConfirmed().also { verifyPhoto(photo, it) }
             }
+            if (wide) {
+                val reserve = 16L * 1024 * 1024
+                PortableBackupArchive.writeZip64CandidateForExport(stage, cut,
+                    beforeWrite = { requireBackupSpace(it + reserve) }, checkpoint = { context.ensureActive() },
+                    beforeMedia = { requireBackupSpace(it + reserve) }, media = readMedia)
+            } else PortableBackupArchive.writeForExport(stage, cut, beforeWrite = ::requireBackupSpace,
+                checkpoint = { context.ensureActive() }, media = readMedia)
             context.ensureActive()
             completed = true
             return stage
@@ -158,8 +168,10 @@ internal class PortableBackupStore(
     internal suspend fun restoreZip64CleanCandidate(source: InputStream): BackupCut =
         restoreClean(PortableBackupArchivePolicy.ZIP64_CANDIDATE, control = null) { receive -> receive(source) }
 
-    internal suspend fun restoreZip64CandidateFromDocument(openSource: () -> InputStream): BackupCut =
-        restoreClean(PortableBackupArchivePolicy.ZIP64_CANDIDATE, control = null) { receive ->
+    internal suspend fun restoreZip64CandidateFromDocument(
+        control: PortableBackupRestoreControl? = null, openSource: () -> InputStream,
+    ): BackupCut =
+        restoreClean(PortableBackupArchivePolicy.ZIP64_CANDIDATE, control) { receive ->
             openSource().use(receive)
         }
 

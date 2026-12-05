@@ -11,18 +11,52 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.withResumed
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
     private val editorState by viewModels<PhotoEditorState>()
     private val systemCamera by lazy { SystemPhotoCamera(this, editorState) }
+    private enum class BackupStartupState { CHECKING, READY, FAILED }
+    private var backupStartupState by mutableStateOf(BackupStartupState.READY)
+    private var backupStartupJob: Job? = null
+    private var deferredCameraState: Bundle? = null
+
+    private fun startBackupStartup() {
+        if (backupStartupJob?.isActive == true) return
+        backupStartupState = BackupStartupState.CHECKING
+        backupStartupJob = lifecycleScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    checkNotNull(AppDocumentStorage.get(this@MainActivity).backupStartup).ensureReady()
+                }
+                systemCamera.restore(deferredCameraState)
+                deferredCameraState = null
+                backupStartupState = BackupStartupState.READY
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                backupStartupState = BackupStartupState.FAILED
+            }
+        }
+    }
     // RAM-only: after Activity recreation do not automatically repeat an old destructive retake.
     private data class CameraPermissionRequest(val capture: SystemCameraRequest, val series: CameraSeriesSession?, val nodeId: String?)
     private var pendingCameraPermission: CameraPermissionRequest? = null
@@ -135,14 +169,19 @@ class MainActivity : ComponentActivity() {
         editorState.restorePreferences(getSharedPreferences("editor_preferences", MODE_PRIVATE))
         editorState.diagnosticGripBounds = null
         editorState.diagnosticSharedGripBounds = null
-        systemCamera.restore(savedInstanceState)
+        if (wideBackupEnabled()) {
+            deferredCameraState = savedInstanceState?.let { it.getBundle("backup.pendingCamera") ?: Bundle(it) }
+            startBackupStartup()
+        } else systemCamera.restore(savedInstanceState)
         savedInstanceState?.let {
             editorState.restoreOrganizationLocation(it.getBoolean("organization.browsing"), it.getString("organization.node"))
         }
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.RESUMED) {
                 snapshotFlow { editorState.pendingSeriesCamera }.collect { camera ->
-                    if (camera != null && pendingCameraPermission == null && !isFinishing && !isDestroyed &&
+                    if (backupStartupState == BackupStartupState.READY &&
+                        !editorState.portableBackup.recoveryBlocked && camera != null &&
+                        pendingCameraPermission == null && !isFinishing && !isDestroyed &&
                         lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && editorState.takeSeriesContinuation(camera)
                     ) requestSeriesCapture(camera, continuing = true)
                 }
@@ -152,10 +191,30 @@ class MainActivity : ComponentActivity() {
         setContent {
             val colors = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()
             CraftPlanWindowTheme(window, colors, darkCanvas = editorState.photo != null) {
-                CraftPlan(
-                    editorState, window, onCapture = ::requestSystemPhoto, onBuiltInCapture = { requestBuiltInPhoto() },
-                    onCameraSeries = ::startCameraSeries, onStopCameraWait = ::stopWaitingForCamera,
-                )
+                val unresolved = editorState.portableBackup.recoveryBlocked
+                val retrying = editorState.portableBackup.recoveryRetrying
+                if (backupStartupState == BackupStartupState.READY && !unresolved) {
+                    CraftPlan(
+                        editorState, window, onCapture = ::requestSystemPhoto, onBuiltInCapture = { requestBuiltInPhoto() },
+                        onCameraSeries = ::startCameraSeries, onStopCameraWait = ::stopWaitingForCamera,
+                    )
+                } else {
+                    val failed = !retrying && (backupStartupState == BackupStartupState.FAILED || unresolved)
+                    AlertDialog(
+                        onDismissRequest = {},
+                        title = { Text(stringResource(R.string.backup_startup_title)) },
+                        text = { Text(stringResource(if (failed) R.string.backup_startup_failed
+                            else R.string.backup_startup_checking)) },
+                        confirmButton = {
+                            if (failed) TextButton(onClick = {
+                                if (unresolved) editorState.portableBackup.retryBlockedRecovery()
+                                else startBackupStartup()
+                            }) {
+                                Text(stringResource(R.string.backup_startup_retry))
+                            }
+                        },
+                    )
+                }
             }
         }
     }
@@ -170,14 +229,16 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         // A previously empty external output may receive bytes after an interruption.
         // Reclassify on foreground return, without deleting or continuously polling it.
-        if (editorState.photoListStatus == PhotoListStatus.READY &&
+        if (backupStartupState == BackupStartupState.READY && !editorState.portableBackup.recoveryBlocked &&
+            editorState.photoListStatus == PhotoListStatus.READY &&
             editorState.importedPhotos.emptyCaptureOnly.isNotEmpty() &&
             editorState.cameraPreviewId == null && editorState.importCandidate == null
         ) editorState.refreshImports()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
-        systemCamera.save(outState)
+        if (backupStartupState == BackupStartupState.READY) systemCamera.save(outState)
+        else deferredCameraState?.let { outState.putBundle("backup.pendingCamera", it) }
         outState.putBoolean("organization.browsing", editorState.browsingCustomers)
         outState.putString("organization.node", editorState.organizationNodeId)
         super.onSaveInstanceState(outState)

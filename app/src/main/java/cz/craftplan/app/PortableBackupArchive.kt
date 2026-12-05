@@ -77,22 +77,30 @@ internal object PortableBackupArchive {
 
     /** [output] must be a new app-private stage, never an existing user's ZIP. */
     fun write(output: File, cut: BackupCut, media: (StoredPhoto) -> ByteArray) =
-        writeWithPolicy(output, cut, PortableBackupArchivePolicy.CLASSIC, media)
+        writeWithPolicy(output, cut, PortableBackupArchivePolicy.CLASSIC, media = media)
 
     /** Isolated future large-archive QA; never called by the regular backup flow.
      * The platform writer adds the ZIP64 records only when required. */
     internal fun writeZip64Candidate(output: File, cut: BackupCut, media: (StoredPhoto) -> ByteArray) =
-        writeWithPolicy(output, cut, PortableBackupArchivePolicy.ZIP64_CANDIDATE, media)
+        writeWithPolicy(output, cut, PortableBackupArchivePolicy.ZIP64_CANDIDATE, media = media)
 
     /** Check the conservative write budget before writing even the header. */
     internal fun writeForExport(
         output: File, cut: BackupCut, beforeWrite: (Long) -> Unit, checkpoint: () -> Unit,
         media: (StoredPhoto) -> ByteArray,
-    ) = writeWithPolicy(output, cut, PortableBackupArchivePolicy.CLASSIC, media, beforeWrite, checkpoint)
+    ) = writeWithPolicy(output, cut, PortableBackupArchivePolicy.CLASSIC, media = media, beforeWrite = beforeWrite, checkpoint = checkpoint)
+
+    /** Same checked writer for the isolated large export from a real Room cut. */
+    internal fun writeZip64CandidateForExport(
+        output: File, cut: BackupCut, beforeWrite: (Long) -> Unit, checkpoint: () -> Unit,
+        beforeMedia: (Long) -> Unit, media: (StoredPhoto) -> ByteArray,
+    ) = writeWithPolicy(output, cut, PortableBackupArchivePolicy.ZIP64_CANDIDATE,
+        media = media, beforeWrite = beforeWrite, checkpoint = checkpoint, beforeMedia = beforeMedia)
 
     private fun writeWithPolicy(
         output: File, cut: BackupCut, policy: PortableBackupArchivePolicy, media: (StoredPhoto) -> ByteArray,
         beforeWrite: (Long) -> Unit = {}, checkpoint: () -> Unit = {},
+        beforeMedia: (Long) -> Unit = {},
     ) {
         checkpoint()
         val photos = verifyManifest(cut)
@@ -106,6 +114,7 @@ internal object PortableBackupArchive {
                 zip.entry(MANIFEST_DIGEST, sha256(manifest).toByteArray(Charsets.US_ASCII))
                 for (photo in photos) {
                     checkpoint()
+                    beforeMedia(photo.size.toLong())
                     val bytes = media(photo)
                     checkMedia(photo, bytes)
                     zip.entry(path(photo), bytes)

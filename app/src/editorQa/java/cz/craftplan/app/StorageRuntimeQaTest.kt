@@ -916,9 +916,13 @@ class StorageRuntimeQaTest {
     @Test
     fun rejectsJustAboveClassicLimitOnTablet() = wideTabletRestore(viaPicker = false, aboveClassicLimit = true)
 
+    @Test
+    fun realWideRoomExportSavesAndRestoresThroughAndroidOnTablet() =
+        wideTabletRestore(viaPicker = false, realRoomExport = true)
+
     private fun wideTabletRestore(
         viaPicker: Boolean, saveViaPicker: Boolean = false, twentyGb: Boolean = false,
-        nearClassicLimit: Boolean = false, aboveClassicLimit: Boolean = false,
+        nearClassicLimit: Boolean = false, aboveClassicLimit: Boolean = false, realRoomExport: Boolean = false,
     ) = isolated(allowIsolatedM2Tablet = true, timeoutMs = 900_000) {
         val args = InstrumentationRegistry.getArguments()
         check(args.getString("craftplanWideDiskQa") == "true" && context.packageName == "cz.craftplan.app.m2qa"
@@ -974,9 +978,37 @@ class StorageRuntimeQaTest {
                 listOf(DocumentRevision(revision, photo.id.name, generation, null, id(), 1, sha256(bytes), bytes)))
         }
         val cut = BackupCut(id(), id(), listOf(customer, job, folder), documents)
-        val archive = createWideFixture()
-        if (nearClassicLimit) PortableBackupArchive.write(archive, cut) { media }
-        else PortableBackupArchive.writeZip64Candidate(archive, cut) { media }
+        val seedArchive = createWideFixture()
+        if (nearClassicLimit) PortableBackupArchive.write(seedArchive, cut) { media }
+        else PortableBackupArchive.writeZip64Candidate(seedArchive, cut) { media }
+        var exportedCut: BackupCut? = null
+        val archive = if (realRoomExport) {
+            val source = newBackupTarget()
+            source.withDatabase { db ->
+                val (_, imports) = source.organizedImports(db)
+                val regular = source.backupStore(db, imports)
+                seedArchive.inputStream().use { regular.restoreZip64CleanCandidate(it) }
+                Files.delete(seedArchive.toPath())
+                var mediaReads = 0
+                for (space in listOf(listOf(0L), listOf(Long.MAX_VALUE, 0L))) {
+                    var checks = 0
+                    val unavailable = source.backupStore(db, imports, available = { space[checks++] },
+                        verify = { _, _ -> mediaReads++ })
+                    val failure = runCatching { unavailable.exportZip64CandidateToPrivateStage() }.exceptionOrNull()
+                    assertTrue(failure.toString(), failure is PhotoSpaceUnavailable)
+                    assertEquals(space.size, checks)
+                    assertEquals(0, mediaReads)
+                    assertFalse(source.hasPrivateBackupStage())
+                    assertEquals(documents.size, imports.list().confirmed.size)
+                }
+                regular.exportZip64CandidateToPrivateStage().also { file ->
+                    exportedCut = PortableBackupArchive.readZip64Candidate(file)
+                    assertEquals(cut.nodes.associateBy { it.id }, exportedCut!!.nodes.associateBy { it.id })
+                    assertEquals(cut.documents.associate { it.head.documentId to it.head.revisionId },
+                        exportedCut!!.documents.associate { it.head.documentId to it.head.revisionId })
+                }
+            }
+        } else seedArchive
         val size = archive.length()
         assertTrue(size > lower && size < upper)
         if (!nearClassicLimit && !aboveClassicLimit) java.io.RandomAccessFile(archive, "r").use {
@@ -1021,7 +1053,7 @@ class StorageRuntimeQaTest {
             }
         }
         val restored = when {
-            twentyGb -> {
+            twentyGb || realRoomExport -> {
                 var passed: BackupCut? = null
                 val receipt = saveWideBackupToSystemDocument(context, archive) { savedDocument ->
                     // Read back first, then free only our own private generation.
@@ -1030,14 +1062,15 @@ class StorageRuntimeQaTest {
                     passed = restoreVia(savedDocument)
                 }
                 assertEquals(size, receipt.bytes)
-                println("CRAFTPLAN_TWENTY_GB_SAVED bytes=$size sha256=${receipt.sha256}")
+                val label = if (realRoomExport) "CRAFTPLAN_REAL_ROOM_WIDE" else "CRAFTPLAN_TWENTY_GB_SAVED"
+                println("$label bytes=$size sha256=${receipt.sha256}")
                 checkNotNull(passed)
             }
             viaPicker -> withWideBackupFromSystemPicker(context, archive, ::restoreVia)
             else -> restoreVia(null)
         }
-        assertEquals(cut.snapshotCutId, restored.snapshotCutId)
-        if (!twentyGb) assertEquals(size, archive.length())
+        assertEquals((exportedCut ?: cut).snapshotCutId, restored.snapshotCutId)
+        if (!twentyGb && !realRoomExport) assertEquals(size, archive.length())
         assertTrue(target.restoreStageNames().isEmpty())
         target.withDatabase { db ->
             val (organization, imports) = target.organizedImports(db)
@@ -1338,7 +1371,8 @@ class StorageRuntimeQaTest {
                 val (_, imports) = target.organizedImports(db)
                 val backup = target.backupStore(db, imports)
                 assertEquals(phase == "after", db.backupCatalog().hasNonSyntheticWork())
-                backup.reconcileZip64CandidatePublication()
+                val startup = PortableBackupStartup { backup.reconcileZip64CandidatePublication() }
+                startup.ensureReady()
                 assertNull(target.restoreJournal().read())
                 assertEquals(phase == "after", File(target.dbFile.parentFile, media.canonicalName).isFile)
                 if (phase == "before") {

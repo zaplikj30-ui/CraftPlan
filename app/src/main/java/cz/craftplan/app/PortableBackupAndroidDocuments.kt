@@ -5,11 +5,11 @@ import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.StatFs
 import android.provider.DocumentsContract
 import androidx.core.content.FileProvider
 import java.io.File
 import java.io.IOException
-import java.nio.file.Files
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -50,10 +50,10 @@ internal class PortableBackupAndroidDocuments(private val context: Context) {
 
     /** Only the separately packaged tablet QA may exercise the wide transport path. */
     internal suspend fun restoreZip64CandidateFromDocument(
-        store: PortableBackupStore, selectedDocument: Uri,
+        store: PortableBackupStore, selectedDocument: Uri, control: PortableBackupRestoreControl? = null,
     ): BackupCut {
         check(BuildConfig.DEBUG && context.packageName == "cz.craftplan.app.m2qa")
-        return readSelectedDocument(selectedDocument, store::restoreZip64CandidateFromDocument)
+        return readSelectedDocument(selectedDocument) { store.restoreZip64CandidateFromDocument(control, it) }
     }
 
     private suspend fun readSelectedDocument(
@@ -70,27 +70,17 @@ internal class PortableBackupAndroidDocuments(private val context: Context) {
      * The cache copy is private until a read-only URI grant is issued by Android. */
     suspend fun prepareShareChooser(privateZip: File, chooserTitle: String): Intent =
         withContext(Dispatchers.IO) {
-            val root = File(context.cacheDir, BACKUP_SHARE_DIRECTORY)
-            Files.createDirectories(root.toPath())
-            val selectedShare = Files.createTempDirectory(root.toPath(), "share-").toFile()
-            val copy = File(selectedShare, "CraftPlan-zaloha.zip")
-            var retained = false
-            try {
-                saveAndReadBackPortableBackup(privateZip, copy::outputStream, copy::inputStream)
-                val uri = FileProvider.getUriForFile(context, "${context.packageName}.backup-share", copy)
-                val share = Intent(Intent.ACTION_SEND).apply {
-                    type = ZIP_MIME_TYPE
-                    putExtra(Intent.EXTRA_STREAM, uri)
-                    clipData = ClipData.newRawUri("CraftPlan", uri)
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            PortableBackupShareCache(context.cacheDir, { StatFs(it.absolutePath).availableBytes })
+                .verifiedCopy(privateZip) { copy ->
+                    val uri = FileProvider.getUriForFile(context, "${context.packageName}.backup-share", copy)
+                    val share = Intent(Intent.ACTION_SEND).apply {
+                        type = ZIP_MIME_TYPE
+                        putExtra(Intent.EXTRA_STREAM, uri)
+                        clipData = ClipData.newRawUri("CraftPlan", uri)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    Intent.createChooser(share, chooserTitle)
                 }
-                Intent.createChooser(share, chooserTitle).also { retained = true }
-            } finally {
-                if (!retained) {
-                    copy.delete()
-                    selectedShare.delete()
-                }
-            }
         }
 
     private fun requireSafDocument(uri: Uri) {
@@ -99,6 +89,5 @@ internal class PortableBackupAndroidDocuments(private val context: Context) {
 
     companion object {
         const val ZIP_MIME_TYPE = "application/zip"
-        private const val BACKUP_SHARE_DIRECTORY = "backup-share"
     }
 }
