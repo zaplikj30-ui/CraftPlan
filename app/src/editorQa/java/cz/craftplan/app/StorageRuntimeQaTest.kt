@@ -1314,6 +1314,61 @@ class StorageRuntimeQaTest {
                                 assertEquals(listOf(evidence), PortableBackupArchive.readImportedHistoryCandidate(second).history)
                             } finally { check(second.delete()) }
                         }
+
+                        val occupiedOperation = UUID.randomUUID()
+                        val sourceDigest = sha256(portable.readBytes())
+                        val prior = imports.list().confirmed.toSet()
+                        db.command("""
+                            CREATE TRIGGER reject_carried_history BEFORE INSERT ON backup_archived_history
+                            BEGIN SELECT RAISE(ABORT, 'qa rejects carried history'); END
+                        """.trimIndent())
+                        val rejectedCarry = runCatching { store.publishZip64CopyCandidate(occupiedOperation,
+                            store.prepareZip64CopyCandidate { portable.inputStream() }) }.exceptionOrNull()
+                        assertTrue(generateSequence(rejectedCarry) { it.cause }
+                            .any { it.message.orEmpty().contains("qa rejects carried history") })
+                        assertNull(store.findZip64CopyReceipt(occupiedOperation))
+                        assertEquals(prior, imports.list().confirmed.toSet())
+                        assertEquals(3, backupDirectoryForTest().list().orEmpty().count { it.startsWith("photo-") })
+                        assertFalse(db.backupImportHistory().hasArchived())
+                        db.command("DROP TRIGGER reject_carried_history")
+                        val interrupt = backupStore(db, imports, copyHistoryFixture = true, publication = {
+                            if (it == PortableBackupStore.CandidatePublicationPoint.AFTER_DATABASE_COMMIT) {
+                                throw IOException("qa lost carried history acknowledgement")
+                            }
+                        })
+                        assertTrue(runCatching { interrupt.publishZip64CopyCandidate(occupiedOperation,
+                            interrupt.prepareZip64CopyCandidate { portable.inputStream() }) }
+                            .exceptionOrNull() is BackupPublicationUncertain)
+                        val committed = checkNotNull(store.findZip64CopyReceipt(occupiedOperation))
+                        assertEquals(sourceDigest, committed.archiveSha256)
+                        val after = imports.list().confirmed.toSet()
+                        val newlyAdded = after - prior
+                        assertTrue(after.containsAll(prior))
+                        assertEquals(3, newlyAdded.size)
+                        assertEquals(committed, store.publishZip64CopyCandidate(occupiedOperation,
+                            store.prepareZip64CopyCandidate { portable.inputStream() }))
+                        assertEquals(after, imports.list().confirmed.toSet())
+                        val archivedBinding = db.backupImportHistory().archivedBindings().single()
+                        val carried = ImportedCopyHistoryCodec.decode(
+                            checkNotNull(db.backupImportHistory().archivedEvidence(archivedBinding.operationId)),
+                            UUID.fromString(archivedBinding.operationId), archivedBinding.archiveSha256)
+                        assertEquals(evidence.archiveId, carried.archiveId)
+                        assertEquals(evidence.archiveCutId, carried.archiveCutId)
+                        assertEquals(evidence.archiveSha256, carried.archiveSha256)
+                        assertEquals(sourceEvidence, carried.audit.single().archiveOperation)
+                        val carriedTarget = carried.audit.single().links.single().localTargetId
+                        assertTrue(PhotoId(checkNotNull(carriedTarget)) in newlyAdded)
+                        val exactCopy = imports.open(PhotoId(carriedTarget))
+                        assertArrayEquals(photoBytes, exactCopy.photoBytes)
+                        assertEquals(seeded.snapshot.dimensions.single().measurement, exactCopy.snapshot.dimensions.single().measurement)
+                        assertEquals(original.version, imports.open(existing).version)
+                        assertEquals(sourceDigest, sha256(portable.readBytes()))
+                        assertTrue(db.photoCopies().completed().isEmpty())
+                        assertFalse(db.trashPhotoRetirement().hasAnyRetirement())
+                        val combined = store.exportImportedHistoryFixture()
+                        try {
+                            assertEquals(setOf(evidence, carried), PortableBackupArchive.readImportedHistoryCandidate(combined).history.toSet())
+                        } finally { check(combined.delete()) }
                     } finally { check(portable.delete()) }
                 }
             } finally { check(archive.delete()) }

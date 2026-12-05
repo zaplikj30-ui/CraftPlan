@@ -37,6 +37,7 @@ internal class PortableBackupPreparedCopy private constructor(
     val archiveSha256: String,
     private val owner: Any?,
     private val history: PortableBackupHistoryImportPlan?,
+    private val carried: List<Pair<UUID, ImportedCopyHistoryEvidence>>,
 ) : Closeable {
     private val claimed = AtomicBoolean(false)
 
@@ -44,6 +45,36 @@ internal class PortableBackupPreparedCopy private constructor(
 
     internal fun encodeHistory(operation: UUID): ByteArray? = history?.let {
         ImportedCopyHistoryCodec.encode(ImportedCopyHistoryEvidence.fromPlan(operation, it))
+    }
+
+    internal val hasCarriedHistory: Boolean get() = carried.isNotEmpty()
+
+    private fun carriedKey(operation: UUID, predecessor: UUID): UUID {
+        val hex = sha256("craftplan:carry:v1:$operation:$archiveSha256:$predecessor".toByteArray(Charsets.US_ASCII))
+        // A separate DB key, never a document identity or an executable receipt.
+        return UUID.fromString("${hex.substring(0, 8)}-${hex.substring(8, 12)}-8${hex.substring(13, 16)}-" +
+            "8${hex.substring(17, 20)}-${hex.substring(20, 32)}")
+    }
+
+    internal fun boundCarriedHistory(operation: UUID): List<BackupArchivedHistoryRow> =
+        carried.map { (predecessor, evidence) ->
+            val key = carriedKey(operation, predecessor)
+            BackupArchivedHistoryRow(key.toString(), evidence.archiveSha256,
+                ImportedCopyHistoryCodec.encode(evidence.copy(importOperation = key)))
+        }
+
+    internal suspend fun verifyCarriedHistory(operation: UUID, dao: BackupImportHistoryDao) {
+        for ((predecessor, evidence) in carried) {
+            val key = carriedKey(operation, predecessor)
+            val stored = dao.archivedEvidence(key.toString()) ?: throw BackupCopyOperationConflict()
+            val actual = ImportedCopyHistoryCodec.decode(stored, key, evidence.archiveSha256)
+            // A new preview may allocate different local IDs. The committed
+            // layout wins; prove the same original evidence instead of replacing it.
+            if (actual.archiveId != evidence.archiveId || actual.archiveCutId != evidence.archiveCutId ||
+                actual.audit.map { it.archiveOperation } != evidence.audit.map { it.archiveOperation }) {
+                throw BackupCopyOperationConflict()
+            }
+        }
     }
 
     internal fun requireOwner(expected: Any) {
@@ -114,6 +145,7 @@ internal class PortableBackupPreparedCopy private constructor(
                     }
                 }
                 control?.beginValidation()
+                var archivedHistory = emptyList<ImportedCopyHistoryEvidence>()
                 val original = PortableBackupArchive.readZip64ForCopyPreparation(zip, beforeStagingMedia = { bytes ->
                     checkActive()
                     if (availableBytes() < bytes + 16L * 1024 * 1024) throw PhotoSpaceUnavailable()
@@ -128,14 +160,20 @@ internal class PortableBackupPreparedCopy private constructor(
                         output.fd.sync()
                     }
                 }, checkpoint = ::checkActive, allowOrganizationTrash = allowOrganizationTrash,
-                    allowHistoryForFixture = allowHistoryForFixture)
+                    allowHistoryForFixture = allowHistoryForFixture,
+                    onImportedHistory = { archivedHistory = it })
                 Files.delete(zip.toPath())
                 checkActive()
                 val digest = archiveHash.digest().joinToString("") { "%02x".format(it) }
-                val history = if (allowHistoryForFixture && original.copyOperations.isNotEmpty())
-                    planPortableBackupHistoryImport(original, digest, checkpoint = ::checkActive) else null
-                val plan = history?.content ?: planPortableBackupCopy(original, checkpoint = ::checkActive,
-                    allowOrganizationTrash = allowOrganizationTrash)
+                val detached = if (archivedHistory.isEmpty()) null else planPortableBackupDetachedReimport(
+                    BackupWithImportedHistory(original, archivedHistory), checkpoint = ::checkActive)
+                val history = if (!allowHistoryForFixture || original.copyOperations.isEmpty()) null
+                    else if (detached == null) planPortableBackupHistoryImport(original, digest, checkpoint = ::checkActive)
+                    else PortableBackupHistoryImportPlan(original.backupId, original.snapshotCutId, digest,
+                        detached.content, detached.nativeAudit)
+                val carried = detached?.let { plan -> archivedHistory.map { it.importOperation }.zip(plan.carried) }.orEmpty()
+                val plan = detached?.content ?: history?.content ?: planPortableBackupCopy(original,
+                    checkpoint = ::checkActive, allowOrganizationTrash = allowOrganizationTrash)
                 val remapped = plan.remapped
                 val trashedNodes = if (remapped.organizationTrash.isEmpty()) emptySet()
                     else OrganizationTrashTree.build(remapped.nodes, remapped.organizationTrash).hiddenIds
@@ -154,7 +192,7 @@ internal class PortableBackupPreparedCopy private constructor(
                     foldersInTrash = remapped.nodes.count { it.id in trashedNodes && it.kind == OrganizationKind.FOLDER },
                 )
                 checkActive()
-                return PortableBackupPreparedCopy(stage, plan, media.toMap(), preview, digest, owner, history)
+                return PortableBackupPreparedCopy(stage, plan, media.toMap(), preview, digest, owner, history, carried)
                     .also { retained = true }
             } finally {
                 if (!retained) clean(stage, media.values + zip)

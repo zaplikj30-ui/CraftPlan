@@ -248,9 +248,11 @@ internal object PortableBackupArchive {
         checkpoint: () -> Unit,
         allowOrganizationTrash: Boolean = false,
         allowHistoryForFixture: Boolean = false,
+        onImportedHistory: ((List<ImportedCopyHistoryEvidence>) -> Unit)? = null,
     ): BackupCut = readWithDirectoryPolicy(file, PortableBackupArchivePolicy.ZIP64_CANDIDATE,
         stageMedia, beforeStagingMedia, checkpoint, allowOrganizationTrash = true,
-        allowRetiredCopyTargets = true, beforeMedia = {
+        allowRetiredCopyTargets = true, onImportedHistory = onImportedHistory.takeIf { allowHistoryForFixture },
+        beforeMedia = {
             if (!allowHistoryForFixture || it.copyOperations.isEmpty()) requireSupportedBackupCopyHistory(it, allowOrganizationTrash)
             else if (!allowOrganizationTrash && it.organizationTrash.isNotEmpty())
                 throw UnsupportedBackupCopy(UnsupportedBackupCopyReason.ORGANIZATION_TRASH)

@@ -4,6 +4,12 @@
 
 **[Mapa závazků a dalších kroků M2–M5](docs/CRAFTPLAN_MAPA_ZAVAZKU.md)** propojuje hlavní plán, katalog požadavků, schválené UX a skutečné ověření. Je to rozcestník, nikoli nový rozsah vývoje.
 
+### M2: import nové zálohy vedle existující práce prokázán na tabletu
+
+**PASS 5. 12. 2026: 92/92 striktních offline JVM, striktní QA APK a runner, 3/3 tablet SM-X936B (2,914 s).** Obnova jako kopie v oddělené syntetické Room přidala právě tři další fotky a zachovala všechny tři původní. Zachovala přesné kóty, bajty i archivní doklad, přičemž novou vazbu přiřadila výhradně k nově vložené fotce. Selhání zápisu po přesunu souborů zrušilo všechny nové položky a po bezpečném úklidu nezůstaly ani nové fotografie. Záměrná ztráta odpovědi po zápisu a opakování téhož potvrzení nevytvořily další kopii. Následný export načetl oba doklady odděleně bez oprávnění Galerie či Koše. Dva další běhy prověřily vnořený Koš a kontrolu potvrzení staršího importu.
+
+Instrumentační cesta; běžné CraftPlan beze změny. APK `c069e3fa2c70fd2976f2e80148a5c9add14603d7be4bb3df737138860fe26c5d`, runner `53855646e06f58b7db50e2dabc090d44c11590de931378a03d7ca56d54283f37`. **NOT RUN:** V6 import z běžného menu, skutečné ukončení procesu pro V6, záloha po dalším definitivním výmazu nebo s vynecháním Koše. Další krok je promítnout prokázané místní vyřazení do historie bez oživení nebo ztráty dokladu; až potom vystavit V6 v nabídce oddělené testovací verze.
+
 ### M2: plán druhého importu historie vedle existujících zakázek
 
 **PASS 5. 12. 2026: 92/92 striktních offline JVM.** Bezzápisový plán V6 společně zpracuje vlastní i dříve přenesené kopie a vnořený Koš. Přemapovaly se identity fotek, revizí, složek a místních vazeb; původní doklady zůstaly přesně zachované. Neobnoví se objekt vyřazený už ve zdroji ani ten, který byl odstraněn po prvním přenosu. Vynucené použití archivní identity a duplicitní deklarace byly odmítnuty. Nově sestavený soubor s auditními vazbami se znovu přečetl.

@@ -1184,12 +1184,26 @@ internal class PortableBackupStore(
                         val history = importedHistory?.evidence(operation)
                         if ((history != null) != prepared.hasHistory) throw BackupCopyOperationConflict()
                         if (history != null) ImportedCopyHistoryCodec.decode(history, operationId, prepared.archiveSha256)
+                        if (prepared.hasCarriedHistory) prepared.verifyCarriedHistory(operationId, checkNotNull(importedHistory))
                         return@write existing to false
                     }
                     val history = if (prepared.hasHistory) {
                         check(allowCopyHistoryForFixture && importedHistory != null)
                         checkNotNull(prepared.encodeHistory(operationId))
                     } else null
+                    val carried = if (prepared.hasCarriedHistory) {
+                        check(allowCopyHistoryForFixture && importedHistory != null)
+                        prepared.boundCarriedHistory(operationId)
+                    } else emptyList()
+                    val newHistoryBytes = (history?.size?.toLong() ?: 0L) + carried.sumOf { it.evidence.size.toLong() }
+                    if (newHistoryBytes > 0) {
+                        val dao = checkNotNull(importedHistory)
+                        val count = dao.importedCount() + dao.archivedCount() + carried.size + (if (history == null) 0 else 1)
+                        if (count > PortableBackupArchive.MAX_HISTORY_BUNDLES ||
+                            dao.importedBytes() + dao.archivedBytes() + newHistoryBytes > PortableBackupArchive.MAX_HISTORY_BYTES) {
+                            throw InvalidPortableBackup("Import would exceed detached history budget")
+                        }
+                    }
                     if (allowOrganizationTrashCopy) {
                         val room = checkNotNull(transactions as? RoomDocumentTransactions)
                         if (room.hasPendingTrashMediaCleanup()) throw BackupCopyTrashCleanupPending()
@@ -1236,7 +1250,7 @@ internal class PortableBackupStore(
                         PortableBackupRestoreJournal.mediaForStage(name, photo.size, file)
                     }
                     val required = cut.documents.sumOf { it.revisions.sumOf { row -> row.snapshot.size.toLong() } } +
-                        (history?.size?.toLong() ?: 0L) + 16L * 1024 * 1024
+                        newHistoryBytes + 16L * 1024 * 1024
                     requireBackupSpace(required)
                     if (records.isNotEmpty()) {
                         val attempt = PortableBackupRestoreJournal.Attempt(UUID.randomUUID(), records)
@@ -1284,6 +1298,10 @@ internal class PortableBackupStore(
                         cut.documents.size, cut.nodes.size)
                     copyReceiptDao.insert(confirmed)
                     if (history != null) checkNotNull(importedHistory).insert(BackupImportHistoryRow(operation, history))
+                    for (bundle in carried) {
+                        context.ensureActive()
+                        checkNotNull(importedHistory).insertArchived(bundle)
+                    }
                     context.ensureActive()
                     bodyReachedCommit = true
                     confirmed to true
