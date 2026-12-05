@@ -6,6 +6,10 @@ import java.util.UUID
 internal interface DocumentTransactions {
     suspend fun <T> read(block: suspend DocumentDao.() -> T): T
     suspend fun <T> write(block: suspend DocumentDao.() -> T): T
+
+    /** Query within the same transaction, before touching canonical media. */
+    suspend fun isRetiredPhotoIdentity(documentId: String, mediaId: UUID? = null): Boolean
+    suspend fun hasRetiredPhotos(): Boolean
 }
 
 internal data class DocumentVersion(val storageGeneration: String, val revisionId: String?)
@@ -53,6 +57,7 @@ internal class DocumentRepository(
         val exists = transactions.read { checkedHead(documentId, allowRecovery = true) != null }
         if (!exists) transactions.write {
             if (checkedHead(documentId) == null) {
+                if (transactions.isRetiredPhotoIdentity(documentId, photo.mediaId)) throw DocumentConflict()
                 insertHead(DocumentHead(documentId, UUID.randomUUID().toString(), null, null))
             }
         }
@@ -94,6 +99,7 @@ internal class DocumentRepository(
             verifyOutcome(StoragePhase.REVISION_WRITE, preparingPhoto = true) {
                 transactions.write {
                     if (!inspect(proposed)) {
+                        if (transactions.isRetiredPhotoIdentity(documentId, photo.mediaId)) throw DocumentConflict()
                         if (request.base.revisionId == null) photos.prepareForNewRevision() else photos.readAndSync()
                         insertRevision(proposed)
                         check(publish(proposed.documentId, proposed.storageGeneration,

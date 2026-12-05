@@ -158,11 +158,23 @@ internal class RoomPhotoCopyStore(
             } else {
                 if (journal.operationExists(token)) throw PhotoCopyConflict()
                 val hidden = treeTrash.hiddenNodesInTransaction(organization)
-                verifyDestination(intent.destination, hidden)
+                val destination = verifyDestination(intent.destination, hidden)
                 for (pin in intent.sources) {
                     if (head(pin.head.documentId) != pin.head ||
                         organization.placement(pin.head.documentId) != pin.placement || pin.placement in hidden ||
                         !catalog.exists(pin.head.documentId) || photoTrash.isTrashed(pin.head.documentId)) throw PhotoCopyConflict()
+                }
+                // Catch deterministic retired targets before a reservation
+                // can block backups. No source or target files are opened.
+                // For workspaces without a receipt retain the lightweight path.
+                if (transactions.hasRetiredPhotos()) {
+                    val plan = planOrganizationPhotoCopy(intent, readSources(intent, hidden = hidden), destination)
+                    for (copy in plan.photos) {
+                        val target = copy.targetPhoto
+                        if (transactions.isRetiredPhotoIdentity(target.id.documentId, target.mediaId)) {
+                            throw PhotoCopyConflict()
+                        }
+                    }
                 }
                 journal.reserve(PhotoCopyOperationRow(token, bytes, null))
             }
@@ -217,14 +229,19 @@ internal class RoomPhotoCopyStore(
             // placement, current head, or continued existence of the destination.
             val targets = reconstructOrganizationPhotoCopy(intent, readSources(intent, requireCurrent = false))
                 .photos.map { it.targetPhoto }
+            val discardable = mutableListOf<StoredPhoto>()
             for (target in targets) {
                 currentCoroutineContext().ensureActive()
-                if (!unusedTarget(target.id.documentId)) throw PhotoCopyConflict()
+                // For an old reservation which would now be refused, close
+                // the operation without touching anything that Trash owns.
+                if (transactions.isRetiredPhotoIdentity(target.id.documentId, target.mediaId)) continue
+                if (!unusedTarget(target)) throw PhotoCopyConflict()
+                discardable += target
             }
             // Same serialized Room writer as publication. With no committed
             // record, delete only verified private target files. If interrupted,
             // the reservation remains and the next cancellation can finish.
-            for (target in targets) {
+            for (target in discardable) {
                 currentCoroutineContext().ensureActive()
                 discardUnpublishedMedia(target)
             }
@@ -311,9 +328,12 @@ internal class RoomPhotoCopyStore(
         return decoded.dimensions.isEmpty() && decoded.photo == expected
     }
 
-    private suspend fun DocumentDao.unusedTarget(id: String): Boolean =
-        head(id) == null && !hasRevisions(id) && !catalog.exists(id) &&
+    private suspend fun DocumentDao.unusedTarget(photo: StoredPhoto): Boolean {
+        val id = photo.id.documentId
+        return !transactions.isRetiredPhotoIdentity(id, photo.mediaId) &&
+            head(id) == null && !hasRevisions(id) && !catalog.exists(id) &&
             organization.placement(id) == null && !journal.originExists(id)
+    }
 
     private fun databaseFor(intent: OrganizationPhotoCopyIntent): PhotoCopyDatabase = object : PhotoCopyDatabase {
         override suspend fun <T> write(block: suspend PhotoCopyWriter.() -> T): T = transactions.write {
@@ -340,7 +360,7 @@ internal class RoomPhotoCopyStore(
                         }
                 }
 
-                override suspend fun targetIsUnused(id: String): Boolean = documents.unusedTarget(id)
+                override suspend fun targetIsUnused(photo: StoredPhoto): Boolean = documents.unusedTarget(photo)
 
                 override suspend fun insertCopy(target: BackupDocument, photo: StoredPhoto) {
                     if (target.nodeId != intent.destination || target.head.documentId != photo.id.documentId) {

@@ -561,6 +561,7 @@ internal class PhotoImports(
             val publication = recorded ?: run {
                 require(source.quality == PhotoQuality.FULL.storedName && source.sha256 == candidate.digest)
                 val base = transactions.read {
+                    if (transactions.isRetiredPhotoIdentity(id.documentId, source.mediaId)) throw DocumentConflict()
                     check(!catalog.exists(id.name) && !hasRevisions(id.documentId))
                     val existing = head(id.documentId)
                     check(existing == null)
@@ -587,6 +588,7 @@ internal class PhotoImports(
             val metadata = SnapshotCodec.encode(publication.snapshot)
             require(metadata.size <= MAX_IMPORT_CATALOG_BYTES)
             transactions.write {
+                if (transactions.isRetiredPhotoIdentity(id.documentId, publication.result.mediaId)) throw DocumentConflict()
                 val existing = head(id.documentId)
                 if (existing == null) {
                     if (hasRevisions(id.documentId) || catalog.exists(id.name)) throw DocumentConflict()
@@ -620,6 +622,7 @@ internal class PhotoImports(
         check(!staging.hasPublication(photo.id) && staging.quality(photo.id) == PhotoQuality.FULL)
         val metadata = SnapshotCodec.encode(DocumentSnapshot(emptyList(), true, photo))
         transactions.write {
+            if (transactions.isRetiredPhotoIdentity(photo.id.documentId, photo.mediaId)) throw DocumentConflict()
             check(staging.rejectedCapture(candidate.photoId) == null)
             val existing = catalog.find(candidate.photoId.name)
             if (existing == null) {

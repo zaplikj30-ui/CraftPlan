@@ -47,7 +47,8 @@ class OrganizationPhotoCopyPublicationTest {
                 override suspend fun acceptsDestination(id: String) = acceptDestination && destination == id
                 override suspend fun sourceIsUnchanged(source: BackupDocument, photo: StoredPhoto) =
                     sources[source.head.documentId] == source && photo.id.name == source.head.documentId
-                override suspend fun targetIsUnused(id: String) = id !in drafted && id !in sources
+                override suspend fun targetIsUnused(photo: StoredPhoto) =
+                    photo.id.documentId !in drafted && photo.id.documentId !in sources
                 override suspend fun insertCopy(target: BackupDocument, photo: StoredPhoto) {
                     check(target.head.documentId == photo.id.documentId)
                     check(drafted.put(target.head.documentId, target) == null)

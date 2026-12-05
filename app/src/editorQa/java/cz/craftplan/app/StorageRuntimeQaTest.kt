@@ -1338,6 +1338,126 @@ class StorageRuntimeQaTest {
         }
 
     @Test
+    fun isolatedRetiredIdentityBlocksEditorImportCopyAndBackupWithoutTouchingMedia() =
+        isolated(allowIsolatedM2Tablet = true) {
+            val live = PhotoId(UUID.randomUUID().toString())
+            val saved = seedV2Photo(live)
+            withDatabase { db ->
+                val (organization, imports) = organizedImports(db, guardTreeTrash = true)
+                val (_, destination) = organization.createJobWithCustomer(UUID.randomUUID().toString(),
+                    listOf("Cvičný", "", ""), UUID.randomUUID().toString(), "Cvičný cíl", "", "")
+                val head = checkNotNull(db.documents().head(live.name))
+                val source = BackupDocument(head, null, listOf(checkNotNull(db.documents().revision(saved.targetId))))
+                val plan = planOrganizationPhotoCopy(listOf(source), destination)
+                val original = plan.photos.single().targetPhoto
+                val directory = backupDirectoryForTest()
+                val staging = ImportStaging(directory, ::syncPrivateDirectory) { stage, final ->
+                    Os.rename(stage.path, final.path)
+                }
+                val received = staging.receive(photoBytes.inputStream(), original.id)
+                imports.confirm(received, original)
+                val media = mediaFile(original)
+                val backup = backupStore(db, imports,
+                    retirementQa = TrashPhotoRetirementQa.forFixture(context, TrashEditorAccess()))
+                val previousArchive = backup.exportToPrivateStage()
+                try {
+                    trashStore(db, guardTreeTrash = true).trash(
+                        mapOf(original.id to PhotoTrashLocation(null)), UUID.randomUUID(), 1)
+                    val selected = checkNotNull(db.photoTrash().find(original.id.name))
+                    val request = backup.prepareQaTrashPhotoRetirement(selected, UUID.randomUUID())
+                    val retirement = backup.commitQaTrashPhotoRetirement(request)
+                    val sameMedia = original.copy(id = PhotoId(UUID.randomUUID().toString()))
+                    val sameDocument = original.copy(mediaId = UUID.randomUUID())
+                    for (collision in listOf(sameMedia, sameDocument)) {
+                        val repository = DocumentRepository(RoomDocumentTransactions(db),
+                            PrivatePhotoStore(directory, ::syncPrivateDirectory, photo = collision) {
+                                error("Retired identity must not read an import source")
+                            }) { syncPrivateDirectory(directory) }
+                        assertTrue(runCatching { repository.open() }.exceptionOrNull() is DocumentConflict)
+                        assertTrue(runCatching {
+                            imports.confirm(ImportCandidate(collision.id, collision.sha256), collision)
+                        }.exceptionOrNull() is DocumentConflict)
+                        assertTrue(runCatching {
+                            imports.confirmReduced(ImportCandidate(collision.id, collision.sha256), collision,
+                                PhotoQuality.MEDIUM) { _, _ -> error("Retired photo must not start encoding") }
+                        }.exceptionOrNull() is DocumentConflict)
+                        assertNull(db.documents().head(collision.id.name))
+                        assertFalse(db.photoImports().exists(collision.id.name))
+                    }
+
+                    assertTrue(runCatching { previousArchive.inputStream().use { backup.restoreClean(it) } }
+                        .exceptionOrNull() is BackupTargetNotEmpty)
+                    val dangling = PortableBackupRestoreJournal(directory, ::syncPrivateDirectory,
+                        PortableBackupRestoreJournal.Mode.COPY)
+                    val uncertain = PortableBackupRestoreJournal.Attempt(UUID.randomUUID(), listOf(retirement.mediaProof()))
+                    dangling.reserve(uncertain)
+                    try {
+                        assertTrue(runCatching { backup.reconcileZip64CandidatePublication() }.isFailure)
+                        assertEquals(uncertain, dangling.read())
+                        assertArrayEquals(photoBytes, media.readBytes())
+                    } finally {
+                        dangling.finish(uncertain)
+                    }
+
+                    var mediaWrites = 0
+                    var fileDiscards = 0
+                    val copying = copyStore(db, beforeMedia = { mediaWrites++ }, afterDiscard = { fileDiscards++ },
+                        guardTreeTrash = true)
+                    assertTrue(runCatching { copying.reserve(plan.intent) }.exceptionOrNull() is PhotoCopyConflict)
+                    assertFalse(db.photoCopies().hasPending())
+                    // Model an old queued reservation which predates the new preflight.
+                    RoomDocumentTransactions(db).write {
+                        db.photoCopies().reserve(PhotoCopyOperationRow(plan.intent.operationId.toString(),
+                            OrganizationPhotoCopyIntentCodec.encode(plan.intent), null))
+                    }
+                    assertTrue(runCatching { copying.resume(plan.intent.operationId) }.exceptionOrNull() is PhotoCopyConflict)
+                    assertEquals(PhotoCopyCancellation.CANCELLED, copying.cancel(plan.intent.operationId))
+                    assertFalse(db.photoCopies().hasPending())
+                    assertEquals(0, mediaWrites)
+                    assertEquals(0, fileDiscards)
+                    assertArrayEquals(photoBytes, media.readBytes())
+                    assertEquals(retirement, db.trashPhotoRetirement().receipt(retirement.operationId))
+                    assertEquals(saved.snapshot, imports.open(live).snapshot)
+                    assertArrayEquals(photoBytes, imports.open(live).photoBytes)
+                } finally {
+                    check(previousArchive.delete())
+                }
+            }
+        }
+
+    @Test
+    fun isolatedRetirementAloneKeepsCleanRestoreAwayFromOldCanonicalFile() =
+        isolated(allowIsolatedM2Tablet = true) {
+            val id = PhotoId(UUID.randomUUID().toString())
+            val stored = seedV2Photo(id).snapshot.photo
+            val media = mediaFile(stored)
+            withDatabase { db ->
+                val (_, imports) = organizedImports(db, guardTreeTrash = true)
+                val backup = backupStore(db, imports,
+                    retirementQa = TrashPhotoRetirementQa.forFixture(context, TrashEditorAccess()))
+                val previous = backup.exportToPrivateStage()
+                try {
+                    trashStore(db, guardTreeTrash = true).trash(
+                        mapOf(id to PhotoTrashLocation(null)), UUID.randomUUID(), 1)
+                    val prepared = backup.prepareQaTrashPhotoRetirement(
+                        checkNotNull(db.photoTrash().find(id.name)), UUID.randomUUID())
+                    val retirement = backup.commitQaTrashPhotoRetirement(prepared)
+                    assertTrue(db.documents().confirmedPhotoIds().isEmpty())
+                    assertTrue(db.organization().nodes().isEmpty())
+                    assertTrue(db.photoTrash().all().isEmpty())
+                    assertFalse(db.photoCopies().hasPending())
+                    assertTrue(db.backupCatalog().hasNonSyntheticWork())
+                    assertTrue(runCatching { previous.inputStream().use { backup.restoreClean(it) } }
+                        .exceptionOrNull() is BackupTargetNotEmpty)
+                    assertEquals(retirement, db.trashPhotoRetirement().receipt(retirement.operationId))
+                    assertArrayEquals(photoBytes, media.readBytes())
+                } finally {
+                    check(previous.delete())
+                }
+            }
+        }
+
+    @Test
     fun isolatedTrashMediaCleanupRejectsReplacementAndResumesAfterUnlink() =
         isolated(allowIsolatedM2Tablet = true) {
             val photo = PhotoId(UUID.randomUUID().toString())

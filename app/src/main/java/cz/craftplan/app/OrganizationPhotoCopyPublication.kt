@@ -34,7 +34,7 @@ internal interface PhotoCopyWriter {
     suspend fun receipt(operationId: UUID): PhotoCopyReceipt?
     suspend fun acceptsDestination(id: String): Boolean
     suspend fun sourceIsUnchanged(source: BackupDocument, photo: StoredPhoto): Boolean
-    suspend fun targetIsUnused(id: String): Boolean
+    suspend fun targetIsUnused(photo: StoredPhoto): Boolean
     suspend fun insertCopy(target: BackupDocument, photo: StoredPhoto)
     suspend fun insertReceipt(receipt: PhotoCopyReceipt)
 }
@@ -68,7 +68,7 @@ internal class OrganizationPhotoCopyPublication(
                     for (copy in copies) {
                         context.ensureActive()
                         if (!sourceIsUnchanged(copy.source, copy.sourcePhoto) ||
-                            !targetIsUnused(copy.target.head.documentId)) throw PhotoCopyConflict()
+                            !targetIsUnused(copy.targetPhoto)) throw PhotoCopyConflict()
                     }
                     for (copy in copies) {
                         context.ensureActive()

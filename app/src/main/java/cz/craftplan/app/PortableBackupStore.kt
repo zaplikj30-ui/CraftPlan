@@ -101,7 +101,7 @@ internal class PortableBackupStore(
         scratchDirectory(), syncDirectory, PortableBackupRestoreJournal.Mode.COPY)
 
     private suspend fun DocumentDao.isCopyDocumentClaimed(id: String): Boolean =
-        photoDao.exists(id) || head(id) != null || hasRevisions(id) ||
+        transactions.isRetiredPhotoIdentity(id) || photoDao.exists(id) || head(id) != null || hasRevisions(id) ||
             organizationDao.placement(id) != null || trashDao.find(id) != null ||
             copyDao.originExists(id) || copyDao.refersToSourcePhoto(id)
 
@@ -551,6 +551,9 @@ internal class PortableBackupStore(
                     }
                     val records = files.map { (photo, file) ->
                         context.ensureActive()
+                        if (transactions.isRetiredPhotoIdentity(photo.id.documentId, photo.mediaId)) {
+                            throw BackupCopyTargetChanged()
+                        }
                         val name = photo.mediaFileName()
                         if (!Files.notExists(File(directory, name).toPath(), NOFOLLOW_LINKS)) throw BackupCopyTargetChanged()
                         PortableBackupRestoreJournal.mediaForStage(name, photo.size, file)

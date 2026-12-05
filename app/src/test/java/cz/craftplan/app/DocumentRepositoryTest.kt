@@ -284,6 +284,14 @@ internal class TestDocumentTransactions : DocumentTransactions, DocumentDao {
     var failPublish = false
     var beforeWrite: (suspend () -> Unit)? = null
 
+    var retiredPhotoIds = emptySet<String>()
+    var retiredMediaIds = emptySet<UUID>()
+
+    override suspend fun hasRetiredPhotos(): Boolean = retiredPhotoIds.isNotEmpty() || retiredMediaIds.isNotEmpty()
+
+    override suspend fun isRetiredPhotoIdentity(documentId: String, mediaId: UUID?): Boolean =
+        documentId in retiredPhotoIds || (mediaId != null && mediaId in retiredMediaIds)
+
     override suspend fun <T> read(block: suspend DocumentDao.() -> T): T {
         transactionAccesses++
         return block(this)

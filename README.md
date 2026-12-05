@@ -4,6 +4,14 @@
 
 **[Mapa závazků a dalších kroků M2–M5](docs/CRAFTPLAN_MAPA_ZAVAZKU.md)** propojuje hlavní plán, katalog požadavků, schválené UX a skutečné ověření. Je to rozcestník, nikoli nový rozsah vývoje.
 
+### M2: ochrana vyřazené fotografie při navazujícím zápisu (jen ověřená izolovaná QA)
+
+**PASS 5. 12. 2026: 105 cílených JVM testů bez chyb, selhání nebo přeskočení; 6/6 testů na fyzickém SM-X936B (3,056 s).** Test v živé Room odmítl opakovanou identitu dokumentu i samého média u otevření editoru, plného a zpracovaného importu. Galerie odmítla deterministický vyřazený cíl před uložením nové rezervace; přidaná stará rezervace nepublikovala a při stornu neotevřela ani neodstranila vyřazený soubor. Při nejasném žurnálu kopie s vyřazeným ID soubor i žurnál zůstaly. Původní záloha nešla přímo obnovit ani do prostoru, kde ze všech nesyntetických dat zůstal jen doklad o vyřazení a jeho čekající původní soubor. Aktivní cvičná fotografie se znovu otevřela s původními bajty a revizí.
+
+Společný dotaz čte doklad z téže Room databáze; rozhodnutí činí skutečný `IMMEDIATE` writer před finálním zápisem souboru, u Galerie i před vytvořením rezervace. Nezávislá statická kontrola odhalila možnost uváznutí staré rezervace; opraveno předběžnou kontrolou a stornem bez zásahu do vyřazených souborů. ROZ-44 kontroluje zamýšlený dokument i média před rezervací žurnálu a přejmenováním. Starý žurnál bez media UUID dokládá při obnově pouze ID dokumentu a kanonickou cestu; ochrana před novým konfliktem stojí na kontrole před jeho vytvořením a zákazu vyřazení při otevřeném žurnálu. Speciálně vyvolaná kolize náhodného cíle v ROZ-44 a smíšené staré rezervace **NOT RUN**.
+
+QA APK `6b1b677846bdbde7e6c446f4aa4bb69b8c25a56ce08ebb8b90cdb056b70c3d57`, testovací runner `4e1ad2823a62bcc66343ff599aea07f90533a7ca84684f475972fd1add5f8cc9`. Běžná verze na tabletu beze změny. Tato změna nepřidává tlačítko trvalého výmazu ani automatické mazání. Další krok je promítnout výběr do testovacího dialogu a ověřit transakční vyřazení smíšené skupiny při přerušení. Povolení zápisu pro reálné zakázky nebo release z testu neplyne.
+
 ### M2: přesný náhled smíšeného výběru před nevratnou akcí Koše (jen čtení)
 
 **PASS 5. 12. 2026: 83 cílených JVM testů bez chyb, selhání či přeskočení; 13 testů náhledu Koše, z toho pět nových.** Náhled odlišuje zvolené zakázky/složky, jejich skutečné součásti, nadřazený kontext mimo výmaz, samostatné fotografie ponechané v Koši i fotografie již přesunuté do „Obnovené z koše“. Překrývající se výslovný výběr se nezapočítá dvakrát, změna pouhého pořadí je neškodná. Změna vybraných položek, revize, umístění, kontextu nebo samostatně vyřazeného obsahu starý náhled zneplatní; chráněný odkaz jej odmítne.

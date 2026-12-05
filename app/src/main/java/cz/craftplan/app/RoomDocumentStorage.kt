@@ -127,6 +127,11 @@ internal class RoomDocumentTransactions(private val database: DocumentDatabase) 
     suspend fun <T> readTrashRetirement(block: suspend TrashPhotoRetirementDao.() -> T): T =
         read { block(database.trashPhotoRetirement()) }
 
+    override suspend fun hasRetiredPhotos(): Boolean = database.trashPhotoRetirement().hasAnyRetirement()
+
+    override suspend fun isRetiredPhotoIdentity(documentId: String, mediaId: UUID?): Boolean =
+        database.trashPhotoRetirement().hasRetiredIdentity(documentId, mediaId?.toString())
+
     override suspend fun <T> read(block: suspend DocumentDao.() -> T): T =
         database.useReaderConnection { connection ->
             connection.withTransaction(DEFERRED) { block(database.documents()) }
