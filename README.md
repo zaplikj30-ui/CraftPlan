@@ -4,6 +4,8 @@
 
 **[Mapa závazků a dalších kroků M2–M5](docs/CRAFTPLAN_MAPA_ZAVAZKU.md)** propojuje hlavní plán, katalog požadavků, schválené UX a skutečné ověření. Je to rozcestník, nikoli nový rozsah vývoje.
 
+**Podepsaný přechod M1 → M2 v emulátoru, PASS:** [GitHub Actions 47562811895](https://github.com/zaplikj30-ui/CraftPlan/actions/runs/47562811895), zdroj `44727f3c3cff7aba6ee20b8608b61b58855d57c7`. Emulátor Android 15 (SELinux Enforcing) přijal aktualizaci běžné identity `cz.craftplan.app` z původního podepsaného APK M1 266 (`versionCode 1266`) na interní M2 `1267` se stejným podpisem, bez odinstalace nebo vymazání dat. Cvičný prostor napsal skutečný kód M1 a zkušební postup jej vložil do čistého podepsaného M1 **před** aktualizací. Po spuštění M2 se zobrazila hlavní nabídka a přechod databáze 2 → 17 zachoval obě fotografie, čtyři revize, jejich identity, bajty, přesné kóty 1/3 palce a 605 mm i nezařazené umístění. Log potvrdil `CRAFTPLAN_SIGNED_UPGRADE_1267_VERIFIED`. APK nebylo publikováno a GitHub odstranil pracovní soubory. **NOT RUN:** tento běžný podpis na fyzickém zařízení a aktivace nových operací záloh; běžná instalace na telefonu ani tabletu se nezměnila.
+
 ### M2: ochrana při startu po přerušené obnově
 
 V oddělené standardní zkoušce čekají zobrazení editoru, první kontrola katalogu a obnovení čekajícího výsledku fotoaparátu na kontrolu žurnálů čisté obnovy i importu kopie. Běžná instalace tuto větev obnovy ještě nepoužívá. Přijetí z druhého okna je svázáno s životností prvního pracovního ViewModelu, ne pouze s tím, zda je jeho okno vidět. Doklad výsledku není náhrada kontroly žurnálu.
