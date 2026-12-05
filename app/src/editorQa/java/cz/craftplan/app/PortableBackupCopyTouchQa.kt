@@ -92,7 +92,7 @@ internal suspend fun exerciseWideBackupCopyTouch(
             }
         }
         val automation = inst.uiAutomation
-        fun findNode(text: String, picker: Boolean = false): AccessibilityNodeInfo {
+        fun findNode(text: String, picker: Boolean = false, enabled: Boolean = false): AccessibilityNodeInfo {
             val deadline = SystemClock.uptimeMillis() + 15_000
             var lastPackage: String? = null
             while (SystemClock.uptimeMillis() < deadline) {
@@ -110,7 +110,8 @@ internal suspend fun exerciseWideBackupCopyTouch(
                     while (nodes.isNotEmpty()) {
                         val node = nodes.removeFirst()
                         val match = node.text?.toString() == text || node.contentDescription?.toString() == text
-                        if (match && node.isVisibleToUser && node.packageName?.toString() == pkg) {
+                        if (match && node.isVisibleToUser && node.packageName?.toString() == pkg &&
+                            (!enabled || node.isEnabled)) {
                             if (!Rect().also(node::getBoundsInScreen).isEmpty) return node
                         }
                         for (i in 0 until node.childCount) node.getChild(i)?.let(nodes::add)
@@ -189,7 +190,8 @@ internal suspend fun exerciseWideBackupCopyTouch(
         if (expectedRestoreNotice != null) {
             check(archive != null && restartedWithCommit == null)
             suspend fun restoreFromVisibleDialog(notice: Int, before: suspend () -> Unit) {
-                tapLabel(R.string.backup_restore)
+                val restore = findNode(app.getString(R.string.backup_restore), enabled = true)
+                tap(Rect().also(restore::getBoundsInScreen))
                 selectExactPickerRow()
                 find(app.getString(R.string.backup_restore_confirmation_title))
                 if (expectedWithoutTrash) find(app.getString(R.string.backup_trash_restore_caveat))
@@ -197,6 +199,10 @@ internal suspend fun exerciseWideBackupCopyTouch(
                 tapLabel(R.string.backup_restore_now)
                 find(app.getString(notice))
                 checkCopied()
+                if (app.standardBackupTrialEnabled() &&
+                    (notice == R.string.backup_restored || notice == R.string.backup_restored_without_trash)) {
+                    tapLabel(R.string.backup_direct_restore_acknowledge)
+                }
             }
             restoreFromVisibleDialog(expectedRestoreNotice, beforeRestore)
             // Both actions use the same onscreen dialog and exact same ZIP.

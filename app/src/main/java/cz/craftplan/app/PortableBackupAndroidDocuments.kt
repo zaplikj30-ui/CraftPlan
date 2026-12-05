@@ -23,6 +23,7 @@ internal class BackupShareProvider : FileProvider()
 internal class PortableBackupAndroidDocuments(private val context: Context) {
     private val resolver: ContentResolver get() = context.contentResolver
     internal val canUseOrganizationTrashCandidate: Boolean get() = context.portableBackupTrialEnabled()
+    internal val canRecordDirectRestoreOutcome: Boolean get() = context.standardBackupTrialEnabled()
 
     /** [createdDocument] comes ONLY from the user's CreateDocument result. */
     suspend fun saveNewDocument(privateZip: File, createdDocument: Uri): BackupHandoffReceipt =
@@ -62,9 +63,12 @@ internal class PortableBackupAndroidDocuments(private val context: Context) {
 
     internal suspend fun restoreOrganizationTrashCandidateFromDocument(
         store: PortableBackupStore, selectedDocument: Uri, control: PortableBackupRestoreControl,
+        recordOutcome: Boolean = false,
     ): BackupCut {
-        check(canUseOrganizationTrashCandidate)
-        return readSelectedDocument(selectedDocument, control) { store.restoreOrganizationTrashCandidateFromDocument(control, openSource = it) }
+        check(canUseOrganizationTrashCandidate && (!recordOutcome || canRecordDirectRestoreOutcome))
+        return readSelectedDocument(selectedDocument, control) {
+            store.restoreOrganizationTrashCandidateFromDocument(control, recordOutcome = recordOutcome, openSource = it)
+        }
     }
 
     /** Returns the private staged handle on the caller's IO dispatcher, so

@@ -4,7 +4,15 @@
 
 **[Mapa závazků a dalších kroků M2–M5](docs/CRAFTPLAN_MAPA_ZAVAZKU.md)** propojuje hlavní plán, katalog požadavků, schválené UX a skutečné ověření. Je to rozcestník, nikoli nový rozsah vývoje.
 
-### M2: trvalý doklad přímé obnovy, zatím bez zapojení nabídky
+### M2: výsledek přímé obnovy v nabídce Zálohování
+
+Pouze oddělený balíček `m2standardqa` v Zálohování načte trvalý výsledek po kontrole žurnálu. Zobrazí ověřený dokončený nebo nedokončený pokus, bez automatického přehrání obnovy. Při nejasném dokladu nabídne ověření znovu a netvrdí úspěch. Při nejistotě samotného úložiště platí stávající ochrana před dalším zápisem. Z nabídky lze odejít i s nepřečteným výsledkem; až do potvrzení přesného pokusu se nepovolí další přímá obnova. Tlačítko **Rozumím výsledku obnovy** odloží pouze místní výsledek, ne fotky, zakázky nebo samotnou zálohu.
+
+**PASS 5. 12. 2026: 84/84 cílených strict offline JVM testů a 2/2 fyzická ověření po dvou řízených ukončeních procesu na SM-X936B (1,894 s / 1,771 s).** Test vykreslil produkční dialog nad obnoveným syntetickým úložištěm a ověřil odpovídající text, možnost zavřít dialog, uzamčení další obnovy do potvrzení a skutečný dotyk na tlačítko. Po potvrzení doklad zmizel, obnovená fotka i revize zůstaly přesné a nedošlo k duplicitě. Po přerušení před dokončením šel stejný archiv následně úspěšně obnovit. Test nepoužíval výběr původního souboru v systémové nabídce. Otisk APK `86d1cd40035719500f3bfb9257816f9d3ce75f85119ea2accc69316713af08e8`; ostatní instalace nezměněny.
+
+Import kopie, klasická obnova a jiné instalace nemění chování. Tato změna neotevírá bránu pro běžnou aktivaci. Ještě patří cílená nezávislá kontrola nového příjmu a potvrzení, ověření pomalého systémového zdroje a zbývající brány M2.
+
+### M2: trvalý doklad přímé obnovy (ověření datové vrstvy)
 
 Nedestruktivní změna Room 15 → 16 přidává pouze tabulku místních dokladů. Při výslovném použití kandidátní cesty se po validaci založí jeden nepřečtený pokus s vlastním UUID, ID archivu a ID snímku. Úspěch se potvrzuje v téže transakci jako data, přes DAO ze stejné instance Room. Pokud pokus přerušil pád před potvrzením, zůstane nepotvrzený, a to i u archivu bez médií. Čtení i potvrzení dokladu se dělá až po bezpečné kontrole žurnálu; poškozený nebo nesouvisející stav se nepřijme. Potvrdit lze jen shodný pokus. Nezapisuje se nic do záložního formátu a nedochází k automatickému opakování obnovy. Pro běžnou klasickou cestu a import kopie se nová možnost nepoužívá.
 
@@ -12,7 +20,7 @@ Nedestruktivní změna Room 15 → 16 přidává pouze tabulku místních doklad
 
 **PASS na SM-X936B: 4/4 ověření Androidu v oddělené `m2standardqa`**. Migrovaná skutečná databáze v15 uchovala bajty fotky, revizi i přesnou kótu a nový doklad byl prázdný (0,143 s). Archiv zakázky bez médií: přerušení před a po potvrzení rozlišilo nedokončený a dokončený pokus, bez cizího potvrzení a bez opětovného čtení před potvrzením (0,508 s). Dvě skutečná ukončení procesu těsně před potvrzením a po potvrzení, ale před odpovědí, doložila po restartu správná ID archivu a stav i přesná média bez duplikátu; kontrola 0,231 s a 0,092 s. Otisk APK `2bee5f8307a39b63cdbe28ee749d309adb0a474a01236d19f38a62a07649a626`; běžné a zátěžové APK beze změny. Schéma Room potvrzuje nezměněné původní tabulky.
 
-Zapojení textu a potvrzení v nabídce Zálohování následuje. Do té doby se tato cesta spouští jen v cíleném testu; nejde o zapnutí funkce v běžné verzi.
+Výše je popsáno následné zapojení výsledku v oddělené zkoušce; nejde o zapnutí v běžné verzi.
 
 ### M2: důkaz výsledku přímé čisté obnovy po restartu
 

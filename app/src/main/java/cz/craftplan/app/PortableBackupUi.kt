@@ -183,6 +183,7 @@ internal class PortableBackupUiState(
                 busy = false
                 operationEnded(true)
                 checkPreviousCopy()
+                checkPreviousDirectRestore()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -190,6 +191,60 @@ internal class PortableBackupUiState(
             } finally {
                 recoveryRetrying = false
             }
+        }
+    }
+
+    val hasDirectRestoreReceipt: Boolean get() = wideCandidate && documents.canRecordDirectRestoreOutcome
+    var directRestoreResult by mutableStateOf<BackupDirectRestoreReceipt?>(null)
+        private set
+    var directRestoreChecking by mutableStateOf(false)
+        private set
+    private var directRestoreChecked by mutableStateOf(false)
+    val canOpenDirectRestore: Boolean
+        get() = !hasDirectRestoreReceipt || (directRestoreChecked && !directRestoreChecking && directRestoreResult == null)
+
+    fun openDirectRestorePicker(): Boolean = canOpenDirectRestore && openPicker()
+
+    fun checkPreviousDirectRestore() = updateDirectRestoreResult(acknowledge = null)
+
+    fun acknowledgePreviousDirectRestore() {
+        val expected = directRestoreResult ?: return
+        updateDirectRestoreResult(acknowledge = expected)
+    }
+
+    private fun updateDirectRestoreResult(acknowledge: BackupDirectRestoreReceipt?) {
+        if (!hasDirectRestoreReceipt || directRestoreChecking || busy || pickerOpen || recoveryBlocked) return
+        directRestoreChecking = true
+        directRestoreChecked = false
+        scope.launch {
+            try {
+                directRestoreResult = withContext(Dispatchers.IO) {
+                    checkNotNull(startupGate()).duringRestore {
+                        val store = backupStore()
+                        if (acknowledge != null) {
+                            store.acknowledgeDirectRestore(acknowledge)
+                            null
+                        } else store.directRestoreResult()
+                    }
+                }
+                directRestoreChecked = true
+                if (acknowledge != null || notice == R.string.backup_direct_restore_check_failed ||
+                    (directRestoreResult?.committed == 1 && notice == R.string.backup_restore_uncertain)) {
+                    notice = null
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: BackupDirectRestoreNeedsReview) {
+                // A stale or damaged receipt is not a storage recovery success.
+                directRestoreResult = null
+                notice = R.string.backup_direct_restore_check_failed
+            } catch (_: Exception) {
+                directRestoreResult = null
+                // Keep the original write safety stop if journal or storage
+                // could not be reconciled, rather than importing a second time.
+                recoveryBlocked = true
+                busy = true
+            } finally { directRestoreChecking = false }
         }
     }
 
@@ -357,8 +412,10 @@ internal class PortableBackupUiState(
     }
 
     fun restoreSelected(uri: Uri) {
+        if (!canOpenDirectRestore) return
         val control = PortableBackupRestoreControl()
-        start(R.string.backup_working_restore, refresh = true, control = control) {
+        start(R.string.backup_working_restore, refresh = true, control = control,
+            checkDirectOutcome = hasDirectRestoreReceipt) {
             if (wideCandidate) {
                 val startup = withContext(Dispatchers.IO) { checkNotNull(startupGate()) }
                 startup.duringRestore { restoreSelectedDocument(uri, control) }
@@ -375,12 +432,14 @@ internal class PortableBackupUiState(
             openedStore = store
             control.checkpoint()
             val cut = if (documents.canUseOrganizationTrashCandidate && wideCandidate)
-                documents.restoreOrganizationTrashCandidateFromDocument(store, uri, control)
+                documents.restoreOrganizationTrashCandidateFromDocument(store, uri, control,
+                    recordOutcome = hasDirectRestoreReceipt)
             else if (wideCandidate) documents.restoreZip64CandidateFromDocument(store, uri, control)
                 else documents.restoreFromDocument(store, uri, control)
             restored = true
             releasePrivateStage()
-            notice = if (cut.includesTrash) R.string.backup_restored else R.string.backup_restored_without_trash
+            notice = if (hasDirectRestoreReceipt) null else if (cut.includesTrash)
+                R.string.backup_restored else R.string.backup_restored_without_trash
         } finally {
             // The user can otherwise leave this dialog after a live-process
             // write failure and create unrelated work before restart repair.
@@ -420,9 +479,9 @@ internal class PortableBackupUiState(
 
     private fun start(
         working: Int, refresh: Boolean = false, control: PortableBackupRestoreControl? = null,
-        action: suspend () -> Unit,
+        checkDirectOutcome: Boolean = false, action: suspend () -> Unit,
     ) {
-        if (busy || pickerOpen || recoveryBlocked || !mayStart()) {
+        if (busy || pickerOpen || directRestoreChecking || recoveryBlocked || !mayStart()) {
             notice = R.string.backup_workspace_busy
             return
         }
@@ -448,6 +507,7 @@ internal class PortableBackupUiState(
                     is BackupSourceNeedsReview -> R.string.backup_pending_photos
                     is BackupTrashSelectionConflict -> R.string.backup_trash_conflict
                     is BackupPublicationUncertain -> R.string.backup_restore_uncertain
+                    is BackupDirectRestoreNeedsReview -> R.string.backup_direct_restore_check_failed
                     is BackupCopyAttemptNeedsReview, is BackupCopyRecoveryFailed -> R.string.backup_import_copy_needs_review
                     is BackupArchiveTooLarge -> R.string.backup_archive_too_large
                     is InvalidPortableBackup, is ImportValidationFailure -> R.string.backup_archive_invalid
@@ -466,7 +526,10 @@ internal class PortableBackupUiState(
                 // Keep the existing command-side busy guards active even before
                 // Compose has hidden stale controls after a rejected recovery.
                 busy = recoveryBlocked
-                if (!recoveryBlocked) operationEnded(refresh)
+                if (!recoveryBlocked) {
+                    operationEnded(refresh)
+                    if (checkDirectOutcome) checkPreviousDirectRestore()
+                }
             }
         }
     }
@@ -486,7 +549,10 @@ internal fun PortableBackupDialog(state: PortableBackupUiState, onDismiss: () ->
     }
     val copyOpen = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument(),
         onResult = state::prepareCopySelected)
-    LaunchedEffect(state) { state.checkPreviousCopy() }
+    LaunchedEffect(state) {
+        state.checkPreviousCopy()
+        state.checkPreviousDirectRestore()
+    }
     LaunchedEffect(state.chooser) {
         val intent = state.consumeChooser() ?: return@LaunchedEffect
         try {
@@ -508,7 +574,7 @@ internal fun PortableBackupDialog(state: PortableBackupUiState, onDismiss: () ->
         else -> state.notice
     }
     val interactive = !state.busy && !state.pickerOpen && !state.savingTrashChoice &&
-        !state.copyChecking && candidate == null && state.copyPreview == null
+        !state.copyChecking && !state.directRestoreChecking && candidate == null && state.copyPreview == null
     val chooserTitle = stringResource(R.string.backup_share)
     AlertDialog(
         onDismissRequest = ::dismiss,
@@ -517,6 +583,27 @@ internal fun PortableBackupDialog(state: PortableBackupUiState, onDismiss: () ->
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(stringResource(R.string.backup_test_scope))
                 Text(stringResource(R.string.backup_unencrypted_notice))
+                if (state.hasDirectRestoreReceipt) {
+                    val receipt = state.directRestoreResult
+                    if (receipt != null) {
+                        val message = when {
+                            receipt.committed == 0 -> R.string.backup_direct_restore_not_done
+                            receipt.includesTrash -> R.string.backup_restored
+                            else -> R.string.backup_restored_without_trash
+                        }
+                        Text(stringResource(message))
+                        TextButton(onClick = state::acknowledgePreviousDirectRestore, enabled = interactive) {
+                            Text(stringResource(R.string.backup_direct_restore_acknowledge))
+                        }
+                    } else if (!state.canOpenDirectRestore && !state.directRestoreChecking && !state.recoveryBlocked) {
+                        if (currentNotice == R.string.backup_direct_restore_check_failed) {
+                            Text(stringResource(R.string.backup_direct_restore_check_failed))
+                        }
+                        TextButton(onClick = state::checkPreviousDirectRestore, enabled = interactive) {
+                            Text(stringResource(R.string.backup_direct_restore_check))
+                        }
+                    }
+                }
                 if (state.hasTrashOption) {
                     val option = stringResource(R.string.backup_include_trash_option)
                     // One labelled switch: touching its text works as well as touching the thumb.
@@ -556,12 +643,14 @@ internal fun PortableBackupDialog(state: PortableBackupUiState, onDismiss: () ->
                     }
                 }
                 TextButton(onClick = {
-                    if (state.openPicker()) {
+                    if (state.openDirectRestorePicker()) {
                         try {
                             open.launch(arrayOf(PortableBackupAndroidDocuments.ZIP_MIME_TYPE, "application/x-zip-compressed"))
                         } catch (_: Exception) { state.reportPickerError() }
                     }
-                }, enabled = interactive) { Text(stringResource(R.string.backup_restore)) }
+                }, enabled = interactive && state.canOpenDirectRestore) {
+                    Text(stringResource(R.string.backup_restore))
+                }
                 if (state.hasCopyOption) {
                     val previous = state.copyResult
                     if (previous != null) {
@@ -587,7 +676,9 @@ internal fun PortableBackupDialog(state: PortableBackupUiState, onDismiss: () ->
                         }
                     }
                 }
-                currentNotice?.let { Text(stringResource(it)) }
+                currentNotice?.takeUnless { state.hasDirectRestoreReceipt &&
+                    it == R.string.backup_direct_restore_check_failed && !state.canOpenDirectRestore
+                }?.let { Text(stringResource(it)) }
                 if (phase == PortableBackupRestoreControl.Phase.PREPARING && progress?.validating == false &&
                     progress.receivedMiB > 0) {
                     Text(stringResource(R.string.backup_restore_received, progress.receivedMiB))

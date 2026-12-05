@@ -449,6 +449,10 @@
     <string name="backup_saved_verified">ZIP uložen a ověřen znovu přečtením.</string>
     <string name="backup_share_waiting">Příjemce a odeslání vybíráš v nabídce sdílení.</string>
     <string name="backup_restored">Záloha byla obnovena.</string>
+    <string name="backup_direct_restore_not_done">Předchozí přímá obnova se nedokončila. Záloha se nepoužila.</string>
+    <string name="backup_direct_restore_acknowledge">Rozumím výsledku obnovy</string>
+    <string name="backup_direct_restore_check">Ověřit výsledek obnovy znovu</string>
+    <string name="backup_direct_restore_check_failed">Výsledek předchozí obnovy se nepodařilo ověřit.</string>
     <string name="backup_picker_failed">Nepodařilo se otevřít nabídku souborů nebo sdílení.</string>
     <string name="backup_workspace_busy">Dokonči práci s právě otevřenou fotografií.</string>
     <string name="backup_working_prepare">Vytvářím a ověřuji zálohu…</string>

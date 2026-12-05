@@ -4553,7 +4553,11 @@ class StorageRuntimeQaTest {
     fun verifyStandardDirectRestoreWithReceiptAfterKill(): Unit =
         verifyDirectRestoreFixture(standard = true, receipt = true)
 
-    private fun verifyDirectRestoreFixture(standard: Boolean, receipt: Boolean = false): Unit = runBlocking {
+    @Test
+    fun verifyStandardDirectRestoreDialogAfterKill(): Unit =
+        verifyDirectRestoreFixture(standard = true, receipt = true, dialog = true)
+
+    private fun verifyDirectRestoreFixture(standard: Boolean, receipt: Boolean = false, dialog: Boolean = false): Unit = runBlocking {
         val (root, phase) = if (standard) standardDirectRestoreRoot(create = false, receipt = receipt)
             else candidateKillRoot(create = false)
         val instrumentation = InstrumentationRegistry.getInstrumentation()
@@ -4585,7 +4589,8 @@ class StorageRuntimeQaTest {
                     assertEquals(cut.backupId, result.backupId)
                     assertEquals(cut.snapshotCutId, result.snapshotCutId)
                     assertEquals(1, result.photos)
-                    backup.acknowledgeDirectRestore(result)
+                    if (dialog) checkRestartedDirectRestoreDialog(backup, confirmed = phase == "after")
+                    else backup.acknowledgeDirectRestore(result)
                     assertNull(backup.directRestoreResult())
                 }
                 if (phase == "before") {
