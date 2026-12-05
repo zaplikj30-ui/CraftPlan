@@ -83,6 +83,12 @@ internal interface PhotoCopyDao {
     @Query("SELECT EXISTS(SELECT 1 FROM photo_copy_origin WHERE targetId = :id)")
     suspend fun originExists(id: String): Boolean
 
+    @Query("SELECT EXISTS(SELECT 1 FROM photo_copy_origin WHERE sourceId = :id)")
+    suspend fun refersToSourcePhoto(id: String): Boolean
+
+    @Query("SELECT EXISTS(SELECT 1 FROM photo_copy_origin WHERE sourceRevision = :id)")
+    suspend fun refersToSourceRevision(id: String): Boolean
+
     @Insert
     suspend fun insertOrigin(row: PhotoCopyOriginRow)
 

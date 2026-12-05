@@ -23,7 +23,12 @@ import java.util.UUID
 internal class PortableBackupRestoreJournal(
     private val scratch: File,
     private val syncDirectory: (File) -> Unit,
+    private val mode: Mode = Mode.RESTORE,
 ) {
+    internal enum class Mode(val fileName: String, val magic: Int) {
+        RESTORE(FILE, 0x43505232), COPY(".copy-publication-v1", 0x43504331),
+    }
+
     internal data class Media(val canonicalName: String, val size: Int, val fileKey: String) {
         val documentId: String get() = canonicalName.substring(6, 42)
         val sha256: String get() = canonicalName.substring(43, 107)
@@ -38,7 +43,7 @@ internal class PortableBackupRestoreJournal(
         if (!Files.notExists(journal, NOFOLLOW_LINKS)) throw IOException("Unresolved restore journal")
         val body = ByteArrayOutputStream().also { bytes ->
             DataOutputStream(bytes).use { out ->
-                out.writeInt(MAGIC)
+                out.writeInt(mode.magic)
                 out.writeLong(attempt.id.mostSignificantBits)
                 out.writeLong(attempt.id.leastSignificantBits)
                 out.writeInt(attempt.media.size)
@@ -76,7 +81,7 @@ internal class PortableBackupRestoreJournal(
         val body = raw.copyOfRange(0, raw.size - DIGEST_BYTES)
         if (!MessageDigest.isEqual(digest(body), raw.copyOfRange(body.size, raw.size))) throw IOException("Restore journal digest")
         return DataInputStream(ByteArrayInputStream(body)).use { input ->
-            if (input.readInt() != MAGIC) throw IOException("Restore journal version")
+            if (input.readInt() != mode.magic) throw IOException("Restore journal version")
             val id = UUID(input.readLong(), input.readLong())
             val count = input.readInt()
             if (count !in 0..MAX_BACKUP_DOCUMENTS) throw IOException("Restore journal entry limit")
@@ -95,7 +100,8 @@ internal class PortableBackupRestoreJournal(
     }
 
     /** Under the same Room writer lock used for publishing, and only for a
-     * verified empty workspace. Validate *all* present names before unlinking.
+     * verified empty workspace or explicit proof that none of the copy targets
+     * are claimed. Validate *all* present names before unlinking.
      * An absent file allows idempotent retry after an interrupted cleanup. */
     fun discardUncommitted(expected: Attempt, destination: File) {
         if (read() != expected) throw IOException("Restore journal no longer matches")
@@ -138,7 +144,7 @@ internal class PortableBackupRestoreJournal(
 
     private fun path() = scratch.toPath().also {
         if (!Files.isDirectory(it, NOFOLLOW_LINKS)) throw IOException("Invalid restore journal directory")
-    }.resolve(FILE)
+    }.resolve(mode.fileName)
 
     private fun validate(attempt: Attempt) {
         val entries = attempt.media
@@ -154,7 +160,6 @@ internal class PortableBackupRestoreJournal(
 
     companion object {
         internal const val FILE = ".restore-publication-v1"
-        private const val MAGIC = 0x43505232
         private const val DIGEST_BYTES = 32
         private const val MAX_RECORD_BYTES = 448 * 1024
         fun mediaForStage(name: String, size: Int, stage: File): Media {

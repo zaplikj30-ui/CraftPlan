@@ -13,6 +13,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
+internal class BackupCopyTargetChanged : IOException("A generated copy identity already exists")
 internal class BackupTargetNotEmpty : IOException("Restore requires a clean workspace")
 internal class BackupSourceNeedsReview : IOException("Resolve pending photo work before exporting")
 internal class BackupPublicationUncertain(cause: Exception) : IOException("Restore result must be verified", cause)
@@ -35,11 +36,14 @@ internal class PortableBackupStore(
     private val candidateCheckpoint: (CandidatePublicationPoint) -> Unit = {},
     private val verifyPhoto: (StoredPhoto, ByteArray) -> Unit,
 ) {
+    private val copyPreparationOwner = Any()
+
     internal enum class CandidatePublicationPoint { AFTER_MEDIA_RENAME, AFTER_DATABASE_COMMIT }
 
     /** Candidate only. Process-wide scratch lease and the same IMMEDIATE writer
      * serialize this with publication. We never infer ownership from a name alone. */
     internal suspend fun reconcileZip64CandidatePublication() {
+        reconcileCopyCandidatePublication()
         val journal = PortableBackupRestoreJournal(scratchDirectory(), syncDirectory)
         transactions.write {
             val pending = journal.read() ?: return@write
@@ -52,21 +56,56 @@ internal class PortableBackupStore(
             // object belongs to a current document before dropping the journal.
             // This branch never unlinks a photo.
             if (pending.media.isEmpty()) throw IOException("Restore outcome needs verification")
-            for (record in pending.media) {
-                val catalog = photoDao.find(record.documentId) ?: throw IOException("Restore result lacks photo catalog")
-                val photo = SnapshotCodec.decode(catalog.metadata).photo
-                val head = head(record.documentId) ?: throw IOException("Restore result lacks document head")
-                val revision = head.revisionId?.let { revision(it) } ?: throw IOException("Restore result lacks revision")
-                if (photo.mediaFileName() != record.canonicalName || photo.size != record.size ||
-                    revision.documentId != record.documentId || revision.storageGeneration != head.storageGeneration ||
-                    sha256(revision.snapshot) != revision.snapshotDigest ||
-                    SnapshotCodec.decode(revision.snapshot).photo != photo ||
-                    !journal.matches(File(directory, record.canonicalName), record, requireFileKey = false)) {
-                    throw IOException("Restore result needs reconciliation")
-                }
-            }
+            for (record in pending.media) verifyPublishedMedia(journal, record)
             syncDirectory(directory)
             journal.finish(pending)
+        }
+    }
+
+    private suspend fun DocumentDao.verifyPublishedMedia(
+        journal: PortableBackupRestoreJournal, record: PortableBackupRestoreJournal.Media,
+    ) {
+        val catalog = photoDao.find(record.documentId) ?: throw IOException("Restore result lacks photo catalog")
+        val photo = SnapshotCodec.decode(catalog.metadata).photo
+        val head = head(record.documentId) ?: throw IOException("Restore result lacks document head")
+        val revision = head.revisionId?.let { revision(it) } ?: throw IOException("Restore result lacks revision")
+        if (photo.mediaFileName() != record.canonicalName || photo.size != record.size ||
+            revision.documentId != record.documentId || revision.storageGeneration != head.storageGeneration ||
+            sha256(revision.snapshot) != revision.snapshotDigest ||
+            SnapshotCodec.decode(revision.snapshot).photo != photo ||
+            !journal.matches(File(directory, record.canonicalName), record, requireFileKey = false)) {
+            throw IOException("Restore result needs reconciliation")
+        }
+    }
+
+    private fun copyJournal() = PortableBackupRestoreJournal(
+        scratchDirectory(), syncDirectory, PortableBackupRestoreJournal.Mode.COPY)
+
+    private suspend fun DocumentDao.isCopyDocumentClaimed(id: String): Boolean =
+        photoDao.exists(id) || head(id) != null || hasRevisions(id) ||
+            organizationDao.placement(id) != null || trashDao.find(id) != null ||
+            copyDao.originExists(id) || copyDao.refersToSourcePhoto(id)
+
+    /** Room commits all organization/media ownership rows in one transaction.
+     * With the startup gate closed, any mixed or inconsistent result is a
+     * recovery failure, not a license to remove a file. */
+    private suspend fun reconcileCopyCandidatePublication() {
+        val journal = copyJournal()
+        transactions.write {
+            val pending = journal.read() ?: return@write
+            if (pending.media.isEmpty() || !noRecoverableDrafts() || copyDao.hasPending()) {
+                throw IOException("Copy recovery needs review")
+            }
+            val claimed = pending.media.map { isCopyDocumentClaimed(it.documentId) }
+            when {
+                claimed.none { it } -> journal.discardUncommitted(pending, directory)
+                claimed.all { it } -> {
+                    for (record in pending.media) verifyPublishedMedia(journal, record)
+                    syncDirectory(directory)
+                    journal.finish(pending)
+                }
+                else -> throw IOException("Copy has only partially verified ownership")
+            }
         }
     }
 
@@ -191,7 +230,105 @@ internal class PortableBackupStore(
             verifyPhoto = verifyPhoto,
             control = control,
             checkpoint = { context.ensureActive() },
+            owner = copyPreparationOwner,
             openSource = openSource)
+    }
+
+    /** Isolated backend only. A future UI must use the process startup gate
+     * for the full confirmation/publication lifecycle, including error recovery. */
+    internal suspend fun publishZip64CopyCandidate(prepared: PortableBackupPreparedCopy): BackupCut {
+        prepared.requireOwner(copyPreparationOwner)
+        return prepared.consume { cut, files ->
+            reconcileZip64CandidatePublication()
+            val context = currentCoroutineContext()
+            val journal = copyJournal()
+            var pending: PortableBackupRestoreJournal.Attempt? = null
+            var bodyReachedCommit = false
+            try {
+                transactions.write {
+                    context.ensureActive()
+                    if (!noRecoverableDrafts() || copyDao.hasPending()) throw BackupSourceNeedsReview()
+                    if (journal.read() != null) throw IOException("Previous copy needs review")
+                    val newNodes = cut.nodes.mapTo(hashSetOf()) { it.id }
+                    val trash = trashDao.all()
+                    val newTrashNodes = cut.trashEntries.mapNotNullTo(hashSetOf()) { it.originalNodeId }
+                    val newTrashTokens = cut.trashEntries.mapTo(hashSetOf()) { it.token }
+                    if (organizationDao.nodes().any { it.id in newNodes || it.id in newTrashNodes } ||
+                        trash.any { it.originalNodeId in newNodes || it.originalNodeId in newTrashNodes ||
+                            it.token in newTrashTokens }) throw BackupCopyTargetChanged()
+                    for (doc in cut.documents) {
+                        context.ensureActive()
+                        if (isCopyDocumentClaimed(doc.head.documentId)) throw BackupCopyTargetChanged()
+                        if (doc.revisions.any {
+                                revision(it.revisionId) != null || operation(it.saveOperationId) != null ||
+                                    copyDao.refersToSourceRevision(it.revisionId)
+                            }) {
+                            throw BackupCopyTargetChanged()
+                        }
+                    }
+                    val records = files.map { (photo, file) ->
+                        context.ensureActive()
+                        val name = photo.mediaFileName()
+                        if (!Files.notExists(File(directory, name).toPath(), NOFOLLOW_LINKS)) throw BackupCopyTargetChanged()
+                        PortableBackupRestoreJournal.mediaForStage(name, photo.size, file)
+                    }
+                    val required = cut.documents.sumOf { it.revisions.sumOf { row -> row.snapshot.size.toLong() } } +
+                        16L * 1024 * 1024
+                    requireBackupSpace(required)
+                    if (records.isNotEmpty()) {
+                        val attempt = PortableBackupRestoreJournal.Attempt(UUID.randomUUID(), records)
+                        pending = attempt
+                        journal.reserve(attempt)
+                    }
+                    val photosById = files.keys.associateBy { it.id.name }
+                    val recordsByDocument = records.associateBy { it.documentId }
+                    val children = cut.nodes.groupBy(OrganizationNode::parentId)
+                    val queue = ArrayDeque(children[null].orEmpty())
+                    while (queue.isNotEmpty()) {
+                        context.ensureActive()
+                        val node = queue.removeFirst()
+                        organizationDao.insertNode(node)
+                        queue.addAll(children[node.id].orEmpty())
+                    }
+                    for (doc in cut.documents) {
+                        context.ensureActive()
+                        val photo = photosById.getValue(doc.head.documentId)
+                        val destination = File(directory, photo.mediaFileName())
+                        val stage = files.getValue(photo)
+                        if (!Files.notExists(destination.toPath(), NOFOLLOW_LINKS)) throw BackupCopyTargetChanged()
+                        rename(stage, destination)
+                        candidateCheckpoint(CandidatePublicationPoint.AFTER_MEDIA_RENAME)
+                        if (!journal.matches(destination, recordsByDocument.getValue(doc.head.documentId),
+                                requireFileKey = true)) throw IOException("Moved copy media cannot be verified")
+                        val catalog = SnapshotCodec.encode(DocumentSnapshot(emptyList(), true, photo))
+                        require(catalog.size <= MAX_IMPORT_CATALOG_BYTES)
+                        photoDao.insert(PhotoImportRow(doc.head.documentId, catalog))
+                        doc.revisions.asReversed().forEach { insertRevision(it) }
+                        insertHead(doc.head)
+                        doc.nodeId?.let { organizationDao.insertPlacement(PhotoPlacement(doc.head.documentId, it)) }
+                    }
+                    for (entry in cut.trashEntries) trashDao.save(entry)
+                    if (records.isNotEmpty()) {
+                        syncDirectory(directory)
+                        syncDirectory(files.values.first().parentFile!!)
+                    }
+                    context.ensureActive()
+                    bodyReachedCommit = true
+                }
+                candidateCheckpoint(CandidatePublicationPoint.AFTER_DATABASE_COMMIT)
+                pending?.let { attempt ->
+                    transactions.write {
+                        if (journal.read() != null) journal.finish(attempt)
+                        else for (record in attempt.media) verifyPublishedMedia(journal, record)
+                    }
+                }
+                cut
+            } catch (error: Exception) {
+                if (error is kotlinx.coroutines.CancellationException || (pending == null && !bodyReachedCommit)) throw error
+                throw BackupPublicationUncertain(error)
+            }
+        }
+
     }
 
     private suspend fun restoreClean(

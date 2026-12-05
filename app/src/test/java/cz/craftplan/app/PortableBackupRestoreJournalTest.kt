@@ -101,9 +101,24 @@ class PortableBackupRestoreJournalTest {
     }
 
     @Test
+    fun copyAndWholeRestoreUseSeparateJournalNamesAndFormats() {
+        val root = folder.newFolder()
+        val copy = PortableBackupRestoreJournal(root, ::syncJournalDir, PortableBackupRestoreJournal.Mode.COPY)
+        val restore = PortableBackupRestoreJournal(root, ::syncJournalDir)
+        copy.reserve(example())
+        assertNull(restore.read())
+        assertEquals(example(), copy.read())
+        val copyFile = File(root, PortableBackupRestoreJournal.Mode.COPY.fileName)
+        val restoreFile = File(root, PortableBackupRestoreJournal.FILE)
+        copyFile.copyTo(restoreFile)
+        assertThrows(IOException::class.java) { restore.read() }
+        assertEquals(example(), copy.read())
+    }
+
+    @Test
     fun failsBeforePublicationWhenJournalCannotBeSyncedAndRejectsUnsupportedEntries() {
         val root = folder.newFolder()
-        val journal = PortableBackupRestoreJournal(root) { throw IOException("test directory sync fault") }
+        val journal = PortableBackupRestoreJournal(root, { throw IOException("test directory sync fault") })
         val invalid = example().copy(media = listOf(PortableBackupRestoreJournal.Media("../unrelated.jpg", 1, "test-key")))
         assertThrows(IOException::class.java) { journal.reserve(invalid) }
         assertNull(journal.read())

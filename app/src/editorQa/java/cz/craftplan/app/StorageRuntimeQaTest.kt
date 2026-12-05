@@ -789,6 +789,94 @@ class StorageRuntimeQaTest {
     }
 
     @Test
+    fun copyPublicationRecoversBesideExistingRoomWork() = isolated(allowIsolatedM2Tablet = true) {
+        val existingId = PhotoId(UUID.randomUUID().toString())
+        val saved = seedV2Photo(existingId)
+        withDatabase { db ->
+            val (organization, imports) = organizedImports(db)
+            val customer = organization.create(UUID.randomUUID().toString(), OrganizationKind.CUSTOMER, null,
+                "Cvičný zákazník", "", "")
+            val job = organization.create(UUID.randomUUID().toString(), OrganizationKind.JOB, customer.id,
+                "Cvičná zakázka", "", "")
+            organization.moveConfirmedPhotos(mapOf(existingId to null), job.id)
+            val healthy = backupStore(db, imports)
+            val journal = PortableBackupRestoreJournal(backupDirectoryForTest(), ::syncPrivateDirectory,
+                PortableBackupRestoreJournal.Mode.COPY)
+            val zip = healthy.exportZip64CandidateToPrivateStage()
+            try {
+                healthy.prepareZip64CopyCandidate { zip.inputStream() }.use { prepared ->
+                    try {
+                        backupStore(db, imports).publishZip64CopyCandidate(prepared)
+                        fail("a different store must not publish the prepared copy")
+                    } catch (expected: IllegalStateException) {
+                        assertTrue(expected.message.orEmpty().contains("different workspace"))
+                    }
+                    assertEquals(listOf(existingId), imports.list().confirmed)
+                }
+                var freeBytes = Long.MAX_VALUE
+                val shortOnSpace = backupStore(db, imports, available = { freeBytes })
+                val pending = shortOnSpace.prepareZip64CopyCandidate { zip.inputStream() }
+                freeBytes = 0L
+                pending.use {
+                    try {
+                        shortOnSpace.publishZip64CopyCandidate(it)
+                        fail("space exhaustion during publication must not write")
+                    } catch (_: PhotoSpaceUnavailable) {
+                        assertNull(journal.read())
+                        assertEquals(listOf(existingId), imports.list().confirmed)
+                        assertEquals(2, organization.nodes().size)
+                    }
+                }
+                for (phase in PortableBackupStore.CandidatePublicationPoint.entries) {
+                    var faultCalled = false
+                    val faulted = backupStore(db, imports, publication = {
+                        if (phase == it) {
+                            faultCalled = true
+                            throw IOException("test copy interruption")
+                        }
+                    })
+                    try {
+                        faulted.publishZip64CopyCandidate(faulted.prepareZip64CopyCandidate { zip.inputStream() })
+                        fail("Expected ambiguous copy after known fault")
+                    } catch (expected: BackupPublicationUncertain) {
+                        assertEquals("test copy interruption", expected.cause?.message)
+                    }
+                    assertTrue(faultCalled)
+                    val record = checkNotNull(journal.read()).media.single()
+                    val copiedId = PhotoId(record.documentId)
+                    assertNotEquals(existingId, copiedId)
+                    val committed = phase == PortableBackupStore.CandidatePublicationPoint.AFTER_DATABASE_COMMIT
+                    assertEquals(committed, db.photoImports().exists(copiedId.name))
+                    healthy.reconcileZip64CandidatePublication()
+                    assertNull(journal.read())
+                    healthy.reconcileZip64CandidatePublication() // Repeated recovery must be a no-op.
+                    assertEquals(committed, File(backupDirectoryForTest(), record.canonicalName).isFile)
+                    val ids = imports.list().confirmed.toSet()
+                    assertEquals(if (committed) setOf(existingId, copiedId) else setOf(existingId), ids)
+                    assertEquals(if (committed) 4 else 2, organization.nodes().size)
+                    val original = imports.open(existingId)
+                    assertEquals(saved.version, original.version)
+                    assertEquals(saved.snapshot, original.snapshot)
+                    assertArrayEquals(photoBytes, original.photoBytes)
+                    assertEquals(job.id, organization.placement(existingId))
+                    if (committed) {
+                        val copied = imports.open(copiedId)
+                        assertArrayEquals(photoBytes, copied.photoBytes)
+                        assertEquals(saved.snapshot.dimensions.single().measurement,
+                            copied.snapshot.dimensions.single().measurement)
+                        assertNotEquals(saved.snapshot.dimensions.single().id, copied.snapshot.dimensions.single().id)
+                        val copiedJob = checkNotNull(organization.placement(copiedId))
+                        assertNotEquals(job.id, copiedJob)
+                        assertNotEquals(customer.id, db.organization().node(copiedJob)?.parentId)
+                    }
+                }
+            } finally {
+                check(zip.delete())
+            }
+        }
+    }
+
+    @Test
     fun candidateExportKeepsOneRoomCutDuringMoveAndRevision() = isolated(allowIsolatedM2Tablet = true) {
         val id = PhotoId(UUID.randomUUID().toString())
         val old = seedV2Photo(id)
@@ -1519,6 +1607,92 @@ class StorageRuntimeQaTest {
         }
     }
 
+    /** Copy crash checks require the same isolated physical device as clean restore QA. */
+    @Test
+    fun killCandidateCopyProducer(): Unit = runBlocking {
+        check(InstrumentationRegistry.getArguments().getString("craftplanCandidateCopyKillQa") == "true")
+        val (root, phase) = candidateKillRoot(create = true)
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val target = Fixture(inst.targetContext, inst.context, File(root, "target").apply { check(mkdir()) })
+        val id = PhotoId(UUID.randomUUID().toString())
+        val saved = target.seedV2Photo(id)
+        File(root, "expected").writeText(listOf(id.name, saved.targetId).joinToString("\n"))
+        syncPrivateDirectory(root)
+        target.withDatabase { db ->
+            val (_, imports) = target.organizedImports(db)
+            val backup = target.backupStore(db, imports, publication = { point ->
+                val expected = if (phase == "before") PortableBackupStore.CandidatePublicationPoint.AFTER_MEDIA_RENAME
+                    else PortableBackupStore.CandidatePublicationPoint.AFTER_DATABASE_COMMIT
+                if (point == expected) {
+                    checkNotNull(PortableBackupRestoreJournal(target.backupDirectoryForTest(),
+                        ::syncPrivateDirectory, PortableBackupRestoreJournal.Mode.COPY).read())
+                    File(root, "kill-ready").outputStream().use { out ->
+                        out.write("$phase ${android.os.Process.myPid()}".toByteArray())
+                        out.fd.sync()
+                    }
+                    syncPrivateDirectory(root)
+                    android.os.Process.killProcess(android.os.Process.myPid())
+                    Thread.sleep(2_000)
+                    error("Process kill did not terminate the isolated test runner")
+                }
+            })
+            val zip = backup.exportZip64CandidateToPrivateStage()
+            check(zip.renameTo(File(root, "fixture.zip")))
+            backup.publishZip64CopyCandidate(backup.prepareZip64CopyCandidate { File(root, "fixture.zip").inputStream() })
+        }
+        error("Copy did not reach the crash checkpoint")
+    }
+
+    @Test
+    fun verifyCandidateCopyAfterKill(): Unit = runBlocking {
+        check(InstrumentationRegistry.getArguments().getString("craftplanCandidateCopyKillQa") == "true")
+        val (root, phase) = candidateKillRoot(create = false)
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val target = Fixture(inst.targetContext, inst.context, File(root, "target"))
+        try {
+            val (writtenPhase, previousPid) = File(root, "kill-ready").readText().split(" ")
+            assertEquals(phase, writtenPhase)
+            assertNotEquals(previousPid.toInt(), android.os.Process.myPid())
+            val (originalId, originalRevision) = File(root, "expected").readLines()
+            val old = PhotoId(originalId)
+            val archive = File(root, "fixture.zip")
+            val archiveHash = sha256(archive.readBytes())
+            val journal = PortableBackupRestoreJournal(target.backupDirectoryForTest(),
+                ::syncPrivateDirectory, PortableBackupRestoreJournal.Mode.COPY)
+            val record = checkNotNull(journal.read()).media.single()
+            val copy = PhotoId(record.documentId)
+            assertNotEquals(old, copy)
+            val copyFile = File(target.backupDirectoryForTest(), record.canonicalName)
+            assertTrue(copyFile.isFile)
+            val committed = phase == "after"
+            target.withDatabase { db ->
+                val (_, imports) = target.organizedImports(db)
+                val backup = target.backupStore(db, imports)
+                assertEquals(committed, db.photoImports().exists(copy.name))
+                PortableBackupStartup { backup.reconcileZip64CandidatePublication() }.ensureReady()
+                assertNull(journal.read())
+                assertEquals(committed, copyFile.isFile)
+                assertEquals(if (committed) setOf(old, copy) else setOf(old), imports.list().confirmed.toSet())
+                val original = imports.open(old)
+                assertEquals(originalRevision, original.version.revisionId)
+                assertEquals(record.sha256, sha256(original.photoBytes))
+                if (committed) {
+                    val reopened = imports.open(copy)
+                    assertArrayEquals(original.photoBytes, reopened.photoBytes)
+                    assertEquals(original.snapshot.dimensions.single().measurement,
+                        reopened.snapshot.dimensions.single().measurement)
+                    assertNotEquals(original.snapshot.dimensions.single().id, reopened.snapshot.dimensions.single().id)
+                }
+                backup.reconcileZip64CandidatePublication()
+                assertNull(journal.read())
+            }
+            assertEquals(archiveHash, sha256(archive.readBytes()))
+            println("CRAFTPLAN_COPY_KILL_OK phase=$phase producer=$previousPid verifier=${android.os.Process.myPid()}")
+        } finally {
+            check(root.deleteRecursively())
+        }
+    }
+
     private fun candidateKillRoot(create: Boolean): Pair<File, String> {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
@@ -1745,6 +1919,8 @@ class StorageRuntimeQaTest {
             Files.createTempFile(directory.toPath(), "wide-source-", ".zip").toFile()
 
         fun restoreJournal() = PortableBackupRestoreJournal(directory, ::syncPrivateDirectory)
+
+        fun backupDirectoryForTest(): File = directory
 
         fun newBackupTarget(): Fixture = Fixture(context, testContext,
             Files.createTempDirectory(directory.toPath(), "backup-target-").toFile())

@@ -31,8 +31,13 @@ internal class PortableBackupPreparedCopy private constructor(
     private val plan: PortableBackupCopyPlan,
     private val media: Map<UUID, File>,
     val preview: PortableBackupCopyPreview,
+    private val owner: Any?,
 ) : Closeable {
     private val claimed = AtomicBoolean(false)
+
+    internal fun requireOwner(expected: Any) {
+        check(owner === expected) { "Backup candidate belongs to a different workspace" }
+    }
 
     /** Provides the verified private stage exactly once. The publisher must
      * enforce its own durable journal, live collision checks and space checks.
@@ -72,6 +77,7 @@ internal class PortableBackupPreparedCopy private constructor(
             verifyPhoto: (StoredPhoto, ByteArray) -> Unit,
             control: PortableBackupRestoreControl? = null,
             checkpoint: () -> Unit = {},
+            owner: Any? = null,
             openSource: () -> InputStream,
         ): PortableBackupPreparedCopy {
             fun checkActive() {
@@ -124,7 +130,7 @@ internal class PortableBackupPreparedCopy private constructor(
                     revisionBytes = remapped.documents.sumOf { it.revisions.sumOf { row -> row.snapshot.size.toLong() } },
                 )
                 checkActive()
-                return PortableBackupPreparedCopy(stage, plan, media.toMap(), preview).also { retained = true }
+                return PortableBackupPreparedCopy(stage, plan, media.toMap(), preview, owner).also { retained = true }
             } finally {
                 if (!retained) clean(stage, media.values + zip)
             }
