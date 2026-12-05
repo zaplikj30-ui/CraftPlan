@@ -7,6 +7,9 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -103,132 +106,152 @@ internal fun DimensionKeypad(
     }
     val colors = MaterialTheme.colorScheme
 
+    val density = LocalDensity.current
+    val gapPx = with(density) { 4.dp.roundToPx() }
+    // Preserve the painted rectangles. Only the hit slots gain their adjacent
+    // pixel halves, so no expanded key can overlap the next one.
     for ((rowIndex, row) in rows.withIndex()) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            for ((columnIndex, key) in row.withIndex()) {
-                val slot = rowIndex * 4 + columnIndex
-                val quick = key == QUICK_KEY
-                val target = showSymbols && key in dimensionQuickSymbolOptions
-                val pageButton = key == SYMBOL_PAGE
-                val alternate = if (showSymbols) null else symbolLayout.alternate(key)
-                val gesture = when {
-                    quick -> KeyGesture.QUICK
-                    showSymbols && key in dimensionQuickSymbolOptions -> KeyGesture.DRAG
-                    alternate != null -> KeyGesture.ALTERNATE
-                    else -> KeyGesture.TAP
-                }
-                val description = when (key) {
-                    "\b" -> stringResource(R.string.dimension_key_delete)
-                    "C" -> stringResource(R.string.dimension_key_clear)
-                    "◷" -> stringResource(R.string.dimension_key_history)
-                    "⋯" -> stringResource(R.string.dimension_key_symbols)
-                    SYMBOL_RETURN -> stringResource(R.string.use_dimension_keypad)
-                    SYMBOL_PAGE -> stringResource(R.string.dimension_symbol_page, symbolPage + 1, SYMBOL_PAGE_COUNT)
-                    QUICK_KEY -> if (quickSymbol.isEmpty()) stringResource(R.string.dimension_quick_key_empty)
-                        else stringResource(R.string.dimension_quick_key_value, keyLabel(quickSymbol))
-                    " " -> stringResource(R.string.dimension_key_space)
-                    else -> null
-                }
-                val tap: () -> Unit = {
-                    val selected = selectedForSwap
-                    if (selected != null && target) {
-                        selectedForSwap = null
-                        onSwapSymbols(selected, key)
-                    } else when (key) {
-                        "⋯", SYMBOL_RETURN -> onToggleSymbols()
-                        SYMBOL_PAGE -> symbolPage = (symbolPage + 1) % SYMBOL_PAGE_COUNT
-                        "◷" -> Unit
-                        QUICK_KEY -> if (quickSymbol.isEmpty()) chooserOpen = true else onKey(quickSymbol)
-                        else -> onKey(key)
+        if (showSymbols && rowIndex > 0) Spacer(Modifier.height(4.dp))
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val horizontal = if (!showSymbols) splitKeypadTouchWidth(constraints.maxWidth, gapPx, row.size)
+                else emptyList()
+            val abovePx = if (!showSymbols && rowIndex > 0) gapPx / 2 else 0
+            val belowPx = if (!showSymbols && rowIndex < rows.lastIndex) gapPx - gapPx / 2 else 0
+            val above = with(density) { abovePx.toDp() }
+            val below = with(density) { belowPx.toDp() }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(if (showSymbols) 4.dp else 0.dp)) {
+                for ((columnIndex, key) in row.withIndex()) {
+                    val slot = rowIndex * 4 + columnIndex
+                    val quick = key == QUICK_KEY
+                    val target = showSymbols && key in dimensionQuickSymbolOptions
+                    val pageButton = key == SYMBOL_PAGE
+                    val alternate = if (showSymbols) null else symbolLayout.alternate(key)
+                    val gesture = when {
+                        quick -> KeyGesture.QUICK
+                        showSymbols && key in dimensionQuickSymbolOptions -> KeyGesture.DRAG
+                        alternate != null -> KeyGesture.ALTERNATE
+                        else -> KeyGesture.TAP
                     }
-                }
-                val longAction: () -> Unit = {
-                    when (gesture) {
-                        KeyGesture.ALTERNATE -> alternate?.let(onKey)
-                        KeyGesture.QUICK -> chooserOpen = true
-                        // Accessibility equivalent: select source, then tap destination.
-                        KeyGesture.DRAG -> selectedForSwap = key
-                        KeyGesture.TAP -> Unit
+                    val description = when (key) {
+                        "\b" -> stringResource(R.string.dimension_key_delete)
+                        "C" -> stringResource(R.string.dimension_key_clear)
+                        "◷" -> stringResource(R.string.dimension_key_history)
+                        "⋯" -> stringResource(R.string.dimension_key_symbols)
+                        SYMBOL_RETURN -> stringResource(R.string.use_dimension_keypad)
+                        SYMBOL_PAGE -> stringResource(R.string.dimension_symbol_page, symbolPage + 1, SYMBOL_PAGE_COUNT)
+                        QUICK_KEY -> if (quickSymbol.isEmpty()) stringResource(R.string.dimension_quick_key_empty)
+                            else stringResource(R.string.dimension_quick_key_value, keyLabel(quickSymbol))
+                        " " -> stringResource(R.string.dimension_key_space)
+                        else -> null
                     }
-                }
-                Box(Modifier.weight(1f).height(keyHeight)) {
-                    val activeTarget = (target && (dragging == key || selectedForSwap == key || dragOverTarget == key)) ||
-                        (pageButton && hoveringPage)
-                    val label = when {
-                        quick -> keyLabel(quickSymbol)
-                        pageButton -> pageLabel
-                        else -> keyLabel(key)
-                    }
-                    DimensionKeypadKey(
-                        slot = slot,
-                        key = key,
-                        label = label,
-                        alternate = alternate,
-                        gesture = gesture,
-                        holdMs = holdMs,
-                        enabled = isDimensionKeyEnabled(key) || alternate != null,
-                        description = description,
-                        longDescription = when (gesture) {
-                            KeyGesture.ALTERNATE -> stringResource(R.string.dimension_key_insert_alternate, alternate.orEmpty())
-                            KeyGesture.QUICK -> stringResource(R.string.dimension_choose_quick_symbol)
-                            KeyGesture.DRAG -> stringResource(R.string.dimension_swap_symbol)
-                            KeyGesture.TAP -> null
-                        },
-                        modifier = Modifier.fillMaxSize().then(
-                            if (target || pageButton) Modifier.onGloballyPositioned { dropBounds[slot] = it.boundsInRoot() }
-                            else Modifier,
-                        ),
-                        activeTarget = activeTarget,
-                        overTarget = dragOverTarget == key,
-                        onTap = tap,
-                        onLongAction = longAction,
-                        onDragStart = {
-                            dragging = key
+                    val tap: () -> Unit = {
+                        val selected = selectedForSwap
+                        if (selected != null && target) {
                             selectedForSwap = null
-                            dragOverTarget = null
-                            hoveringPage = false
-                        },
-                        onDragMove = { point ->
-                            hoveringPage = point != null && dropBounds[SYMBOL_PAGE_SLOT]?.contains(point) == true
-                            dragOverTarget = targetAt(point)
-                        },
-                        onDragFinish = { point ->
-                            // Source identity is captured at long press, NOT the
-                            // new symbol displayed at the original slot after paging.
-                            val source = dragging
-                            val destination = targetAt(point)
-                            if (source != null && destination != null) onSwapSymbols(source, destination)
-                        },
-                        onDragEnd = { dragging = null; dragOverTarget = null; hoveringPage = false },
-                    )
-                    if (quick) {
-                        DropdownMenu(
-                            expanded = chooserOpen && !showSymbols,
-                            onDismissRequest = { chooserOpen = false },
-                            modifier = Modifier.width(232.dp),
-                        ) {
-                            Text(
-                                stringResource(R.string.dimension_choose_quick_symbol),
-                                style = MaterialTheme.typography.labelLarge,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                            )
-                            for (options in (dimensionQuickSymbolOptions + "").chunked(4)) {
-                                Row(Modifier.fillMaxWidth()) {
-                                    for (option in options) {
-                                        val clearLabel = stringResource(R.string.dimension_clear_quick_symbol)
-                                        TextButton(
-                                            onClick = {
-                                                chooserOpen = false
-                                                onQuickSymbolChange(option)
-                                            },
-                                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).semantics {
-                                                if (option.isEmpty()) contentDescription = clearLabel
-                                            },
-                                        ) {
-                                            Text(
-                                                if (option.isEmpty()) "⌫" else keyLabel(option),
-                                                color = if (option == quickSymbol) colors.primary else colors.onSurface,
-                                            )
+                            onSwapSymbols(selected, key)
+                        } else when (key) {
+                            "⋯", SYMBOL_RETURN -> onToggleSymbols()
+                            SYMBOL_PAGE -> symbolPage = (symbolPage + 1) % SYMBOL_PAGE_COUNT
+                            "◷" -> Unit
+                            QUICK_KEY -> if (quickSymbol.isEmpty()) chooserOpen = true else onKey(quickSymbol)
+                            else -> onKey(key)
+                        }
+                    }
+                    val longAction: () -> Unit = {
+                        when (gesture) {
+                            KeyGesture.ALTERNATE -> alternate?.let(onKey)
+                            KeyGesture.QUICK -> chooserOpen = true
+                            // Accessibility equivalent: select source, then tap destination.
+                            KeyGesture.DRAG -> selectedForSwap = key
+                            KeyGesture.TAP -> Unit
+                        }
+                    }
+                    val cell = horizontal.getOrNull(columnIndex)
+                    val width = if (cell == null) Modifier.weight(1f) else Modifier.width(with(density) { cell.touchWidth.toDp() })
+                    val visualPadding = with(density) {
+                        PaddingValues(start = (cell?.before ?: 0).toDp(), top = above,
+                            end = (cell?.after ?: 0).toDp(), bottom = below)
+                    }
+                    Box(width.height(keyHeight + above + below)) {
+                        val activeTarget = (target && (dragging == key || selectedForSwap == key || dragOverTarget == key)) ||
+                            (pageButton && hoveringPage)
+                        val label = when {
+                            quick -> keyLabel(quickSymbol)
+                            pageButton -> pageLabel
+                            else -> keyLabel(key)
+                        }
+                        DimensionKeypadKey(
+                            slot = slot,
+                            key = key,
+                            label = label,
+                            alternate = alternate,
+                            gesture = gesture,
+                            holdMs = holdMs,
+                            enabled = isDimensionKeyEnabled(key) || alternate != null,
+                            description = description,
+                            longDescription = when (gesture) {
+                                KeyGesture.ALTERNATE -> stringResource(R.string.dimension_key_insert_alternate, alternate.orEmpty())
+                                KeyGesture.QUICK -> stringResource(R.string.dimension_choose_quick_symbol)
+                                KeyGesture.DRAG -> stringResource(R.string.dimension_swap_symbol)
+                                KeyGesture.TAP -> null
+                            },
+                            modifier = Modifier.fillMaxSize().then(
+                                if (target || pageButton) Modifier.onGloballyPositioned { dropBounds[slot] = it.boundsInRoot() }
+                                else Modifier,
+                            ),
+                            visualPadding = visualPadding,
+                            activeTarget = activeTarget,
+                            overTarget = dragOverTarget == key,
+                            onTap = tap,
+                            onLongAction = longAction,
+                            onDragStart = {
+                                dragging = key
+                                selectedForSwap = null
+                                dragOverTarget = null
+                                hoveringPage = false
+                            },
+                            onDragMove = { point ->
+                                hoveringPage = point != null && dropBounds[SYMBOL_PAGE_SLOT]?.contains(point) == true
+                                dragOverTarget = targetAt(point)
+                            },
+                            onDragFinish = { point ->
+                                // Source identity is captured at long press, NOT the
+                                // new symbol displayed at the original slot after paging.
+                                val source = dragging
+                                val destination = targetAt(point)
+                                if (source != null && destination != null) onSwapSymbols(source, destination)
+                            },
+                            onDragEnd = { dragging = null; dragOverTarget = null; hoveringPage = false },
+                        )
+                        if (quick) {
+                            DropdownMenu(
+                                expanded = chooserOpen && !showSymbols,
+                                onDismissRequest = { chooserOpen = false },
+                                modifier = Modifier.width(232.dp),
+                            ) {
+                                Text(
+                                    stringResource(R.string.dimension_choose_quick_symbol),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                )
+                                for (options in (dimensionQuickSymbolOptions + "").chunked(4)) {
+                                    Row(Modifier.fillMaxWidth()) {
+                                        for (option in options) {
+                                            val clearLabel = stringResource(R.string.dimension_clear_quick_symbol)
+                                            TextButton(
+                                                onClick = {
+                                                    chooserOpen = false
+                                                    onQuickSymbolChange(option)
+                                                },
+                                                modifier = Modifier.weight(1f).heightIn(min = 48.dp).semantics {
+                                                    if (option.isEmpty()) contentDescription = clearLabel
+                                                },
+                                            ) {
+                                                Text(
+                                                    if (option.isEmpty()) "⌫" else keyLabel(option),
+                                                    color = if (option == quickSymbol) colors.primary else colors.onSurface,
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -253,6 +276,7 @@ private fun DimensionKeypadKey(
     description: String?,
     longDescription: String?,
     modifier: Modifier,
+    visualPadding: PaddingValues,
     activeTarget: Boolean,
     overTarget: Boolean,
     onTap: () -> Unit,
@@ -334,6 +358,9 @@ private fun DimensionKeypadKey(
     }
     Box(
         modifier.onGloballyPositioned { coordinates = it }
+            .semantics { if (description != null) contentDescription = description }
+            .then(touch)
+            .padding(visualPadding)
             .clip(shape)
             .background(
                 when {
@@ -342,9 +369,7 @@ private fun DimensionKeypadKey(
                     else -> colors.surfaceContainerHigh
                 },
             )
-            .border(1.dp, if (activeTarget) colors.primary else colors.outlineVariant, shape)
-            .semantics { if (description != null) contentDescription = description }
-            .then(touch),
+            .border(1.dp, if (activeTarget) colors.primary else colors.outlineVariant, shape),
         contentAlignment = Alignment.Center,
     ) {
         val contentColor = when {

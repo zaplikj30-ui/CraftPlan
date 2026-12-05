@@ -4,6 +4,10 @@
 
 **[Mapa závazků a dalších kroků M2–M5](docs/CRAFTPLAN_MAPA_ZAVAZKU.md)** propojuje hlavní plán, katalog požadavků, schválené UX a skutečné ověření. Je to rozcestník, nikoli nový rozsah vývoje.
 
+### Editor: dotyková plocha numerické klávesnice
+
+**PASS, 5. 12. 2026:** offline se striktní kontrolou závislostí prošlo 153 cílených JVM testů editoru včetně dělení mezer mezi sousedními klávesami; zkompilovaly se také Android QA testy. Číselné klávesy sdílejí mezery bez vzájemného překryvu. Krátká systémová hmatová odezva následuje jen po skutečné změně textu. **NOT RUN:** fyzický test hran kláves a hmatové odezvy; APK se kvůli této změně nesestavovalo.
+
 ### M2: aktualizace z M1 a zátěž Galerie na tabletu
 
 **PASS, 4. 12. 2026, Samsung SM-X936B (profil 0).** Izolované debug sestavy `cz.craftplan.app.upgradeqa` ze značky [M1 266](https://github.com/zaplikj30-ui/CraftPlan/commit/1eff20874e7779e1f4e42c5d8c2c4f6b2b85cfe5) (kód 1266) a ze [stavu větve M2](https://github.com/zaplikj30-ui/CraftPlan/commit/fd5f2fa1ac5974f7dc4c84dbe97ec34f315da9fd) (kód 1267 jen pro tuto zkoušku), stejný testovací podpis a striktní offline Gradle. Pouze dočasná konfigurace ID, názvu, čísla a instrumentation; produkční kód žádný zásah. Otisky nainstalovaných APK proti lokálním originálům ověřeny, běžný CraftPlan zůstal ve verzi 1266 se stejným otiskem. Telefon a stávající M2 testovací instalace nedotčeny.

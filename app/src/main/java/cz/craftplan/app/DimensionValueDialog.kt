@@ -6,6 +6,7 @@ import android.content.ClipboardManager
 import android.content.res.Configuration
 import android.os.Build
 import android.widget.Toast
+import android.view.HapticFeedbackConstants
 import android.view.WindowInsets as AndroidWindowInsets
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -931,7 +932,11 @@ internal fun DimensionValueDialog(
                             val field = if (editingNote) noteField else valueField
                             val limit = if (editingNote) MAX_DIMENSION_NOTE_LENGTH
                                 else ManualLengthMeasurement.MAX_INPUT_LENGTH
-                            applyInput(keys.field, editDimensionInput(field, key, limit), CalculationInputSource.KEYPAD)
+                            val edited = editDimensionInput(field, key, limit)
+                            applyInput(keys.field, edited, CalculationInputSource.KEYPAD)
+                            if (edited.text != field.text) {
+                                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                            }
                             showSymbols = false
                         },
                     )
@@ -967,7 +972,7 @@ internal fun DimensionValueDialog(
                                 errorMessage()
                             }
                             if (numericRequested || revealContent) {
-                                Column(keypadMotion.padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Column(keypadMotion.padding(top = 4.dp)) {
                                     keypad(62.dp)
                                 }
                             }
@@ -1018,7 +1023,6 @@ internal fun DimensionValueDialog(
                                 val keyHeight = landscapeKeyHeight(maxHeight.value).dp
                                 Column(
                                     modifier = Modifier.verticalScroll(rememberScrollState()),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp),
                                 ) { keypad(keyHeight) }
                             }
                         }
