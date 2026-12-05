@@ -234,7 +234,7 @@ class StorageRuntimeQaTest {
             db.useWriterConnection { writer ->
                 writer.usePrepared("PRAGMA user_version") {
                     assertTrue(it.step())
-                    assertEquals(13L, it.getLong(0))
+                    assertEquals(14L, it.getLong(0))
                 }
             }
         }
@@ -782,7 +782,7 @@ class StorageRuntimeQaTest {
             db.useWriterConnection { writer ->
                 writer.usePrepared("PRAGMA user_version") {
                     assertTrue(it.step())
-                    assertEquals(13L, it.getLong(0))
+                    assertEquals(14L, it.getLong(0))
                 }
                 writer.usePrepared("PRAGMA foreign_key_check") { assertFalse(it.step()) }
             }
@@ -1173,6 +1173,93 @@ class StorageRuntimeQaTest {
         }
 
     @Test
+    fun isolatedImportedHistorySharesRoomCommitAndCannotReplayGallery() =
+        isolated(allowIsolatedM2Tablet = true, timeoutMs = 120_000) {
+            val existing = PhotoId(UUID.randomUUID().toString())
+            val original = seedV2Photo(existing, schemaVersion = 13)
+            val source = newBackupTarget()
+            val sourcePhoto = PhotoId(UUID.randomUUID().toString())
+            val seeded = source.seedV2Photo(sourcePhoto)
+            val galleryOperation = UUID.randomUUID()
+            lateinit var sourceEvidence: BackupCopyOperation
+            val archive = source.withDatabase { db ->
+                val (organization, imports) = source.organizedImports(db)
+                val (_, destination) = organization.createJobWithCustomer(UUID.randomUUID().toString(),
+                    listOf("Cvičný", "", ""), UUID.randomUUID().toString(), "Cvičné kopie", "", "")
+                val copy = source.copyStore(db)
+                val intent = copy.pin(galleryOperation, mapOf(sourcePhoto to null), destination.id)
+                copy.reserve(intent)
+                sourceEvidence = BackupCopyOperation(intent, copy.resume(galleryOperation))
+                source.backupStore(db, imports).exportZip64CandidateToPrivateStage()
+            }
+            val digest = sha256(archive.readBytes())
+            val operation = UUID.randomUUID()
+            try {
+                withDatabase { db ->
+                    val (_, imports) = organizedImports(db)
+                    val store = backupStore(db, imports, copyHistoryFixture = true)
+                    assertFalse(db.backupImportHistory().hasHistory())
+                    assertEquals(original.version, imports.open(existing).version)
+                    assertTrue(runCatching { backupStore(db, imports).prepareZip64CopyCandidate {
+                        archive.inputStream()
+                    }.close() }.exceptionOrNull() is UnsupportedBackupCopy)
+                    db.command("""
+                        CREATE TRIGGER reject_imported_copy_history BEFORE INSERT ON backup_import_history
+                        BEGIN SELECT RAISE(ABORT, 'qa rejects imported history'); END
+                    """.trimIndent())
+                    val failure = runCatching { store.publishZip64CopyCandidate(operation,
+                        store.prepareZip64CopyCandidate { archive.inputStream() }) }.exceptionOrNull()
+                    assertTrue(generateSequence(failure) { it.cause }
+                        .any { it.message.orEmpty().contains("qa rejects imported history") })
+                    assertNull(store.findZip64CopyReceipt(operation))
+                    assertNull(store.findImportedCopyHistoryForFixture(operation))
+                    assertEquals(listOf(existing), imports.list().confirmed)
+                    assertEquals(1, backupDirectoryForTest().list().orEmpty().count { it.startsWith("photo-") })
+                    assertTrue(db.organization().nodes().isEmpty())
+                    db.command("DROP TRIGGER reject_imported_copy_history")
+                    val interrupted = backupStore(db, imports, copyHistoryFixture = true, publication = {
+                        if (it == PortableBackupStore.CandidatePublicationPoint.AFTER_DATABASE_COMMIT)
+                            throw IOException("qa lost imported history acknowledgement")
+                    })
+                    assertTrue(runCatching { interrupted.publishZip64CopyCandidate(operation,
+                        interrupted.prepareZip64CopyCandidate { archive.inputStream() }) }
+                        .exceptionOrNull() is BackupPublicationUncertain)
+                }
+                withDatabase { db ->
+                    val (organization, imports) = organizedImports(db)
+                    val store = backupStore(db, imports, copyHistoryFixture = true)
+                    val receipt = checkNotNull(store.findZip64CopyReceipt(operation))
+                    val evidence = checkNotNull(store.findImportedCopyHistoryForFixture(operation))
+                    assertEquals(BackupCopyReceipt(operation.toString(), digest, 2, 2), receipt)
+                    assertEquals(digest, evidence.archiveSha256)
+                    assertEquals(sourceEvidence, evidence.audit.single().archiveOperation)
+                    val audit = evidence.audit.single()
+                    assertEquals(null, db.photoCopies().operation(galleryOperation.toString()))
+                    assertTrue(db.photoCopies().completed().isEmpty())
+                    assertFalse(db.trashPhotoRetirement().hasAnyRetirement())
+                    val mapped = audit.links.single()
+                    val copied = PhotoId(checkNotNull(mapped.localTargetId))
+                    val mappedSource = PhotoId(checkNotNull(mapped.localSourceId))
+                    assertEquals(setOf(existing, copied, mappedSource), imports.list().confirmed.toSet())
+                    assertEquals(audit.localDestinationId, organization.placement(copied))
+                    assertEquals(original.version, imports.open(existing).version)
+                    assertEquals(imports.open(mappedSource).version.revisionId, mapped.localSourceRevisionId)
+                    assertArrayEquals(photoBytes, imports.open(copied).photoBytes)
+                    assertEquals(seeded.snapshot.dimensions.single().measurement,
+                        imports.open(copied).snapshot.dimensions.single().measurement)
+                    assertEquals(receipt, store.publishZip64CopyCandidate(operation,
+                        store.prepareZip64CopyCandidate { archive.inputStream() }))
+                    assertEquals(evidence, store.findImportedCopyHistoryForFixture(operation))
+                    assertEquals(3, imports.list().confirmed.size)
+                    assertTrue(runCatching { backupStore(db, imports).exportZip64CandidateToPrivateStage() }
+                        .exceptionOrNull() is BackupImportedHistoryExportUnsupported)
+                    assertFalse(hasPrivateBackupStage())
+                    assertEquals(digest, sha256(archive.readBytes()))
+                }
+            } finally { check(archive.delete()) }
+        }
+
+    @Test
     fun isolatedJobTrashCopyUsesTouchConfirmationAndBlocksPendingPermanentDeletion() =
         isolated(allowIsolatedM2Tablet = true, timeoutMs = 120_000) {
             val existing = PhotoId(UUID.randomUUID().toString())
@@ -1384,7 +1471,7 @@ class StorageRuntimeQaTest {
             db.useWriterConnection { writer ->
                 writer.usePrepared("PRAGMA user_version") {
                     assertTrue(it.step())
-                    assertEquals(13L, it.getLong(0))
+                    assertEquals(14L, it.getLong(0))
                 }
                 writer.usePrepared("PRAGMA foreign_key_check") { assertFalse(it.step()) }
             }
@@ -1649,7 +1736,7 @@ class StorageRuntimeQaTest {
                 db.useWriterConnection { writer ->
                     writer.usePrepared("PRAGMA user_version") {
                         assertTrue(it.step())
-                        assertEquals(13L, it.getLong(0))
+                        assertEquals(14L, it.getLong(0))
                     }
                     writer.usePrepared("PRAGMA foreign_key_check") { assertFalse(it.step()) }
                 }
@@ -4186,6 +4273,7 @@ class StorageRuntimeQaTest {
             wideGuard: WideQaDiskGuard? = null,
             retirementQa: TrashPhotoRetirementQa? = null,
             organizationTrashCopyFixture: Boolean = false,
+            copyHistoryFixture: Boolean = false,
             verify: (StoredPhoto, ByteArray) -> Unit = { photo, bytes ->
                 previewJpeg(ImportCandidate(photo.id, photo.sha256), bytes, photo).bitmap.recycle()
             },
@@ -4194,6 +4282,10 @@ class StorageRuntimeQaTest {
             if (organizationTrashCopyFixture) {
                 check(context.wideBackupEnabled() && Build.MODEL == "SM-X936B" &&
                     InstrumentationRegistry.getArguments().getString("craftplanOrganizationTrashCopyQa") == "true")
+            }
+            if (copyHistoryFixture) {
+                check(context.wideBackupEnabled() && Build.MODEL == "SM-X936B" &&
+                    InstrumentationRegistry.getArguments().getString("craftplanCopyHistoryRoomQa") == "true")
             }
             val sync = ::syncPrivateDirectory
             return PortableBackupStore(directory, sync, { stage, final ->
@@ -4209,6 +4301,7 @@ class StorageRuntimeQaTest {
                 },
                 trashRetirementQa = retirementQa,
                 allowOrganizationTrashCopy = organizationTrashCopyFixture,
+                allowCopyHistoryForFixture = copyHistoryFixture,
                 verifyPhoto = { photo, bytes ->
                     verify(photo, bytes)
                     wideGuard?.checkpoint(bytes.size.toLong())
@@ -4255,7 +4348,7 @@ class StorageRuntimeQaTest {
         }
 
         fun seedV2Photo(id: PhotoId, schemaVersion: Int = 2): DocumentSave {
-            require(schemaVersion in 2..6 || schemaVersion == 10)
+            require(schemaVersion in 2..6 || schemaVersion == 10 || schemaVersion == 13)
             val document = StoredPhoto.synthetic.copy(id = id, mediaId = UUID.randomUUID())
             PrivatePhotoStore(directory, ::syncPrivateDirectory, photo = document) { photoBytes }.prepareForNewRevision()
             val oldSnapshot = snapshot("1/3 in").let {

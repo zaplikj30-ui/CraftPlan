@@ -214,9 +214,14 @@ internal object PortableBackupArchive {
         stageMedia: (StoredPhoto, ByteArray) -> Unit,
         checkpoint: () -> Unit,
         allowOrganizationTrash: Boolean = false,
+        allowHistoryForFixture: Boolean = false,
     ): BackupCut = readWithDirectoryPolicy(file, PortableBackupArchivePolicy.ZIP64_CANDIDATE,
         stageMedia, beforeStagingMedia, checkpoint, allowOrganizationTrash = true,
-        allowRetiredCopyTargets = true, beforeMedia = { requireSupportedBackupCopyHistory(it, allowOrganizationTrash) })
+        allowRetiredCopyTargets = true, beforeMedia = {
+            if (!allowHistoryForFixture || it.copyOperations.isEmpty()) requireSupportedBackupCopyHistory(it, allowOrganizationTrash)
+            else if (!allowOrganizationTrash && it.organizationTrash.isNotEmpty())
+                throw UnsupportedBackupCopy(UnsupportedBackupCopyReason.ORGANIZATION_TRASH)
+        })
 
     private fun readWithDirectoryPolicy(
         file: File, policy: PortableBackupArchivePolicy, stageMedia: (StoredPhoto, ByteArray) -> Unit,

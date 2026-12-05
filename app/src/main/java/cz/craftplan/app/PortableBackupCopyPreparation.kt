@@ -36,8 +36,15 @@ internal class PortableBackupPreparedCopy private constructor(
     val preview: PortableBackupCopyPreview,
     val archiveSha256: String,
     private val owner: Any?,
+    private val history: PortableBackupHistoryImportPlan?,
 ) : Closeable {
     private val claimed = AtomicBoolean(false)
+
+    internal val hasHistory: Boolean get() = history != null
+
+    internal fun encodeHistory(operation: UUID): ByteArray? = history?.let {
+        ImportedCopyHistoryCodec.encode(ImportedCopyHistoryEvidence.fromPlan(operation, it))
+    }
 
     internal fun requireOwner(expected: Any) {
         check(owner === expected) { "Backup candidate belongs to a different workspace" }
@@ -83,6 +90,7 @@ internal class PortableBackupPreparedCopy private constructor(
             checkpoint: () -> Unit = {},
             owner: Any? = null,
             allowOrganizationTrash: Boolean = false,
+            allowHistoryForFixture: Boolean = false,
             openSource: () -> InputStream,
         ): PortableBackupPreparedCopy {
             fun checkActive() {
@@ -119,10 +127,14 @@ internal class PortableBackupPreparedCopy private constructor(
                         output.write(bytes)
                         output.fd.sync()
                     }
-                }, checkpoint = ::checkActive, allowOrganizationTrash = allowOrganizationTrash)
+                }, checkpoint = ::checkActive, allowOrganizationTrash = allowOrganizationTrash,
+                    allowHistoryForFixture = allowHistoryForFixture)
                 Files.delete(zip.toPath())
                 checkActive()
-                val plan = planPortableBackupCopy(original, checkpoint = ::checkActive,
+                val digest = archiveHash.digest().joinToString("") { "%02x".format(it) }
+                val history = if (allowHistoryForFixture && original.copyOperations.isNotEmpty())
+                    planPortableBackupHistoryImport(original, digest, checkpoint = ::checkActive) else null
+                val plan = history?.content ?: planPortableBackupCopy(original, checkpoint = ::checkActive,
                     allowOrganizationTrash = allowOrganizationTrash)
                 val remapped = plan.remapped
                 val trashedNodes = if (remapped.organizationTrash.isEmpty()) emptySet()
@@ -142,8 +154,7 @@ internal class PortableBackupPreparedCopy private constructor(
                     foldersInTrash = remapped.nodes.count { it.id in trashedNodes && it.kind == OrganizationKind.FOLDER },
                 )
                 checkActive()
-                val digest = archiveHash.digest().joinToString("") { "%02x".format(it) }
-                return PortableBackupPreparedCopy(stage, plan, media.toMap(), preview, digest, owner)
+                return PortableBackupPreparedCopy(stage, plan, media.toMap(), preview, digest, owner, history)
                     .also { retained = true }
             } finally {
                 if (!retained) clean(stage, media.values + zip)

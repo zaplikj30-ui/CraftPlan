@@ -4,6 +4,12 @@
 
 **[Mapa závazků a dalších kroků M2–M5](docs/CRAFTPLAN_MAPA_ZAVAZKU.md)** propojuje hlavní plán, katalog požadavků, schválené UX a skutečné ověření. Je to rozcestník, nikoli nový rozsah vývoje.
 
+### M2: společný zápis historie starších kopií a fotek v izolované Room
+
+**PASS 5. 12. 2026: 87/87 striktních JVM, striktní QA APK a runner, 3/3 na SM-X936B (2,073 s).** Původní potvrzená fotka s přesnou kótou přežila migraci 13→14. Šestnáct původních schémat tabulek je shodných; nová tabulka má vazbu pouze na místní potvrzení importu. V oddělené syntetické Room chyba zápisu evidence zrušila i zápis nových fotek, zakázek a potvrzení; nepřiřazené soubory se bezpečně uklidily. Po záměrné ztrátě potvrzení až po úspěšném zápisu bylo možné znovu otevřít Room, načíst původní archivní doklad i nové vazby a opakovat tentýž pokus bez druhého importu. Originální fotka, nové fotografie, kóty i umístění souhlasí. Nevznikla žádná spustitelná operace Galerie ani doklad k mazání.
+
+Výhradně explicitní instrumentační cesta. Export z prostoru s takovou evidencí zatím bezpečně zastaví, aby ji záloha nemohla tiše ztratit. Běžné APK beze změny. QA `411fd25041161c6e7430bc0d0828830593ab4f0a354d673d4a579b39a273d453`, runner `7d7c01d4f78f1c2b767ccb7db8590744293045a7dda91551b86936708315ff83`. **NOT RUN:** skutečný pád procesu pro historii (ověřeno znovuotevření Room a ztracené potvrzení), opětovná záloha s touto evidencí, uživatelská cesta a distribuce. Další krok je přenos samostatné evidence při následném exportu a opakované obnově bez přepsání stávajících formátů a bez oživení vyřazených položek.
+
 ### M2: samostatný záznam přenesené historie kopií
 
 **PASS 5. 12. 2026: 87/87 striktních offline JVM testů.** Binarizovaný prototyp zpětně přesně načte původní doklad i oddělené lokální odkazy. Rozlišuje živou kopii, kopii vyřazenou už ve zdroji a kopii vyřazenou až místně. Vždy vyžaduje shodu s očekávaným místním ID importu a SHA-256 zdroje, kontroluje délky, počty, integritu a jednoznačnost lokálních vazeb. Testy pokryly poškození, zkrácení, nepodporovanou verzi a neúnosný počet i se správným kontrolním součtem, cizí import, nejednoznačné mapování a odlišnost od spustitelného záznamu Galerie. Kontrolní součet není podpis ani oprávnění k mazání.

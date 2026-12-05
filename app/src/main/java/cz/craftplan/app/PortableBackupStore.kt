@@ -18,6 +18,7 @@ internal class BackupCopyTargetChanged : IOException("A generated copy identity 
 internal class BackupCopyOperationConflict : IOException("Copy operation was confirmed for a different archive")
 internal class BackupOrganizationTrashNeedsSupport : IOException("Workspace contains organization Trash that cannot yet be exported or updated by backup")
 internal class BackupTargetNotEmpty : IOException("Restore requires a clean workspace")
+internal class BackupImportedHistoryExportUnsupported : IOException("Export would omit local imported history evidence")
 internal class BackupCopyTrashCleanupPending : IOException("Pending Trash cleanup blocks backup copy")
 internal class BackupSourceNeedsReview : IOException("Resolve pending photo work before exporting")
 internal class BackupPublicationUncertain(cause: Exception) : IOException("Restore result must be verified", cause)
@@ -43,9 +44,11 @@ internal class PortableBackupStore(
     private val trashRetirementQa: TrashPhotoRetirementQa? = null,
     private val publicationJournalDirectory: File = directory,
     private val allowOrganizationTrashCopy: Boolean = false,
+    private val allowCopyHistoryForFixture: Boolean = false,
     private val verifyPhoto: (StoredPhoto, ByteArray) -> Unit,
 ) {
     private val copyPreparationOwner = Any()
+    private val importedHistory get() = (transactions as? RoomDocumentTransactions)?.importedBackupHistory
     private val trashConfirmationOwner = Any()
     private val archiveAccess = if (directory.name.startsWith("storage-qa-")) fixtureArchiveAccess
         else WorkspaceArchiveAccess()
@@ -134,6 +137,7 @@ internal class PortableBackupStore(
      * immutable; reversible trash only changes placement and its journal. Future purge must
      * coordinate an explicit pin before this reader transaction is released. */
     private suspend fun confirmedCut(allowOrganizationTrash: Boolean): BackupCut = transactions.read {
+        if (importedHistory?.hasHistory() == true) throw BackupImportedHistoryExportUnsupported()
         readConfirmedCut(allowOrganizationTrash)
     }
 
@@ -1087,6 +1091,7 @@ internal class PortableBackupStore(
             checkpoint = { context.ensureActive() },
             owner = copyPreparationOwner,
             allowOrganizationTrash = allowOrganizationTrashCopy,
+            allowHistoryForFixture = allowCopyHistoryForFixture,
             openSource = openSource)
     }
 
@@ -1095,6 +1100,17 @@ internal class PortableBackupStore(
     internal suspend fun findZip64CopyReceipt(operationId: UUID): BackupCopyReceipt? {
         reconcileZip64CandidatePublication()
         return transactions.read { copyReceiptDao.find(operationId.toString()) }
+    }
+
+    internal suspend fun findImportedCopyHistoryForFixture(operation: UUID): ImportedCopyHistoryEvidence? {
+        check(allowCopyHistoryForFixture)
+        reconcileZip64CandidatePublication()
+        return transactions.read {
+            val receipt = copyReceiptDao.find(operation.toString()) ?: return@read null
+            checkNotNull(importedHistory).evidence(receipt.operationId)?.let {
+                ImportedCopyHistoryCodec.decode(it, operation, receipt.archiveSha256)
+            }
+        }
     }
 
     /** Isolated backend only. The caller must persist the same operationId before
@@ -1122,8 +1138,15 @@ internal class PortableBackupStore(
                     val operation = operationId.toString()
                     copyReceiptDao.find(operation)?.let { existing ->
                         if (existing.archiveSha256 != prepared.archiveSha256) throw BackupCopyOperationConflict()
+                        val history = importedHistory?.evidence(operation)
+                        if ((history != null) != prepared.hasHistory) throw BackupCopyOperationConflict()
+                        if (history != null) ImportedCopyHistoryCodec.decode(history, operationId, prepared.archiveSha256)
                         return@write existing to false
                     }
+                    val history = if (prepared.hasHistory) {
+                        check(allowCopyHistoryForFixture && importedHistory != null)
+                        checkNotNull(prepared.encodeHistory(operationId))
+                    } else null
                     if (allowOrganizationTrashCopy) {
                         val room = checkNotNull(transactions as? RoomDocumentTransactions)
                         if (room.hasPendingTrashMediaCleanup()) throw BackupCopyTrashCleanupPending()
@@ -1170,7 +1193,7 @@ internal class PortableBackupStore(
                         PortableBackupRestoreJournal.mediaForStage(name, photo.size, file)
                     }
                     val required = cut.documents.sumOf { it.revisions.sumOf { row -> row.snapshot.size.toLong() } } +
-                        16L * 1024 * 1024
+                        (history?.size?.toLong() ?: 0L) + 16L * 1024 * 1024
                     requireBackupSpace(required)
                     if (records.isNotEmpty()) {
                         val attempt = PortableBackupRestoreJournal.Attempt(UUID.randomUUID(), records)
@@ -1217,6 +1240,7 @@ internal class PortableBackupStore(
                     val confirmed = BackupCopyReceipt(operation, prepared.archiveSha256,
                         cut.documents.size, cut.nodes.size)
                     copyReceiptDao.insert(confirmed)
+                    if (history != null) checkNotNull(importedHistory).insert(BackupImportHistoryRow(operation, history))
                     context.ensureActive()
                     bodyReachedCommit = true
                     confirmed to true
@@ -1341,7 +1365,8 @@ internal class PortableBackupStore(
 
             try {
                 transactions.write {
-                    if (backupDao.hasNonSyntheticWork() || !noRecoverableDrafts()) throw BackupTargetNotEmpty()
+                    if (backupDao.hasNonSyntheticWork() || importedHistory?.hasHistory() == true ||
+                        !noRecoverableDrafts()) throw BackupTargetNotEmpty()
                     if (journal != null) {
                         val reserved = media.keys.mapNotNull { photo ->
                             val name = photo.mediaFileName()

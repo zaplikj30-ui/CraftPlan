@@ -139,7 +139,8 @@ internal fun openDocumentDatabase(context: Context, file: File): DocumentDatabas
         .addMigrations(PHOTO_CATALOG_MIGRATION, ORGANIZATION_MIGRATION, PHOTO_COPY_MIGRATION,
             PHOTO_TRASH_MIGRATION, BACKUP_COPY_RECEIPT_MIGRATION, ORGANIZATION_TREE_TRASH_MIGRATION,
             ORGANIZATION_TREE_TRASH_RECEIPT_MIGRATION, TRASH_PHOTO_RETIREMENT_MIGRATION, TRASH_MEDIA_CLEANUP_MIGRATION,
-            TRASH_GROUP_RETIREMENT_MIGRATION, TRASH_RETAINED_COPY_PROOF_MIGRATION, RETIRED_COPY_TARGET_MIGRATION)
+            TRASH_GROUP_RETIREMENT_MIGRATION, TRASH_RETAINED_COPY_PROOF_MIGRATION, RETIRED_COPY_TARGET_MIGRATION,
+            BACKUP_IMPORT_HISTORY_MIGRATION)
         .setJournalMode(RoomDatabase.JournalMode.TRUNCATE)
         .setQueryCoroutineContext(Dispatchers.IO)
         .build()
@@ -191,6 +192,9 @@ internal class RoomDocumentTransactions(private val database: DocumentDatabase) 
         }
         if (actual.isNullOrEmpty() || File(actual).canonicalFile != expected) throw TrashPhotoRetirementConflict()
     }
+
+    // Derived from this same Room instance; call only inside its transaction.
+    val importedBackupHistory: BackupImportHistoryDao get() = database.backupImportHistory()
 
     // Call while holding this workspace's writer, so retirement cannot
     // change between this check and the import commit.

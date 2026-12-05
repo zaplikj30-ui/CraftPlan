@@ -3,6 +3,7 @@ package cz.craftplan.app
 import androidx.room3.Dao
 import androidx.room3.Database
 import androidx.room3.Entity
+import androidx.room3.ForeignKey
 import androidx.room3.Index
 import androidx.room3.Insert
 import androidx.room3.PrimaryKey
@@ -222,6 +223,24 @@ internal interface BackupCopyReceiptDao {
     suspend fun insert(receipt: BackupCopyReceipt)
 }
 
+/** Archive-only evidence linked to successful backup import, not Gallery or Trash. */
+@Entity(tableName = "backup_import_history", foreignKeys = [
+    ForeignKey(entity = BackupCopyReceipt::class, parentColumns = ["operationId"], childColumns = ["operationId"]),
+])
+internal data class BackupImportHistoryRow(@PrimaryKey val operationId: String, val evidence: ByteArray)
+
+@Dao
+internal interface BackupImportHistoryDao {
+    @Query("SELECT EXISTS(SELECT 1 FROM backup_import_history)")
+    suspend fun hasHistory(): Boolean
+
+    @Query("SELECT evidence FROM backup_import_history WHERE operationId = :operationId")
+    suspend fun evidence(operationId: String): ByteArray?
+
+    @Insert
+    suspend fun insert(row: BackupImportHistoryRow)
+}
+
 internal val BACKUP_COPY_RECEIPT_MIGRATION = object : Migration(5, 6) {
     override suspend fun migrate(connection: SQLiteConnection) {
         storagePhase(StoragePhase.DB_JOURNAL_MODE) {
@@ -326,13 +345,21 @@ internal val RETIRED_COPY_TARGET_MIGRATION = object : Migration(12, 13) {
     }
 }
 
+internal val BACKUP_IMPORT_HISTORY_MIGRATION = object : Migration(13, 14) {
+    override suspend fun migrate(connection: SQLiteConnection) {
+        connection.executeSQL("""CREATE TABLE backup_import_history (
+            operationId TEXT NOT NULL PRIMARY KEY, evidence BLOB NOT NULL,
+            FOREIGN KEY(operationId) REFERENCES backup_copy_receipt(operationId) ON UPDATE NO ACTION ON DELETE NO ACTION)""")
+    }
+}
+
 @Database(
     entities = [DocumentHead::class, DocumentRevision::class, PhotoImportRow::class,
         OrganizationNode::class, PhotoPlacement::class, PhotoCopyOperationRow::class, PhotoCopyOriginRow::class, PhotoCopyRetiredTarget::class,
         PhotoTrashEntry::class, BackupCopyReceipt::class, OrganizationTrashMarker::class, OrganizationTrashRestoreReceipt::class,
         TrashRetirementWorkspace::class, TrashPhotoRetirementReceipt::class, TrashGroupRetirementReceipt::class,
-        TrashNodeRetirement::class],
-    version = 13,
+        TrashNodeRetirement::class, BackupImportHistoryRow::class],
+    version = 14,
 )
 internal abstract class DocumentDatabase : RoomDatabase() {
     abstract fun documents(): DocumentDao
@@ -342,6 +369,7 @@ internal abstract class DocumentDatabase : RoomDatabase() {
     abstract fun photoCopies(): PhotoCopyDao
     abstract fun photoTrash(): PhotoTrashDao
     abstract fun backupCopyReceipts(): BackupCopyReceiptDao
+    abstract fun backupImportHistory(): BackupImportHistoryDao
     abstract fun organizationTreeTrash(): OrganizationTreeTrashDao
     abstract fun trashPhotoRetirement(): TrashPhotoRetirementDao
 }
