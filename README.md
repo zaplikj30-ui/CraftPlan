@@ -4,6 +4,14 @@
 
 **[Mapa závazků a dalších kroků M2–M5](docs/CRAFTPLAN_MAPA_ZAVAZKU.md)** propojuje hlavní plán, katalog požadavků, schválené UX a skutečné ověření. Je to rozcestník, nikoli nový rozsah vývoje.
 
+### M2: čistá obnova historických cílových kopií v oddělené testovací databázi
+
+**PASS 5. 12. 2026: 88 cílených JVM bez chyb, selhání či přeskočení; 3/3 fyzické zkoušky na SM-X936B (4,674 s).** Cvičná v5 záloha s jednou dříve vyřazenou cílovou kopií a jednou živou se obnovila do čisté Room pod testovací podmínkou. Živý snímek, kóty a umístění zůstaly stejné. Historický doklad opakovaně vrátil původní výsledek, nevytvořil další kopii. Vyřazené ID je rezervované a další v5 export i bez Koše tento stav zachoval. Obnova z ZIP nezaložila žádný místní doklad ani čekající dávku opravňující smazat soubor. Standardní cesta v5 odmítla před změnou cíle; stejný archiv nešlo vložit ani do již obsazeného cíle. Zůstává přísný požadavek na jediného skutečného majitele každé v archivu přítomné odkazované zdrojové revize.
+
+Room 12→13 přidává malou tabulku historických identit s FK na neměnný původ kopie; nevkládá do archivu názvy cest, fileKey ani lokální důkazy. Nový bit se zapisuje pouze s historickými cíli a v1–v4 se čtou stejně. Nezávislá statická kontrola nevidí přenos oprávnění k mazání. Běžný balíček měl stejný SHA před a po. QA APK `f0361235e6aee8a0fbc162bba0f6513923c6932ae40bd476b9cc00041b2807ac`, runner `93a7bd5201fe69d8a3744a3516e97a63dcc81606e44d5d9e5ffcb2c5a5227a0f`.
+
+**Stále otevřené / NOT RUN:** místní ruční smazání samotné kopie nebo složky s kopiemi zatím nezapisuje historický příznak; tento krok ověřuje oddělenou archivní a Room cestu, nikoli výmaz. ROZ-44 obsazený import s historií stále nepovolený. Telefon netestován. Automatické mazání vypnuté.
+
 ### M2: ověřený prototyp ZIP evidence vyřazených cílových kopií
 
 **PASS 5. 12. 2026: 88/88 cílených JVM, nezávislá statická kontrola bez blokujícího nálezu v samotném kodeku.** Izolovaný manifest v5 ukládá u každého původního cíle dokončené kopírovací operace přesný stav. Při smazání jedné i všech kopií zůstává původní doklad stejný; archiv neobsahuje jejich média a přeživší dokumenty zachovají přesný obsah, revize a umístění. Chybějící nedoložený cíl, současně živý a označený cíl, nepřiřazený příznak a neznámý stav se odmítnou před prací s fotografiemi. Staré verze v1–v4 se čtou stejně a pro zálohu bez vyřazených cílů se dál zapisuje dosavadní formát. Návrh nemění stávající limity ZIP a nepřenáší žádné místní oprávnění k mazání.

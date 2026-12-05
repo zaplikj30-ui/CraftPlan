@@ -499,7 +499,13 @@ class PortableBackupArchiveTest {
         val receipt = PhotoCopyReceipt(plan.intent.operationId, sha256(sample), destination.id, listOf(origin))
         val operation = BackupCopyOperation(plan.intent, receipt, setOf(target))
         val retired = original.copy(copyOperations = listOf(operation))
+        val wrongOwner = original.documents.last().head
+        val alias = item.source.head.copy(revisionId = wrongOwner.revisionId,
+            storageGeneration = wrongOwner.storageGeneration, previousRevisionId = wrongOwner.previousRevisionId)
+        val aliased = operation.copy(intent = operation.intent.copy(sources = listOf(PhotoCopySourcePin(alias, null))),
+            receipt = receipt.copy(origins = listOf(origin.copy(sourceRevision = checkNotNull(alias.revisionId)))))
         val badCuts = listOf(
+            retired.copy(copyOperations = listOf(aliased)),
             retired.copy(copyOperations = listOf(operation.copy(retiredTargetIds = emptySet()))),
             retired.copy(copyOperations = listOf(operation.copy(retiredTargetIds = setOf(id())))),
             retired.copy(documents = retired.documents + item.target),

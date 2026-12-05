@@ -38,6 +38,14 @@ internal data class PhotoCopyOriginRow(
     val sourceRevision: String,
 )
 
+/** Historical identity reservation. Does not authorize deleting any file. */
+@Entity(
+    tableName = "photo_copy_retired_target",
+    foreignKeys = [ForeignKey(entity = PhotoCopyOriginRow::class, parentColumns = ["targetId"],
+        childColumns = ["targetId"])],
+)
+internal data class PhotoCopyRetiredTarget(@PrimaryKey val targetId: String)
+
 @Dao
 internal interface PhotoCopyDao {
     @Query("""
@@ -73,7 +81,7 @@ internal interface PhotoCopyDao {
 
     @Query("""
         SELECT * FROM photo_copy_operation WHERE fingerprint IS NOT NULL AND fingerprint != '$PHOTO_COPY_CANCELLED' AND length(intent) <= 524288
-        ORDER BY operationId LIMIT 2001
+        ORDER BY operationId LIMIT ${MAX_BACKUP_DOCUMENTS + MAX_BACKUP_RETIRED_COPY_TARGETS + 1}
     """)
     suspend fun completed(): List<PhotoCopyOperationRow>
 
@@ -95,6 +103,19 @@ internal interface PhotoCopyDao {
 
     @Insert
     suspend fun insertOrigin(row: PhotoCopyOriginRow)
+
+    @Query("""SELECT r.targetId FROM photo_copy_retired_target AS r JOIN photo_copy_origin AS o
+        ON o.targetId = r.targetId WHERE o.operationId = :operation ORDER BY r.targetId LIMIT 2001""")
+    suspend fun retiredTargetsForOperation(operation: String): List<String>
+
+    @Query("SELECT EXISTS(SELECT 1 FROM photo_copy_retired_target WHERE targetId = :id)")
+    suspend fun hasRetiredTarget(id: String): Boolean
+
+    @Query("SELECT COUNT(*) FROM photo_copy_retired_target")
+    suspend fun retiredTargetCount(): Int
+
+    @Insert
+    suspend fun insertRetiredTarget(row: PhotoCopyRetiredTarget)
 
     @Query("UPDATE photo_copy_operation SET fingerprint = :digest WHERE operationId = :id AND fingerprint IS NULL")
     suspend fun complete(id: String, digest: String): Int

@@ -138,7 +138,7 @@ internal fun openDocumentDatabase(context: Context, file: File): DocumentDatabas
         .addMigrations(PHOTO_CATALOG_MIGRATION, ORGANIZATION_MIGRATION, PHOTO_COPY_MIGRATION,
             PHOTO_TRASH_MIGRATION, BACKUP_COPY_RECEIPT_MIGRATION, ORGANIZATION_TREE_TRASH_MIGRATION,
             ORGANIZATION_TREE_TRASH_RECEIPT_MIGRATION, TRASH_PHOTO_RETIREMENT_MIGRATION, TRASH_MEDIA_CLEANUP_MIGRATION,
-            TRASH_GROUP_RETIREMENT_MIGRATION, TRASH_RETAINED_COPY_PROOF_MIGRATION)
+            TRASH_GROUP_RETIREMENT_MIGRATION, TRASH_RETAINED_COPY_PROOF_MIGRATION, RETIRED_COPY_TARGET_MIGRATION)
         .setJournalMode(RoomDatabase.JournalMode.TRUNCATE)
         .setQueryCoroutineContext(Dispatchers.IO)
         .build()
@@ -191,10 +191,12 @@ internal class RoomDocumentTransactions(private val database: DocumentDatabase) 
         if (actual.isNullOrEmpty() || File(actual).canonicalFile != expected) throw TrashPhotoRetirementConflict()
     }
 
-    override suspend fun hasRetiredPhotos(): Boolean = database.trashPhotoRetirement().hasAnyRetirement()
+    override suspend fun hasRetiredPhotos(): Boolean =
+        database.trashPhotoRetirement().hasAnyRetirement() || database.photoCopies().retiredTargetCount() != 0
 
     override suspend fun isRetiredPhotoIdentity(documentId: String, mediaId: UUID?): Boolean =
-        database.trashPhotoRetirement().hasRetiredIdentity(documentId, mediaId?.toString())
+        database.trashPhotoRetirement().hasRetiredIdentity(documentId, mediaId?.toString()) ||
+            database.photoCopies().hasRetiredTarget(documentId)
 
     override suspend fun <T> read(block: suspend DocumentDao.() -> T): T =
         database.useReaderConnection { connection ->

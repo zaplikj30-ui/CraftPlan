@@ -178,15 +178,25 @@ internal class PortableBackupStore(
 
     private suspend fun readBackupCopyClaims(copyDao: PhotoCopyDao, count: Int): List<BackupCopyOperation> {
         val stored = copyDao.completed()
-        if (stored.size > count || stored.size != copyDao.nonCancelledCount()) throw BackupSourceNeedsReview()
+        val retiredCount = copyDao.retiredTargetCount()
+        if (retiredCount !in 0..MAX_BACKUP_RETIRED_COPY_TARGETS ||
+            stored.size > count + retiredCount || stored.size != copyDao.nonCancelledCount()
+        ) throw BackupSourceNeedsReview()
+        var observedRetiredCount = 0
         return stored.map { row ->
             val intent = OrganizationPhotoCopyIntentCodec.decode(row.intent)
             if (intent.operationId.toString() != row.operationId) throw InvalidPortableBackup("Copy operation ID differs")
             val mapping = copyDao.origins(row.operationId).map {
                 PhotoCopyOrigin(it.targetId, it.sourceId, it.sourceRevision)
             }
+            val retired = if (retiredCount == 0) emptySet()
+                else copyDao.retiredTargetsForOperation(row.operationId).toSet()
+            observedRetiredCount += retired.size
+            if (observedRetiredCount > retiredCount) throw BackupSourceNeedsReview()
             BackupCopyOperation(intent, PhotoCopyReceipt(intent.operationId, checkNotNull(row.fingerprint),
-                intent.destination, mapping))
+                intent.destination, mapping), retired)
+        }.also {
+            if (observedRetiredCount != retiredCount) throw BackupSourceNeedsReview()
         }
     }
 
@@ -979,7 +989,7 @@ internal class PortableBackupStore(
                 val before: (Long) -> Unit = { requireBackupSpace(it + reserve) }
                 val checkpoint: () -> Unit = { context.ensureActive() }
                 if (allowOrganizationTrash) PortableBackupArchive.writeOrganizationTrashCandidateForExport(
-                    stage, cut, before, checkpoint, before, readMedia)
+                    stage, cut, before, checkpoint, before, readMedia, allowRetiredCopyTargets = canConfirmFixtureTrashPurge)
                 else PortableBackupArchive.writeZip64CandidateForExport(stage, cut,
                     beforeWrite = before, checkpoint = checkpoint, beforeMedia = before, media = readMedia)
             } else PortableBackupArchive.writeForExport(stage, cut, beforeWrite = ::requireBackupSpace,
@@ -1248,7 +1258,8 @@ internal class PortableBackupStore(
                 PortableBackupArchivePolicy.CLASSIC ->
                     PortableBackupArchive.readForRestore(file, beforeStagingMedia, stageMedia)
                 PortableBackupArchivePolicy.ZIP64_CANDIDATE -> if (allowOrganizationTrash)
-                    PortableBackupArchive.readOrganizationTrashCandidateForRestore(file, beforeStagingMedia, stageMedia)
+                    PortableBackupArchive.readOrganizationTrashCandidateForRestore(file, beforeStagingMedia, stageMedia,
+                        allowRetiredCopyTargets = canConfirmFixtureTrashPurge)
                 else PortableBackupArchive.readZip64CandidateForRestore(file, beforeStagingMedia, stageMedia)
             }
             // The archive is closed and every byte required for publication
@@ -1326,7 +1337,7 @@ internal class PortableBackupStore(
                         insertHead(doc.head)
                         doc.nodeId?.let { organizationDao.insertPlacement(PhotoPlacement(doc.head.documentId, it)) }
                     }
-                    for ((intent, receipt) in cut.copyOperations) {
+                    for ((intent, receipt, retired) in cut.copyOperations) {
                         context.ensureActive()
                         val op = intent.operationId.toString()
                         copyDao.reserve(PhotoCopyOperationRow(op, OrganizationPhotoCopyIntentCodec.encode(intent), null))
@@ -1334,6 +1345,12 @@ internal class PortableBackupStore(
                             copyDao.insertOrigin(PhotoCopyOriginRow(origin.targetId, op, origin.sourceId, origin.sourceRevision))
                         }
                         check(copyDao.complete(op, receipt.fingerprint) == 1)
+                        for (id in retired) {
+                            context.ensureActive()
+                            // Historical target identity only. No local Trash group,
+                            // filesystem identity or removal authority comes from ZIP.
+                            copyDao.insertRetiredTarget(PhotoCopyRetiredTarget(id))
+                        }
                     }
                     for (entry in cut.trashEntries) {
                         context.ensureActive()

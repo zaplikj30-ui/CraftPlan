@@ -196,7 +196,7 @@ internal interface BackupCatalogDao {
         UNION ALL SELECT 1 FROM photo_trash UNION ALL SELECT 1 FROM organization_tree_trash
         UNION ALL SELECT 1 FROM organization_tree_trash_restore_receipt
         UNION ALL SELECT 1 FROM trash_photo_retirement UNION ALL SELECT 1 FROM trash_group_retirement
-        UNION ALL SELECT 1 FROM trash_node_retirement)""")
+        UNION ALL SELECT 1 FROM trash_node_retirement UNION ALL SELECT 1 FROM photo_copy_retired_target)""")
     suspend fun hasNonSyntheticWork(): Boolean
 
     @Query("SELECT EXISTS(SELECT 1 FROM organization_tree_trash)")
@@ -318,13 +318,21 @@ internal val TRASH_RETAINED_COPY_PROOF_MIGRATION = object : Migration(11, 12) {
     }
 }
 
+internal val RETIRED_COPY_TARGET_MIGRATION = object : Migration(12, 13) {
+    override suspend fun migrate(connection: SQLiteConnection) {
+        connection.executeSQL("""CREATE TABLE photo_copy_retired_target (
+            targetId TEXT NOT NULL PRIMARY KEY, FOREIGN KEY(targetId)
+            REFERENCES photo_copy_origin(targetId) ON UPDATE NO ACTION ON DELETE NO ACTION)""")
+    }
+}
+
 @Database(
     entities = [DocumentHead::class, DocumentRevision::class, PhotoImportRow::class,
-        OrganizationNode::class, PhotoPlacement::class, PhotoCopyOperationRow::class, PhotoCopyOriginRow::class,
+        OrganizationNode::class, PhotoPlacement::class, PhotoCopyOperationRow::class, PhotoCopyOriginRow::class, PhotoCopyRetiredTarget::class,
         PhotoTrashEntry::class, BackupCopyReceipt::class, OrganizationTrashMarker::class, OrganizationTrashRestoreReceipt::class,
         TrashRetirementWorkspace::class, TrashPhotoRetirementReceipt::class, TrashGroupRetirementReceipt::class,
         TrashNodeRetirement::class],
-    version = 12,
+    version = 13,
 )
 internal abstract class DocumentDatabase : RoomDatabase() {
     abstract fun documents(): DocumentDao

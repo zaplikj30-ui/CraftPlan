@@ -234,7 +234,7 @@ class StorageRuntimeQaTest {
             db.useWriterConnection { writer ->
                 writer.usePrepared("PRAGMA user_version") {
                     assertTrue(it.step())
-                    assertEquals(12L, it.getLong(0))
+                    assertEquals(13L, it.getLong(0))
                 }
             }
         }
@@ -357,6 +357,82 @@ class StorageRuntimeQaTest {
             }
         }
     }
+
+    @Test
+    fun retiredCopyArchiveRoomRoundTripDoesNotGrantLocalFileRemoval() =
+        isolated(allowIsolatedM2Tablet = true) {
+            val source = PhotoId(UUID.randomUUID().toString())
+            seedV2Photo(source)
+            val operation = UUID.randomUUID()
+            withDatabase { db ->
+                val (organization, imports) = organizedImports(db)
+                val stage = imports.receiveInto(photoBytes.inputStream(), null, PhotoQuality.FULL, null)
+                val second = stage.photoId
+                imports.confirm(stage, StoredPhoto.synthetic.copy(id = second, mediaId = UUID.randomUUID()))
+                val (_, destination) = organization.createJobWithCustomer(
+                    UUID.randomUUID().toString(), listOf("Cvičný", "", ""), UUID.randomUUID().toString(),
+                    "Cvičná cílová zakázka", "", "",
+                )
+                val copying = copyStore(db)
+                val intent = copying.pin(operation, mapOf(source to null, second to null), destination.id)
+                copying.reserve(intent)
+                val receipt = copying.resume(operation)
+                val retired = receipt.origins.single { it.sourceId == second.name }.targetId
+                val survivor = PhotoId(receipt.origins.single { it.targetId != retired }.targetId)
+                val expected = imports.open(survivor)
+                val prior = backupStore(db, imports).exportToPrivateStage()
+                val stagedV5 = File.createTempFile("retired-copy-room-", ".zip", backupDirectoryForTest())
+                try {
+                    val cut = PortableBackupArchive.read(prior)
+                    val projection = cut.copy(documents = cut.documents.filter { it.head.documentId != retired },
+                        copyOperations = listOf(BackupCopyOperation(intent, receipt, setOf(retired))))
+                    PortableBackupArchive.writeRetiredCopyTargetCandidate(stagedV5, projection) { photo ->
+                        assertNotEquals(retired, photo.id.documentId)
+                        photoBytes
+                    }
+                    val isolatedTarget = newBackupTarget()
+                    isolatedTarget.withDatabase { restored ->
+                        val (_, restoredImports) = isolatedTarget.organizedImports(restored)
+                        val standard = isolatedTarget.backupStore(restored, restoredImports)
+                        assertTrue(runCatching { stagedV5.inputStream().use { standard.restoreOrganizationTrashCleanCandidate(it) } }
+                            .exceptionOrNull() is InvalidPortableBackup)
+                        assertFalse(restored.backupCatalog().hasNonSyntheticWork())
+                        val gated = isolatedTarget.backupStore(restored, restoredImports,
+                            retirementQa = TrashPhotoRetirementQa.forFixture(context, TrashEditorAccess()))
+                        val actual = stagedV5.inputStream().use { gated.restoreOrganizationTrashCleanCandidate(it) }
+                        assertEquals(projection.copyOperations, actual.copyOperations)
+                        assertTrue(RoomDocumentTransactions(restored).isRetiredPhotoIdentity(retired, null))
+                        assertFalse(restored.trashPhotoRetirement().hasAnyRetirement())
+                        assertTrue(restored.trashPhotoRetirement().pendingGroupOperations().isEmpty())
+                        assertTrue(restored.backupCatalog().hasNonSyntheticWork())
+                        assertNull(restored.documents().head(retired))
+                        val retry = isolatedTarget.copyStore(restored,
+                            beforeMedia = { error("Historical acknowledgement must not copy again") })
+                        assertEquals(receipt, retry.resume(operation))
+                        assertEquals(listOf(survivor), restoredImports.list().inOrganization(destination.id))
+                        val kept = restoredImports.open(survivor)
+                        assertEquals(expected.version, kept.version)
+                        assertEquals(expected.snapshot, kept.snapshot)
+                        assertArrayEquals(expected.photoBytes, kept.photoBytes)
+                        assertTrue(runCatching { stagedV5.inputStream().use { gated.restoreOrganizationTrashCleanCandidate(it) } }
+                            .exceptionOrNull() is BackupTargetNotEmpty)
+                        val reexported = gated.exportOrganizationTrashCandidateToPrivateStage(includeTrash = false)
+                        try {
+                            val exported = PortableBackupArchive.readRetiredCopyTargetCandidate(reexported)
+                            assertFalse(exported.includesTrash)
+                            assertEquals(projection.copyOperations, exported.copyOperations)
+                            assertEquals(projection.documents.map { it.head }, exported.documents.map { it.head })
+                        } finally {
+                            check(reexported.delete())
+                        }
+                    }
+                    assertNotNull(db.documents().head(retired)) // Projection never changes the original fixture.
+                } finally {
+                    check(prior.delete())
+                    check(stagedV5.delete())
+                }
+            }
+        }
 
     @Test
     fun trashHistoricalCopySourceOnlyAfterExactSurvivingFileProofAndRestoresCopy() =
@@ -596,7 +672,7 @@ class StorageRuntimeQaTest {
             db.useWriterConnection { writer ->
                 writer.usePrepared("PRAGMA user_version") {
                     assertTrue(it.step())
-                    assertEquals(12L, it.getLong(0))
+                    assertEquals(13L, it.getLong(0))
                 }
                 writer.usePrepared("PRAGMA foreign_key_check") { assertFalse(it.step()) }
             }
@@ -1059,7 +1135,7 @@ class StorageRuntimeQaTest {
             db.useWriterConnection { writer ->
                 writer.usePrepared("PRAGMA user_version") {
                     assertTrue(it.step())
-                    assertEquals(12L, it.getLong(0))
+                    assertEquals(13L, it.getLong(0))
                 }
                 writer.usePrepared("PRAGMA foreign_key_check") { assertFalse(it.step()) }
             }
@@ -1248,7 +1324,7 @@ class StorageRuntimeQaTest {
                 db.useWriterConnection { writer ->
                     writer.usePrepared("PRAGMA user_version") {
                         assertTrue(it.step())
-                        assertEquals(12L, it.getLong(0))
+                        assertEquals(13L, it.getLong(0))
                     }
                     writer.usePrepared("PRAGMA foreign_key_check") { assertFalse(it.step()) }
                 }

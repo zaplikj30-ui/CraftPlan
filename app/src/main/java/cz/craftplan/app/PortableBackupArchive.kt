@@ -18,6 +18,7 @@ import java.util.zip.ZipOutputStream
  * this writer produces: ordinary single-volume ZIP, stored entries, no comments. */
 internal const val MAX_BACKUP_FILE_BYTES = 2L * 1024 * 1024 * 1024
 internal const val MAX_BACKUP_DOCUMENTS = 2_000
+internal const val MAX_BACKUP_RETIRED_COPY_TARGETS = MAX_BACKUP_DOCUMENTS
 internal const val MAX_BACKUP_NODES = 10_000
 internal const val MAX_BACKUP_SNAPSHOT_BYTES = 32 * 1024 * 1024
 internal const val MAX_BACKUP_REVISIONS = 20_000
@@ -78,7 +79,6 @@ internal object PortableBackupArchive {
     private const val PHOTO_TRASH_FORMAT = 3
     private const val ORGANIZATION_TRASH_FORMAT = 4
     private const val RETIRED_COPY_TARGET_FORMAT = 5
-    private const val MAX_RETIRED_COPY_TARGETS = MAX_BACKUP_DOCUMENTS
     private const val SCOPE_FULL = 0
     private const val SCOPE_WITHOUT_TRASH = 1
     private const val MAX_COPY_INTENT_BYTES = 512 * 1024
@@ -118,16 +118,18 @@ internal object PortableBackupArchive {
     internal fun writeOrganizationTrashCandidateForExport(
         output: File, cut: BackupCut, beforeWrite: (Long) -> Unit, checkpoint: () -> Unit,
         beforeMedia: (Long) -> Unit, media: (StoredPhoto) -> ByteArray,
+        allowRetiredCopyTargets: Boolean = false,
     ) = writeWithPolicy(output, cut, PortableBackupArchivePolicy.ZIP64_CANDIDATE,
         media = media, beforeWrite = beforeWrite, checkpoint = checkpoint, beforeMedia = beforeMedia,
-        allowOrganizationTrash = true)
+        allowOrganizationTrash = true, allowRetiredCopyTargets = allowRetiredCopyTargets)
 
     internal fun readOrganizationTrashCandidateForRestore(
         file: File,
         beforeStagingMedia: (Long) -> Unit,
         stageMedia: (StoredPhoto, ByteArray) -> Unit,
+        allowRetiredCopyTargets: Boolean = false,
     ): BackupCut = readWithDirectoryPolicy(file, PortableBackupArchivePolicy.ZIP64_CANDIDATE, stageMedia,
-        beforeStagingMedia, allowOrganizationTrash = true)
+        beforeStagingMedia, allowOrganizationTrash = true, allowRetiredCopyTargets = allowRetiredCopyTargets)
 
     /** Check the conservative write budget before writing even the header. */
     internal fun writeForExport(
@@ -259,6 +261,15 @@ internal object PortableBackupArchive {
         val nodes = verifyOrganizationMetadata(cut.nodes)
         val documents = cut.documents.associate { it.head.documentId to it.nodeId }
         verifyCopyMetadata(cut.copyOperations, documents.keys)
+        if (cut.copyOperations.any { it.retiredTargetIds.isNotEmpty() }) {
+            val revisions = cut.documents.flatMap { it.revisions }.associateBy { it.revisionId }
+            for (operation in cut.copyOperations) for (pin in operation.intent.sources) {
+                val revision = revisions[pin.head.revisionId] ?: continue // Historical source may no longer be present.
+                rejectUnless(revision.documentId == pin.head.documentId &&
+                    revision.storageGeneration == pin.head.storageGeneration &&
+                    revision.previousRevisionId == pin.head.previousRevisionId, "Copy source revision ownership differs")
+            }
+        }
         verifyTrashMetadata(cut.trashEntries, documents, cut.nodes, cut.organizationTrash, cut.includesTrash)
         return verifyDocumentHistory(cut.documents, nodes.keys)
     }
@@ -367,7 +378,7 @@ internal object PortableBackupArchive {
 
     internal fun verifyCopyMetadata(copies: List<BackupCopyOperation>, documents: Set<String>) {
         val retiredCount = copies.sumOf { it.retiredTargetIds.size.toLong() }
-        rejectUnless(retiredCount <= MAX_RETIRED_COPY_TARGETS && copies.size <= documents.size + retiredCount,
+        rejectUnless(retiredCount <= MAX_BACKUP_RETIRED_COPY_TARGETS && copies.size <= documents.size + retiredCount,
             "Copy operation or retired target count limit")
         val operationIds = hashSetOf<UUID>()
         val targetIds = hashSetOf<String>()
@@ -516,7 +527,7 @@ internal object PortableBackupArchive {
             BackupDocument(head, placement, rows)
         }
         val operations = if (format == LEGACY_FORMAT) emptyList() else {
-            val maxTargets = documents.size + if (format >= RETIRED_COPY_TARGET_FORMAT) MAX_RETIRED_COPY_TARGETS else 0
+            val maxTargets = documents.size + if (format >= RETIRED_COPY_TARGET_FORMAT) MAX_BACKUP_RETIRED_COPY_TARGETS else 0
             val n = d.count(maxTargets).also {
                 rejectUnless(format >= PHOTO_TRASH_FORMAT || it > 0, "Empty copy operation metadata")
             }
@@ -536,7 +547,7 @@ internal object PortableBackupArchive {
                     if (format >= RETIRED_COPY_TARGET_FORMAT) {
                         val state = d.readUnsignedByte()
                         rejectUnless(state in 0..1, "Invalid copy target state")
-                        if (state == 1) rejectUnless(++retiredTargets <= MAX_RETIRED_COPY_TARGETS && retired.add(target),
+                        if (state == 1) rejectUnless(++retiredTargets <= MAX_BACKUP_RETIRED_COPY_TARGETS && retired.add(target),
                             "Repeated or excessive retired copy target")
                     }
                     PhotoCopyOrigin(target, pin.head.documentId, checkNotNull(pin.head.revisionId))
