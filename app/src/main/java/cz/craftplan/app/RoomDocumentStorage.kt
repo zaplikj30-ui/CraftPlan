@@ -52,8 +52,14 @@ private fun openDocumentStorage(context: Context): DocumentStorage {
     val organization = OrganizationStore(database.organization(), transactions, database.photoTrash()) { sync(privateDirectory) }
     val imports = PhotoImports(privateDirectory, sync, ImportStaging(privateDirectory, sync, rename),
         transactions, database.photoImports(), organization, database.photoTrash(), ::repository)
+    // Lazily acquire before touching any backup stage, off the UI thread.
+    // Keeping the object (not just its path) keeps the process lease open.
+    val backupScratch by lazy { PortableBackupScratch.acquire(privateDirectory) }
     val backup = PortableBackupStore(privateDirectory, sync, rename, transactions,
-        database.organization(), database.photoImports(), database.backupCatalog(), database.photoCopies(), database.photoTrash(), { !imports.hasBackupDrafts() }) { photo, bytes ->
+        database.organization(), database.photoImports(), database.backupCatalog(), database.photoCopies(),
+        database.photoTrash(), { !imports.hasBackupDrafts() },
+        scratchDirectory = { backupScratch.directory },
+    ) { photo, bytes ->
         val candidate = ImportCandidate(photo.id, photo.sha256)
         val admitted = if (photo.mimeType == PhotoMediaFormat.JPEG.mime) previewJpeg(candidate, bytes, photo)
             else previewStaticImport(candidate, bytes, photo)

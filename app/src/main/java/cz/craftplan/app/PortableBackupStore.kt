@@ -30,6 +30,7 @@ internal class PortableBackupStore(
     private val trashDao: PhotoTrashDao,
     private val noRecoverableDrafts: suspend () -> Boolean,
     private val availableBytes: (() -> Long)? = null,
+    private val scratchDirectory: () -> File = { directory },
     private val verifyPhoto: (StoredPhoto, ByteArray) -> Unit,
 ) {
     /** Make a single Room read snapshot. Existing confirmed media/revisions are
@@ -84,7 +85,7 @@ internal class PortableBackupStore(
     suspend fun exportToPrivateStage(): File {
         val cut = confirmedCut()
         val context = currentCoroutineContext()
-        val stage = Files.createTempFile(directory.toPath(), ".craftplan-backup-", ".zip").toFile()
+        val stage = Files.createTempFile(scratchDirectory().toPath(), ".craftplan-backup-", ".zip").toFile()
         var completed = false
         try {
             PortableBackupArchive.writeForExport(stage, cut, beforeWrite = ::requireBackupSpace,
@@ -116,7 +117,7 @@ internal class PortableBackupStore(
             throw BackupTargetNotEmpty()
         }
         val context = currentCoroutineContext()
-        val stage = Files.createTempDirectory(directory.toPath(), ".craftplan-restore-").toFile()
+        val stage = Files.createTempDirectory(scratchDirectory().toPath(), ".craftplan-restore-").toFile()
         val file = File(stage, "incoming.zip")
         val media = linkedMapOf<StoredPhoto, File>()
         // Final media that were definitely introduced during this attempt.
