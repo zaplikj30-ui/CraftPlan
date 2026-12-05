@@ -206,12 +206,24 @@ internal object PortableBackupArchive {
         stageMedia: (StoredPhoto, ByteArray) -> Unit,
     ): BackupCut = readWithDirectoryPolicy(file, PortableBackupArchivePolicy.ZIP64_CANDIDATE, stageMedia, beforeStagingMedia)
 
+    /** Copy preflight recognizes known history formats only to reject their
+     * unsupported semantics before allocating or decoding photo media. */
+    internal fun readZip64ForCopyPreparation(
+        file: File,
+        beforeStagingMedia: (Long) -> Unit,
+        stageMedia: (StoredPhoto, ByteArray) -> Unit,
+        checkpoint: () -> Unit,
+    ): BackupCut = readWithDirectoryPolicy(file, PortableBackupArchivePolicy.ZIP64_CANDIDATE,
+        stageMedia, beforeStagingMedia, checkpoint, allowOrganizationTrash = true,
+        allowRetiredCopyTargets = true, beforeMedia = ::requireSupportedBackupCopyHistory)
+
     private fun readWithDirectoryPolicy(
         file: File, policy: PortableBackupArchivePolicy, stageMedia: (StoredPhoto, ByteArray) -> Unit,
         beforeStagingMedia: (Long) -> Unit = {},
         checkpoint: () -> Unit = {},
         allowOrganizationTrash: Boolean = false,
         allowRetiredCopyTargets: Boolean = false,
+        beforeMedia: (BackupCut) -> Unit = {},
     ): BackupCut {
         try {
             checkpoint()
@@ -237,6 +249,7 @@ internal object PortableBackupArchive {
                 rejectUnless(mediaBytes <= policy.maxBytes, "Archive size limit")
                 rejectUnless(photos.all { byName.getValue(path(it)).size == it.size.toLong() },
                     "Declared photo length differs")
+                beforeMedia(cut)
                 beforeStagingMedia(mediaBytes)
                 for (photo in photos) {
                     checkpoint()

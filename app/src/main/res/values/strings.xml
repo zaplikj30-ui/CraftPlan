@@ -483,6 +483,8 @@
     <string name="backup_no_space">Pro zálohu nebo obnovu není dost volného místa.</string>
     <string name="backup_operation_failed">Operaci se nepodařilo dokončit.</string>
     <string name="backup_import_copy">Importovat jako kopii</string>
+    <string name="backup_import_copy_has_history">Záloha obsahuje historii kopírování fotek, kterou zatím nejde přenést do obsazené aplikace. Nic se nepřidalo ani nepřepsalo.</string>
+    <string name="backup_import_copy_has_job_trash">Záloha obsahuje zakázky nebo složky v Koši. Import jako kopie je zatím neumí zachovat. Nic se nepřidalo ani nepřepsalo.</string>
     <string name="backup_import_copy_preparing">Připravuji kopii ze zálohy…</string>
     <string name="backup_import_copy_summary">Přibude: zákazníci %1$d, zakázky %2$d, složky %3$d, fotografie %4$d, revize %5$d.</string>
     <string name="backup_import_copy_space">Odhad velikosti dat kopie: %1$s. Před zápisem se znovu zkontroluje volné místo.</string>

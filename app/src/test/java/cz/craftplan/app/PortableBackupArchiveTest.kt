@@ -79,6 +79,7 @@ class PortableBackupArchiveTest {
         val file = folder.newFile()
         PortableBackupArchive.writeOrganizationTrashCandidate(file, cut) { sample }
         assertEquals(4, formatVersion(file))
+        assertCopyHistoryRefusedBeforeMedia(file, UnsupportedBackupCopyReason.ORGANIZATION_TRASH)
         val restored = PortableBackupArchive.readOrganizationTrashCandidate(file) { _, bytes ->
             assertArrayEquals(sample, bytes)
         }
@@ -99,6 +100,21 @@ class PortableBackupArchiveTest {
         assertEquals(0, blank.length())
         assertEquals(UnsupportedBackupCopyReason.ORGANIZATION_TRASH,
             assertThrows(UnsupportedBackupCopy::class.java) { planPortableBackupCopy(cut) }.reason)
+    }
+
+    private fun assertCopyHistoryRefusedBeforeMedia(file: File, reason: UnsupportedBackupCopyReason) {
+        assertEquals(reason, assertThrows(UnsupportedBackupCopy::class.java) {
+            PortableBackupArchive.readZip64ForCopyPreparation(file,
+                beforeStagingMedia = { fail("Unexpected staging budget") },
+                stageMedia = { _, _ -> fail("Unsupported history must not stage media") },
+                checkpoint = {})
+        }.reason)
+        val scratch = folder.newFolder()
+        assertEquals(reason, assertThrows(UnsupportedBackupCopy::class.java) {
+            PortableBackupPreparedCopy.prepare(scratch, { Long.MAX_VALUE },
+                { _, _ -> fail("Unsupported history must not decode a photo") }) { file.inputStream() }
+        }.reason)
+        assertTrue(scratch.listFiles()!!.isEmpty())
     }
 
     private fun firstMeasurement(document: BackupDocument) =
@@ -466,6 +482,7 @@ class PortableBackupArchiveTest {
                 sample
             }
             assertEquals(5, formatVersion(file))
+            assertCopyHistoryRefusedBeforeMedia(file, UnsupportedBackupCopyReason.COPY_PROVENANCE)
             val restored = PortableBackupArchive.readRetiredCopyTargetCandidate(file)
             assertEquals(source.copyOperations, restored.copyOperations)
             assertEquals(surviving.map { it.head }, restored.documents.map { it.head })
@@ -484,6 +501,7 @@ class PortableBackupArchiveTest {
         val full = original.copy(documents = plan.photos.map { it.target }, copyOperations = listOf(operation))
         val legacy = folder.newFile()
         PortableBackupArchive.writeOrganizationTrashCandidate(legacy, full) { sample }
+        assertCopyHistoryRefusedBeforeMedia(legacy, UnsupportedBackupCopyReason.COPY_PROVENANCE)
         assertEquals(2, formatVersion(legacy))
         assertEquals(full.copyOperations, PortableBackupArchive.readRetiredCopyTargetCandidate(legacy).copyOperations)
     }

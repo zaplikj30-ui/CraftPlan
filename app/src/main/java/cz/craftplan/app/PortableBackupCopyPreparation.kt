@@ -103,10 +103,10 @@ internal class PortableBackupPreparedCopy private constructor(
                     }
                 }
                 control?.beginValidation()
-                val original = PortableBackupArchive.readZip64CandidateForRestore(zip, { bytes ->
+                val original = PortableBackupArchive.readZip64ForCopyPreparation(zip, beforeStagingMedia = { bytes ->
                     checkActive()
                     if (availableBytes() < bytes + 16L * 1024 * 1024) throw PhotoSpaceUnavailable()
-                }) { photo, bytes ->
+                }, stageMedia = { photo, bytes ->
                     checkActive()
                     verifyPhoto(photo, bytes)
                     checkActive()
@@ -116,7 +116,7 @@ internal class PortableBackupPreparedCopy private constructor(
                         output.write(bytes)
                         output.fd.sync()
                     }
-                }
+                }, checkpoint = ::checkActive)
                 Files.delete(zip.toPath())
                 checkActive()
                 val plan = planPortableBackupCopy(original, checkpoint = ::checkActive)

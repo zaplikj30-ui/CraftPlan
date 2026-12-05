@@ -14,11 +14,7 @@ internal enum class UnsupportedBackupCopyReason { COPY_PROVENANCE, ORGANIZATION_
 internal class UnsupportedBackupCopy(val reason: UnsupportedBackupCopyReason) :
     java.io.IOException("The backup cannot be safely imported as a copy: ${reason.name}")
 
-internal fun planPortableBackupCopy(
-    source: BackupCut,
-    nextIdentity: () -> UUID = UUID::randomUUID,
-    checkpoint: () -> Unit = {},
-): PortableBackupCopyPlan {
+internal fun requireSupportedBackupCopyHistory(source: BackupCut) {
     // A completed copy fingerprint commits the original source and target snapshots.
     // The full historical inputs are not required to be in the archive. Without
     // a defined representation for remapped provenance, never drop or forge it.
@@ -30,6 +26,14 @@ internal fun planPortableBackupCopy(
     if (source.organizationTrash.isNotEmpty()) {
         throw UnsupportedBackupCopy(UnsupportedBackupCopyReason.ORGANIZATION_TRASH)
     }
+}
+
+internal fun planPortableBackupCopy(
+    source: BackupCut,
+    nextIdentity: () -> UUID = UUID::randomUUID,
+    checkpoint: () -> Unit = {},
+): PortableBackupCopyPlan {
+    requireSupportedBackupCopyHistory(source)
     val sourcePhotos = PortableBackupArchive.verifyManifest(source)
     val existingIds = hashSetOf(source.backupId, source.snapshotCutId)
     source.nodes.forEach { existingIds += it.id }

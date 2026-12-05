@@ -439,6 +439,10 @@ internal class PortableBackupUiState(
                 notice = when (error) {
                     is BackupRestoreCancelled -> R.string.backup_restore_cancelled
                     is BackupTargetNotEmpty -> R.string.backup_target_not_empty
+                    is UnsupportedBackupCopy -> when (error.reason) {
+                        UnsupportedBackupCopyReason.COPY_PROVENANCE -> R.string.backup_import_copy_has_history
+                        UnsupportedBackupCopyReason.ORGANIZATION_TRASH -> R.string.backup_import_copy_has_job_trash
+                    }
                     is BackupSourceNeedsReview -> R.string.backup_pending_photos
                     is BackupTrashSelectionConflict -> R.string.backup_trash_conflict
                     is BackupPublicationUncertain -> R.string.backup_restore_uncertain
