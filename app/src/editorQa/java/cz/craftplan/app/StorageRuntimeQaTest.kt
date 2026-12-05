@@ -1177,6 +1177,66 @@ class StorageRuntimeQaTest {
         }
 
     @Test
+    fun organizationTreeTrashGuardsDirectReadsAndStaleWrites() = isolated(allowIsolatedM2Tablet = true) {
+        val photo = PhotoId(UUID.randomUUID().toString())
+        val original = seedV2Photo(photo)
+        withDatabase { db ->
+            val tx = RoomDocumentTransactions(db)
+            val (organization, imports) = organizedImports(db, guardTreeTrash = true)
+            val (customer, job) = organization.createJobWithCustomer(
+                UUID.randomUUID().toString(), listOf("Cvičný", "", ""),
+                UUID.randomUUID().toString(), "Cvičná zakázka", "", "")
+            val other = organization.create(UUID.randomUUID().toString(), OrganizationKind.JOB,
+                customer.id, "Aktivní", "", "")
+            val folder = organization.create(UUID.randomUUID().toString(), OrganizationKind.FOLDER,
+                job.id, "Cvičná složka", "", "")
+            organization.moveConfirmedPhotos(mapOf(photo to null), folder.id)
+            assertEquals(listOf(photo), imports.list().confirmed)
+            val copies = copyStore(db, guardTreeTrash = true)
+            val pinned = copies.pin(UUID.randomUUID(), mapOf(photo to folder.id), other.id)
+            val trash = trashStore(db, guardTreeTrash = true)
+            val tree = OrganizationTreeTrashStore(tx, db.organization(), db.organizationTreeTrash(),
+                db.photoCopies(), db.photoTrash(), { !imports.hasBackupDrafts() }, { syncPrivateDirectory(dbFile.parentFile!!) })
+            val marker = tree.put(job, UUID.randomUUID(), 1)
+            assertEquals(setOf(customer.id, other.id), organization.nodes().map { it.id }.toSet())
+            assertFalse(photo in imports.list().confirmed)
+            assertNull(imports.loadOrganizationThumbnail(photo))
+            assertTrue(runCatching { imports.open(photo) }.exceptionOrNull() is PhotoTrashConflict)
+            assertTrue(runCatching { imports.recoverConfirmed(photo) }.exceptionOrNull() is PhotoTrashConflict)
+            assertTrue(runCatching { organization.editDetails(job, "Neměnit", "", "") }
+                .exceptionOrNull() is OrganizationTreeTrashConflict)
+            assertTrue(runCatching { organization.reserve(PhotoId(UUID.randomUUID().toString()), folder.id) }
+                .exceptionOrNull() is OrganizationTreeTrashConflict)
+            assertTrue(runCatching { organization.create(UUID.randomUUID().toString(), OrganizationKind.FOLDER,
+                folder.id, "", "", "") }.exceptionOrNull() is OrganizationTreeTrashConflict)
+            assertTrue(runCatching { organization.moveConfirmedPhotos(mapOf(photo to folder.id), other.id) }
+                .exceptionOrNull() is OrganizationTreeTrashConflict)
+            assertTrue(runCatching { copies.reserve(pinned) }.exceptionOrNull() is PhotoCopyConflict)
+            assertTrue(runCatching { trash.trash(mapOf(photo to PhotoTrashLocation(folder.id)), UUID.randomUUID(), 2) }
+                .exceptionOrNull() is PhotoTrashConflict)
+            val pending = DocumentSave(original.ack.version, 20, original.snapshot)
+            assertTrue(generateSequence(runCatching { imports.save(pending) }.exceptionOrNull()) { it.cause }
+                .any { it is PhotoTrashConflict })
+            assertEquals(folder.id, organization.placement(photo))
+            assertEquals(original.targetId, tx.read { head(photo.documentId)?.revisionId })
+            assertTrue(trash.entries().isEmpty())
+            tree.restore(marker)
+            assertEquals(listOf(photo), imports.list().confirmed)
+            assertEquals(original.snapshot, imports.open(photo).snapshot)
+            assertArrayEquals(photoBytes, imports.open(photo).photoBytes)
+            val otherMarker = tree.put(other, UUID.randomUUID(), 2)
+            assertTrue(runCatching { trash.trash(mapOf(photo to PhotoTrashLocation(folder.id)),
+                UUID.fromString(otherMarker.token), 3) }.exceptionOrNull() is PhotoTrashConflict)
+            tree.restore(otherMarker)
+            val photoMarker = trash.trash(mapOf(photo to PhotoTrashLocation(folder.id)), UUID.randomUUID(), 3)
+            tree.put(job, UUID.randomUUID(), 4)
+            assertEquals(1, trash.restore(photoMarker))
+            assertNull(organization.placement(photo))
+            assertTrue(trash.entries().single().restoredToRecovery)
+        }
+    }
+
+    @Test
     fun organizationTreeTrashTravelsThroughRoomBackupWithRollbackAndOptionalOmission() =
         isolated(allowIsolatedM2Tablet = true, timeoutMs = 120_000) {
             val hiddenPhoto = PhotoId(UUID.randomUUID().toString())
@@ -2434,21 +2494,24 @@ class StorageRuntimeQaTest {
                 })
         }
 
-        fun organizedImports(db: DocumentDatabase): Pair<OrganizationStore, PhotoImports> {
+        fun organizedImports(db: DocumentDatabase, guardTreeTrash: Boolean = false): Pair<OrganizationStore, PhotoImports> {
             val transactions = RoomDocumentTransactions(db)
             val sync = ::syncPrivateDirectory
             val rename: (File, File) -> Unit = { stage, final -> Os.rename(stage.path, final.path) }
-            val organization = OrganizationStore(db.organization(), transactions, db.photoTrash()) { sync(directory) }
+            val organization = OrganizationStore(db.organization(), transactions, db.photoTrash(),
+                db.organizationTreeTrash().takeIf { guardTreeTrash }) { sync(directory) }
             return organization to PhotoImports(directory, sync, ImportStaging(directory, sync, rename),
                 transactions, db.photoImports(), organization, db.photoTrash()) { photo, source ->
                 DocumentRepository(transactions, PrivatePhotoStore(directory, sync, rename, photo, source),
-                    isTrashed = { db.photoTrash().isTrashed(photo.id.documentId) },
+                    isTrashed = { db.photoTrash().isTrashed(photo.id.documentId) ||
+                        organization.hidesPhotoInTransaction(photo.id) },
                 ) { sync(directory) }
             }
         }
 
-        fun trashStore(db: DocumentDatabase) = PhotoTrashStore(RoomDocumentTransactions(db), db.organization(),
-            db.photoTrash(), db.photoCopies()) { syncPrivateDirectory(directory) }
+        fun trashStore(db: DocumentDatabase, guardTreeTrash: Boolean = false) = PhotoTrashStore(
+            RoomDocumentTransactions(db), db.organization(), db.photoTrash(), db.photoCopies(),
+            db.organizationTreeTrash().takeIf { guardTreeTrash }) { syncPrivateDirectory(directory) }
 
         fun mediaFile(photo: StoredPhoto): File = File(directory, photo.mediaFileName())
 
@@ -2457,6 +2520,7 @@ class StorageRuntimeQaTest {
             beforeMedia: () -> Unit = {},
             afterDirectorySync: () -> Unit = {},
             afterDiscard: () -> Unit = {},
+            guardTreeTrash: Boolean = false,
         ): RoomPhotoCopyStore {
             val media = OrganizationPhotoCopyMedia(directory, ::syncPrivateDirectory) { stage, final ->
                 Os.rename(stage.path, final.path)
@@ -2465,6 +2529,7 @@ class StorageRuntimeQaTest {
                 db.photoTrash(), { source, target -> beforeMedia(); media.prepare(source, target) },
                 { syncPrivateDirectory(directory); afterDirectorySync() },
                 { target -> media.discardUnpublished(target); afterDiscard() },
+                db.organizationTreeTrash().takeIf { guardTreeTrash },
             )
         }
 

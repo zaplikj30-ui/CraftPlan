@@ -90,6 +90,7 @@ internal class PhotoTrashStore(
     private val organization: OrganizationDao,
     private val journal: PhotoTrashDao,
     private val copies: PhotoCopyDao,
+    private val treeTrash: OrganizationTreeTrashDao? = null,
     private val syncDatabaseDirectory: () -> Unit,
 ) {
     suspend fun entries(): List<PhotoTrashEntry> = transactions.read { journal.all() }
@@ -101,12 +102,15 @@ internal class PhotoTrashStore(
     ): List<PhotoTrashEntry> {
         require(expected.size in 1..MAX_BACKUP_DOCUMENTS)
         val rows = transactions.write {
-            if (copies.hasPending()) throw PhotoTrashConflict()
+            if (copies.hasPending() || treeTrash?.hasToken(token.toString()) == true) throw PhotoTrashConflict()
+            val hidden = treeTrash.hiddenNodesInTransaction(organization)
             val changes = expected.map { (id, location) ->
                 val key = id.documentId
                 if (head(key)?.revisionId == null) throw PhotoTrashConflict()
                 val original = journal.find(key)
-                val planned = planPhotoTrash(id, location, organization.placement(key), original, token, now)
+                val placement = organization.placement(key)
+                if (placement in hidden) throw PhotoTrashConflict()
+                val planned = planPhotoTrash(id, location, placement, original, token, now)
                 planned to (planned != original)
             }
             for ((entry, changed) in changes) if (changed) {
@@ -129,13 +133,14 @@ internal class PhotoTrashStore(
         require(expected.size in 1..MAX_BACKUP_DOCUMENTS && expected.map { it.photoId }.toSet().size == expected.size)
         val results = transactions.write {
             if (copies.hasPending()) throw PhotoTrashConflict()
+            val hidden = treeTrash.hiddenNodesInTransaction(organization)
             val changes = expected.map { row ->
                 val id = row.photoId
                 if (id == SYNTHETIC_DOCUMENT_ID || head(id)?.revisionId == null) throw PhotoTrashConflict()
                 val original = journal.find(id)
                 val placement = organization.placement(id)
                 val next = planPhotoTrashRestore(row, placement, original,
-                    row.originalNodeId?.let { organization.node(it) } != null)
+                    row.originalNodeId?.let { it !in hidden && organization.node(it) != null } == true)
                 Triple(id, next, original == row)
             }
             for ((id, next, changed) in changes) if (changed) {

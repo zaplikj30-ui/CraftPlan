@@ -142,11 +142,17 @@ internal class PhotoImports(
             it.startsWith("import-") || it.startsWith(".import-") || it.startsWith(".camera-rejected-")
         }
 
+    private data class PublishedPhotoCut(
+        val ids: List<String>, val placements: Map<String, String>,
+        val trash: List<PhotoTrashEntry>, val hiddenNodes: Set<String>,
+    )
+
     suspend fun list(): PhotoList {
         // Repair only proven completed receives; partial streams never become candidates.
         staging.recoverCompletedExternalReceives()
-        val (confirmedIds, placements, trash) = transactions.read {
-            Triple(confirmedPhotoIds(), organization?.publishedPlacements().orEmpty(), photoTrash?.all().orEmpty())
+        val (confirmedIds, placements, trash, hiddenNodes) = transactions.read {
+            PublishedPhotoCut(confirmedPhotoIds(), organization?.publishedPlacements().orEmpty(),
+                photoTrash?.all().orEmpty(), organization?.hiddenNodesInTransaction().orEmpty())
         }
         val hidden = trash.filterNot { it.restoredToRecovery }.mapTo(hashSetOf()) { it.photoId }
         val allPublished = confirmedIds.mapNotNull { id ->
@@ -156,7 +162,7 @@ internal class PhotoImports(
                 null
             }
         }
-        val published = allPublished.filterNot { it.documentId in hidden }
+        val published = allPublished.filterNot { it.documentId in hidden || placements[it.name] in hiddenNodes }
         val cameraAttempts = captures.attempts()
         val committed = allPublished.toHashSet()
         val staged = staging.candidates()
@@ -635,12 +641,12 @@ internal class PhotoImports(
 
     suspend fun open(id: PhotoId): OpenDocument =
         DocumentRepository.openConfirmed(transactions, id, ::existingRepository,
-            isTrashed = { photoTrash?.isTrashed(id.documentId) == true },
+            isTrashed = { isHiddenInTransaction(id) },
         ).also { finishVerifiedImport(it) }
 
     suspend fun recoverConfirmed(id: PhotoId): OpenDocument = captureLock.withLock {
         val recovered = DocumentRepository.openConfirmedMedia(transactions, id,
-            isTrashed = { photoTrash?.isTrashed(id.documentId) == true },
+            isTrashed = { isHiddenInTransaction(id) },
             readMedia = ::readMatchingRecoveryMedia,
         )
         // Match the snapshot and media to the authoritative revision, but keep this session read-only.
@@ -782,7 +788,9 @@ internal class PhotoImports(
 
     /** Display derivative only. Never performs editor open/recovery or any write. */
     suspend fun loadOrganizationThumbnail(id: PhotoId): Bitmap? {
-        val photo = catalogPhoto(id) ?: return null
+        val photo = transactions.read {
+            if (isHiddenInTransaction(id)) null else catalogPhoto(id)
+        } ?: return null
         val file = File(directory, photo.mediaFileName())
         if (!Files.isRegularFile(file.toPath(), NOFOLLOW_LINKS) ||
             file.length() != photo.size.toLong()) return null
@@ -790,6 +798,9 @@ internal class PhotoImports(
         if (bytes.size != photo.size || sha256(bytes) != photo.sha256) return null
         return decodeOrganizationThumbnail(bytes, photo)
     }
+
+    private suspend fun isHiddenInTransaction(id: PhotoId): Boolean =
+        photoTrash?.isTrashed(id.documentId) == true || organization?.hidesPhotoInTransaction(id) == true
 
     private suspend fun catalogPhoto(id: PhotoId): StoredPhoto? =
         catalog.find(id.name)?.let {

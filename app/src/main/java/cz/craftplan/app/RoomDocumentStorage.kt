@@ -41,16 +41,18 @@ private fun openDocumentStorage(context: Context): DocumentStorage {
         // Same private directory. POSIX rename is atomic and is permitted by Android app policy.
         Os.rename(staged.absolutePath, final.absolutePath)
     }
+    val organization = OrganizationStore(database.organization(), transactions, database.photoTrash(),
+        database.organizationTreeTrash()) { sync(privateDirectory) }
     fun repository(photo: StoredPhoto, source: () -> ByteArray) =
         DocumentRepository(transactions, PrivatePhotoStore(privateDirectory, sync, rename, photo, source),
-            isTrashed = { database.photoTrash().isTrashed(photo.id.documentId) },
+            isTrashed = { database.photoTrash().isTrashed(photo.id.documentId) ||
+                organization.hidesPhotoInTransaction(photo.id) },
         ) { sync(privateDirectory) }
     val synthetic = repository(StoredPhoto.synthetic) {
         context.resources.openRawResource(R.raw.synthetic_workbench).use {
             it.readNBytes(StoredPhoto.synthetic.size + 1)
         }
     }
-    val organization = OrganizationStore(database.organization(), transactions, database.photoTrash()) { sync(privateDirectory) }
     val imports = PhotoImports(privateDirectory, sync, ImportStaging(privateDirectory, sync, rename),
         transactions, database.photoImports(), organization, database.photoTrash(), ::repository)
     // Lazily acquire before touching any backup stage, off the UI thread.
@@ -69,7 +71,8 @@ private fun openDocumentStorage(context: Context): DocumentStorage {
     }
     val media = OrganizationPhotoCopyMedia(privateDirectory, sync, rename)
     val journal = RoomPhotoCopyStore(transactions, database.organization(), database.photoImports(),
-        database.photoCopies(), database.photoTrash(), media::prepare, { sync(privateDirectory) }, media::discardUnpublished)
+        database.photoCopies(), database.photoTrash(), media::prepare, { sync(privateDirectory) }, media::discardUnpublished,
+        database.organizationTreeTrash())
     val pendingCopy = context.getSharedPreferences("m2_copy_confirmation", Context.MODE_PRIVATE)
     val copies = OrganizationCopySession(journal, object : OrganizationCopyCheckpoint {
         override fun read(): UUID? = pendingCopy.getString("operation", null)?.let(UUID::fromString)
@@ -87,7 +90,7 @@ private fun openDocumentStorage(context: Context): DocumentStorage {
         }) throw PhotoCopyConflict()
     }
     val trash = PhotoTrashStore(transactions, database.organization(), database.photoTrash(),
-        database.photoCopies()) { sync(privateDirectory) }
+        database.photoCopies(), database.organizationTreeTrash()) { sync(privateDirectory) }
     val backupStartup = if (context.wideBackupEnabled())
         PortableBackupStartup { backup.reconcileZip64CandidatePublication() } else null
     return DocumentStorage(synthetic, imports, organization, backup, copies, trash, backupStartup)

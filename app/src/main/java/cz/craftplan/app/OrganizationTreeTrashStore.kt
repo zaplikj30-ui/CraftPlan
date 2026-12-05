@@ -14,11 +14,23 @@ internal interface OrganizationTreeTrashDao {
     @Query("SELECT * FROM organization_tree_trash WHERE rootId = :id")
     suspend fun marker(id: String): OrganizationTrashMarker?
 
+    @Query("SELECT EXISTS(SELECT 1 FROM organization_tree_trash WHERE token = :token)")
+    suspend fun hasToken(token: String): Boolean
+
     @Insert
     suspend fun insert(marker: OrganizationTrashMarker)
 
     @Query("DELETE FROM organization_tree_trash WHERE rootId = :id AND token = :token")
     suspend fun clear(id: String, token: String): Int
+}
+
+/** Read under the same transaction as the guarded operation. */
+internal suspend fun OrganizationTreeTrashDao?.hiddenNodesInTransaction(
+    organization: OrganizationDao, nodes: List<OrganizationNode>? = null,
+): Set<String> {
+    val markers = this?.all().orEmpty()
+    return if (markers.isEmpty()) emptySet()
+        else OrganizationTrashTree.build(nodes ?: organization.nodes(), markers).hiddenIds
 }
 
 internal class OrganizationTreeTrashConflict : IOException("Organization Trash target changed or has pending work")

@@ -114,16 +114,18 @@ internal class RoomPhotoCopyStore(
     private val prepareMedia: (StoredPhoto, StoredPhoto) -> Unit,
     private val syncDatabaseDirectory: () -> Unit,
     private val discardUnpublishedMedia: (StoredPhoto) -> Unit,
+    private val treeTrash: OrganizationTreeTrashDao? = null,
 ) : OrganizationPhotoCopies {
     override suspend fun pin(
         id: UUID, expected: Map<PhotoId, String?>, destination: String,
     ): OrganizationPhotoCopyIntent = transactions.read {
         require(expected.isNotEmpty())
-        verifyDestination(destination)
+        val hidden = treeTrash.hiddenNodesInTransaction(organization)
+        verifyDestination(destination, hidden)
         val sources = expected.entries.sortedBy { it.key.documentId }.map { (photo, location) ->
             val pinned = head(photo.documentId) ?: throw PhotoCopyConflict()
             if (photo == PhotoId.SYNTHETIC_WORKBENCH || pinned.revisionId == null ||
-                organization.placement(photo.documentId) != location ||
+                organization.placement(photo.documentId) != location || location in hidden ||
                 !catalog.exists(photo.documentId) || photoTrash.isTrashed(photo.documentId)) throw PhotoCopyConflict()
             PhotoCopySourcePin(pinned, location)
         }
@@ -155,10 +157,11 @@ internal class RoomPhotoCopyStore(
                 }
             } else {
                 if (journal.operationExists(token)) throw PhotoCopyConflict()
-                verifyDestination(intent.destination)
+                val hidden = treeTrash.hiddenNodesInTransaction(organization)
+                verifyDestination(intent.destination, hidden)
                 for (pin in intent.sources) {
                     if (head(pin.head.documentId) != pin.head ||
-                        organization.placement(pin.head.documentId) != pin.placement ||
+                        organization.placement(pin.head.documentId) != pin.placement || pin.placement in hidden ||
                         !catalog.exists(pin.head.documentId) || photoTrash.isTrashed(pin.head.documentId)) throw PhotoCopyConflict()
                 }
                 journal.reserve(PhotoCopyOperationRow(token, bytes, null))
@@ -185,7 +188,11 @@ internal class RoomPhotoCopyStore(
         val (confirmed, plan) = transactions.read {
             val receipt = readReceipt(intent)
             if (receipt != null) receipt to null
-            else receipt to planOrganizationPhotoCopy(intent, readSources(intent), verifyDestination(intent.destination))
+            else {
+                val hidden = treeTrash.hiddenNodesInTransaction(organization)
+                receipt to planOrganizationPhotoCopy(intent, readSources(intent, hidden = hidden),
+                    verifyDestination(intent.destination, hidden))
+            }
         }
         if (confirmed != null) return confirmed
         return OrganizationPhotoCopyPublication(databaseFor(intent), prepareMedia, syncDatabaseDirectory)
@@ -261,19 +268,19 @@ internal class RoomPhotoCopyStore(
     private fun isCopyUuid(value: String): Boolean =
         value.length == 36 && runCatching { UUID.fromString(value).toString() == value }.getOrDefault(false)
 
-    private suspend fun verifyDestination(id: String): OrganizationNode =
-        organization.node(id)?.takeIf { it.kind == OrganizationKind.JOB || it.kind == OrganizationKind.FOLDER }
+    private suspend fun verifyDestination(id: String, hidden: Set<String>): OrganizationNode =
+        organization.node(id)?.takeIf { id !in hidden && it.kind in setOf(OrganizationKind.JOB, OrganizationKind.FOLDER) }
             ?: throw PhotoCopyConflict()
 
     private suspend fun DocumentDao.readSources(
-        intent: OrganizationPhotoCopyIntent, requireCurrent: Boolean = true,
+        intent: OrganizationPhotoCopyIntent, requireCurrent: Boolean = true, hidden: Set<String> = emptySet(),
     ): List<BackupDocument> {
         var totalRows = 0
         var totalBytes = 0L
         return intent.sources.map { source ->
             val h = source.head
             if (requireCurrent && (head(h.documentId) != h || organization.placement(h.documentId) != source.placement ||
-                    photoTrash.isTrashed(h.documentId))) {
+                    source.placement in hidden || photoTrash.isTrashed(h.documentId))) {
                 throw PhotoCopyConflict()
             }
             val chain = mutableListOf<DocumentRevision>()
@@ -312,6 +319,7 @@ internal class RoomPhotoCopyStore(
         override suspend fun <T> write(block: suspend PhotoCopyWriter.() -> T): T = transactions.write {
             requireReservation(intent)
             val documents = this
+            val hidden = treeTrash.hiddenNodesInTransaction(organization)
             block(object : PhotoCopyWriter {
                 override suspend fun receipt(operationId: UUID): PhotoCopyReceipt? {
                     if (operationId != intent.operationId) throw PhotoCopyConflict()
@@ -319,12 +327,12 @@ internal class RoomPhotoCopyStore(
                 }
 
                 override suspend fun acceptsDestination(id: String): Boolean =
-                    id == intent.destination && organization.node(id)?.kind in setOf(OrganizationKind.JOB, OrganizationKind.FOLDER)
+                    id == intent.destination && id !in hidden && organization.node(id)?.kind in setOf(OrganizationKind.JOB, OrganizationKind.FOLDER)
 
                 override suspend fun sourceIsUnchanged(source: BackupDocument, photo: StoredPhoto): Boolean {
                     val id = source.head.documentId
                     return documents.head(id) == source.head && organization.placement(id) == source.nodeId &&
-                        !photoTrash.isTrashed(id) &&
+                        source.nodeId !in hidden && !photoTrash.isTrashed(id) &&
                         documents.revisionCount(id) == source.revisions.size.toLong() && catalogMatches(id, photo) &&
                         source.revisions.all { expected ->
                             val current = documents.revision(expected.revisionId) ?: return@all false

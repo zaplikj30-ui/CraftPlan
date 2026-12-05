@@ -86,9 +86,24 @@ internal class OrganizationStore(
     private val dao: OrganizationDao,
     private val transactions: DocumentTransactions,
     private val photoTrash: PhotoTrashDao? = null,
+    private val treeTrash: OrganizationTreeTrashDao? = null,
     private val confirmDirectory: () -> Unit = {},
 ) {
-    suspend fun nodes(): List<OrganizationNode> = dao.nodes()
+    suspend fun nodes(): List<OrganizationNode> = transactions.read {
+        val all = dao.nodes()
+        val hidden = treeTrash.hiddenNodesInTransaction(dao, all)
+        all.filterNot { it.id in hidden }
+    }
+
+    suspend fun hiddenNodesInTransaction(): Set<String> = treeTrash.hiddenNodesInTransaction(dao)
+
+    suspend fun hidesPhotoInTransaction(id: PhotoId): Boolean =
+        dao.placement(id.name)?.let { it in hiddenNodesInTransaction() } == true
+
+    private suspend fun requireActive(vararg ids: String?) {
+        val hidden = hiddenNodesInTransaction()
+        if (ids.any { it in hidden }) throw OrganizationTreeTrashConflict()
+    }
 
     suspend fun create(
         id: String, kind: OrganizationKind, parentId: String?,
@@ -110,6 +125,7 @@ internal class OrganizationStore(
     ): OrganizationNode {
         require(UUID.fromString(id).toString() == id && id != parentId)
         require(name.length <= 200 && address.length <= 500 && note.length <= 4_000)
+        requireActive(id, parentId)
         val parent = parentId?.let { checkNotNull(dao.node(it)) }
         require(kind.allowsParent(parent?.kind))
         val existing = dao.node(id)
@@ -124,6 +140,7 @@ internal class OrganizationStore(
      * Retry of the same requested values re-confirms rather than writing again. */
     suspend fun editDetails(expected: OrganizationNode, name: String, address: String, note: String): OrganizationNode {
         val saved = transactions.write {
+            requireActive(expected.id)
             val current = dao.node(expected.id)
             val requested = planOrganizationDetailsEdit(expected, current, name, address, note)
             if (current != requested &&
@@ -142,6 +159,7 @@ internal class OrganizationStore(
         check(id != PhotoId.SYNTHETIC_WORKBENCH)
         transactions.write {
             check(head(id.documentId) == null && !hasRevisions(id.documentId))
+            requireActive(nodeId)
             checkNotNull(dao.node(nodeId))
             dao.insertPlacement(PhotoPlacement(id.name, nodeId))
         }
@@ -151,12 +169,14 @@ internal class OrganizationStore(
     suspend fun moveConfirmedPhotos(expectedSources: Map<PhotoId, String?>, destination: String) {
         require(expectedSources.isNotEmpty())
         transactions.write {
+            val hidden = hiddenNodesInTransaction()
+            if (destination in hidden) throw OrganizationTreeTrashConflict()
             val node = checkNotNull(dao.node(destination))
             require(node.kind == OrganizationKind.JOB || node.kind == OrganizationKind.FOLDER)
             val actual = expectedSources.keys.associateWith { id ->
                 check(id != PhotoId.SYNTHETIC_WORKBENCH && head(id.documentId)?.revisionId != null)
                 if (photoTrash?.isTrashed(id.documentId) == true) throw PhotoTrashConflict()
-                dao.placement(id.name)
+                dao.placement(id.name).also { if (it in hidden) throw OrganizationTreeTrashConflict() }
             }
             planPhotoMove(expectedSources, actual, destination).forEach { id ->
                 dao.upsertPlacement(PhotoPlacement(id.name, destination))
