@@ -42,6 +42,7 @@ internal fun OrganizationTrashDialog(
     onPurgePreview: ((TrashPurgeSelection, (TrashPurgeConfirmationPreview) -> Unit) -> Unit)? = null,
     onPurgeConfirm: ((TrashPurgeSelection, TrashPurgeConfirmation) -> Unit)? = null,
     purgeOutcome: PhotoEditorState.TrashPurgeOutcome? = null,
+    purgeProgress: List<TrashGroupProgress>? = null,
     onPurgeResume: (() -> Unit)? = null,
 ) {
     val entries = remember(snapshot.trashEntries) { snapshot.trashEntries.filterNot { it.restoredToRecovery } }
@@ -79,6 +80,25 @@ internal fun OrganizationTrashDialog(
                     PhotoEditorState.TrashPurgeOutcome.FILES_PENDING -> R.string.organization_trash_purge_pending
                     PhotoEditorState.TrashPurgeOutcome.COMPLETE -> R.string.organization_trash_purge_complete
                 }))
+                if (!busy && !purgeProgress.isNullOrEmpty()) {
+                    LazyColumn(Modifier.heightIn(max = 132.dp)) {
+                        purgeProgress.forEachIndexed { index, group ->
+                            item {
+                                Text(stringResource(R.string.organization_trash_purge_progress_group,
+                                    index + 1, group.removedNodeCount))
+                            }
+                            itemsIndexed(group.files) { fileIndex, progress ->
+                                val status = stringResource(when (progress) {
+                                    TrashFileProgress.WAITING -> R.string.organization_trash_file_waiting
+                                    TrashFileProgress.REMOVED_UNCONFIRMED -> R.string.organization_trash_file_unconfirmed
+                                    TrashFileProgress.COMPLETE -> R.string.organization_trash_file_complete
+                                    TrashFileProgress.UNVERIFIED -> R.string.organization_trash_file_unverified
+                                })
+                                Text(stringResource(R.string.organization_trash_purge_progress_file, fileIndex + 1, status))
+                            }
+                        }
+                    }
+                }
                 if (onPurgeResume != null) {
                     TextButton(onClick = onPurgeResume, enabled = !busy) {
                         Text(stringResource(R.string.organization_trash_purge_resume))

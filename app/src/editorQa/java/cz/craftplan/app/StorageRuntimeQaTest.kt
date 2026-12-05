@@ -1626,10 +1626,14 @@ class StorageRuntimeQaTest {
                 val untrusted = originals.last()
                 val saved = File(backupDirectoryForTest(), "original-for-replacement-test")
                 Files.move(untrusted.toPath(), saved.toPath())
+                assertEquals(listOf(TrashFileProgress.WAITING, TrashFileProgress.UNVERIFIED),
+                    store.readQaPendingTrashProgress().single().files)
                 assertTrue(runCatching { store.cleanupQaRetiredTrashGroup(prepared) }
                     .exceptionOrNull() is TrashPhotoRetirementConflict)
                 assertArrayEquals(photoBytes, originals.first().readBytes())
                 untrusted.writeBytes(photoBytes)
+                assertEquals(listOf(TrashFileProgress.WAITING, TrashFileProgress.UNVERIFIED),
+                    store.readQaPendingTrashProgress().single().files)
                 assertTrue(runCatching { store.cleanupQaRetiredTrashGroup(prepared) }
                     .exceptionOrNull() is TrashPhotoRetirementConflict)
                 assertEquals(listOf(TRASH_MEDIA_BATCH_DEFERRED, TRASH_MEDIA_BATCH_DEFERRED),
@@ -3250,10 +3254,17 @@ class StorageRuntimeQaTest {
                 assertTrue(previous.all { it.cleanupPhase == priorPhase })
                 val files = previous.map { File(root, it.mediaProof().canonicalName) }
                 assertEquals(if (label == "before") 2 else 1, files.count { it.isFile })
+                val progress = store.readQaPendingTrashProgress().single()
+                assertEquals(1, progress.removedNodeCount)
+                assertEquals(if (label == "before") listOf(TrashFileProgress.WAITING, TrashFileProgress.WAITING)
+                    else listOf(TrashFileProgress.REMOVED_UNCONFIRMED, TrashFileProgress.WAITING), progress.files)
+                assertEquals(previous, db.trashPhotoRetirement().groupPhotos(row[1]))
+                assertEquals(if (label == "before") 2 else 1, files.count { it.isFile })
                 assertArrayEquals(fixture.photoBytes, imports.open(live).photoBytes)
                 val confirmed = checkNotNull(db.trashPhotoRetirement().groupReceipt(row[1]))
                 assertEquals(1, store.resumeQaConfirmedTrashGroups())
                 assertEquals(0, store.resumeQaConfirmedTrashGroups())
+                assertTrue(store.readQaPendingTrashProgress().isEmpty())
                 assertEquals(confirmed, store.cleanupQaRetiredTrashGroup(prepared))
                 assertEquals(confirmed, store.commitQaTrashGroupRetirement(prepared))
                 assertTrue(db.trashPhotoRetirement().groupPhotos(row[1]).all { it.cleanupPhase == TRASH_MEDIA_COMPLETE })

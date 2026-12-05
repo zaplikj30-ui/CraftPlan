@@ -76,6 +76,11 @@ internal fun OrganizationTrashPurgePreviewDialog(
                                 else stringResource(R.string.organization_trash_purge_photo_in_branch, index + 1)
                                 OrganizationPreviewTile(label, OrganizationViewMode.LIST, false, {},
                                     icon = R.drawable.ic_home_gallery, photo = PhotoId(photo.id), thumbnails = thumbnails)
+                                if (onConfirm != null) {
+                                    // The scope and the durable photo proofs are both ordered by document ID.
+                                    Text(stringResource(R.string.organization_trash_purge_preview_number, index + 1),
+                                        style = MaterialTheme.typography.bodySmall)
+                                }
                                 photo.originalLocationId?.let(::path)?.let {
                                     Text(stringResource(R.string.organization_trash_original_path, it),
                                         style = MaterialTheme.typography.bodySmall)

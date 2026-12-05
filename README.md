@@ -4,6 +4,12 @@
 
 **[Mapa závazků a dalších kroků M2–M5](docs/CRAFTPLAN_MAPA_ZAVAZKU.md)** propojuje hlavní plán, katalog požadavků, schválené UX a skutečné ověření. Je to rozcestník, nikoli nový rozsah vývoje.
 
+### M2: přesný přehled přerušeného ručního smazání v Koši
+
+**PASS 5. 12. 2026: 84 cílených JVM bez chyb, selhání či přeskočení; 3/3 dotykových a úložných zkoušek na SM-X936B (10,481 s) a 2/2 ověření po skutečném ukončení pouze testovacího procesu.** Po přerušení mezi dvěma soubory ukázalo UI zvlášť fotografii č. 1 (soubor není vidět; zatím není potvrzeno) a č. 2 (čeká), nikoli celkový úspěch. Stejná čísla jsou v potvrzovacím náhledu; stav neodhaluje interní názvy, cesty ani ID. Volba dokončení ověřila a dokončila jen předem potvrzený výmaz; ostatní zakázka zůstala v Koši. Ověření po ukončení před či po prvním odebrání potvrdilo správně odlišné stavy, že samotné otevření přehledu nic nemění, a že aktivní fotografie zůstala přesná. Chybějící nepřipravený soubor nebo náhrada se stejnými bajty se označí jako neověřená, ne jako odstraněná.
+
+Bez migrace schématu. Přehled ověřuje doklad dávky, databázi, pracovní prostor a stav jednotlivých souborů jen ke čtení. Běžný balíček měl stejný SHA před a po zkoušce. QA APK `f7a56eae42a57b85c5bdeeba2f66bb0967e4905f64ec679f02c85cf23b7199b8`, runner `c8e3a56ea4f4126d5ee7abf42e397d53b31c56cd6166a14d6e058483117014cc`. **NOT RUN:** telefon ani fyzické odpojení napájení. Otevřené: samostatný vstup Vysypat koš, ruční výmaz u vazeb kopírování, produkční dostupnost a další brány M2. Automatický výmaz zůstává vypnutý a tato změna ho nezavádí.
+
 ### M2: potvrzený výmaz přímo v běžném Koši testovacího APK
 
 **PASS 5. 12. 2026: 84 cílených JVM bez chyb, selhání či přeskočení; 5/5 cílených zkoušek na fyzickém SM-X936B (15,664 s).** Test otevřel běžnou nabídku hlavní obrazovky CraftPlan M2 (test) → Koš. Ověřil přesný rozsah označené nově vytvořené cvičné zakázky a její fotky, návrat z náhledu beze změny a pak skutečný stisk „Trvale smazat“. Prošly také oddělený Cvičný Koš, obnovení předem schváleného výmazu, rollback při zápisu a přenosný archiv s Košem i bez něho. Standardní CraftPlan zůstal beze změny.

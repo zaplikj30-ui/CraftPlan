@@ -496,6 +496,13 @@
     <string name="organization_trash_purge_confirm">Trvale smazat</string>
     <string name="organization_trash_purge_confirm_warning">Tímto tlačítkem trvale smažete uvedené položky a jejich kóty. Výmaz nejde vrátit.</string>
     <string name="organization_trash_purge_check_again">Výsledek výmazu se nepodařilo potvrdit. Zkontrolujte aktuální obsah Koše.</string>
+    <string name="organization_trash_purge_progress_group">Mazání %1$d · odebrané zakázky a složky: %2$d</string>
+    <string name="organization_trash_purge_preview_number">Číslo fotografie v tomto mazání: %1$d</string>
+    <string name="organization_trash_purge_progress_file">Fotografie %1$d: %2$s</string>
+    <string name="organization_trash_file_waiting">soubor ještě čeká na smazání</string>
+    <string name="organization_trash_file_unconfirmed">soubor už není vidět, smazání ještě není potvrzené</string>
+    <string name="organization_trash_file_complete">smazání potvrzené</string>
+    <string name="organization_trash_file_unverified">stav souboru se nepodařilo ověřit</string>
     <string name="organization_trash_purge_pending">Položky byly odebrány z Koše. Smazání souborů zatím není potvrzené.</string>
     <string name="organization_trash_purge_complete">Vybrané položky byly trvale smazány.</string>
     <string name="organization_trash_purge_resume">Dokončit potvrzené mazání</string>

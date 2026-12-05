@@ -438,6 +438,50 @@ internal class PortableBackupStore(
         return room.readTrashRetirement { pendingGroupOperations().isNotEmpty() }
     }
 
+    /** A read-only view of the committed deletion receipts. In ARMED state a
+     * missing file is observable, not durably complete. A read never advances cleanup. */
+    internal suspend fun readQaPendingTrashProgress(): List<TrashGroupProgress> {
+        val qa = checkNotNull(trashRetirementQa)
+        val room = checkNotNull(transactions as? RoomDocumentTransactions)
+        return archiveAccess.tryMaintenance {
+            requireQaGroupJournalsAbsent()
+            room.readCheckedTrashRetirement(qa.expectedDatabase(directory)) {
+                val operations = pendingGroupOperations()
+                if (operations.isEmpty()) return@readCheckedTrashRetirement emptyList()
+                val workspaceId = workspace()?.workspaceId ?: throw TrashPhotoRetirementConflict()
+                operations.map { operation ->
+                    currentCoroutineContext().ensureActive()
+                    val group = groupReceipt(operation) ?: throw TrashPhotoRetirementConflict()
+                    if (group.workspaceId != workspaceId) throw TrashPhotoRetirementConflict()
+                    val members = requireQaGroupMemberProofs(group)
+                    TrashGroupProgress(group.nodeCount, members.map { member ->
+                        currentCoroutineContext().ensureActive()
+                        val proof = member.mediaProof()
+                        val file = File(directory, proof.canonicalName)
+                        try {
+                            if (Files.notExists(file.toPath(), NOFOLLOW_LINKS)) {
+                                when (member.cleanupPhase) {
+                                    TRASH_MEDIA_ARMED -> TrashFileProgress.REMOVED_UNCONFIRMED
+                                    TRASH_MEDIA_COMPLETE -> TrashFileProgress.COMPLETE
+                                    else -> TrashFileProgress.UNVERIFIED
+                                }
+                            } else if (member.cleanupPhase == TRASH_MEDIA_COMPLETE) {
+                                TrashFileProgress.UNVERIFIED
+                            } else {
+                                requireExactQaTrashMedia(file, proof)
+                                TrashFileProgress.WAITING
+                            }
+                        } catch (_: IOException) {
+                            TrashFileProgress.UNVERIFIED
+                        } catch (_: android.system.ErrnoException) {
+                            TrashFileProgress.UNVERIFIED
+                        }
+                    })
+                }
+            }
+        } ?: throw TrashPhotoRetirementConflict()
+    }
+
     internal suspend fun resumeQaConfirmedTrashGroups(): Int {
         checkNotNull(trashRetirementQa).checkFixtureDirectory(directory)
         val room = checkNotNull(transactions as? RoomDocumentTransactions)

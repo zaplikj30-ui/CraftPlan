@@ -170,6 +170,27 @@ internal class RoomDocumentTransactions(private val database: DocumentDatabase) 
     suspend fun <T> readTrashRetirement(block: suspend TrashPhotoRetirementDao.() -> T): T =
         read { block(database.trashPhotoRetirement()) }
 
+    suspend fun <T> readCheckedTrashRetirement(
+        expected: File, block: suspend TrashPhotoRetirementDao.() -> T,
+    ): T = database.useReaderConnection { connection ->
+        connection.withTransaction(DEFERRED) {
+            rejectTrashFixtureDatabaseLinks(expected)
+            connection.requireTrashDatabase(expected)
+            block(database.trashPhotoRetirement())
+        }
+    }
+
+    private suspend fun androidx.room3.PooledConnection.requireTrashDatabase(expected: File) {
+        val actual = usePrepared("PRAGMA database_list") { statement ->
+            var path: String? = null
+            while (statement.step()) {
+                if (statement.getText(1) == "main") path = statement.getText(2)
+            }
+            path
+        }
+        if (actual.isNullOrEmpty() || File(actual).canonicalFile != expected) throw TrashPhotoRetirementConflict()
+    }
+
     override suspend fun hasRetiredPhotos(): Boolean = database.trashPhotoRetirement().hasAnyRetirement()
 
     override suspend fun isRetiredPhotoIdentity(documentId: String, mediaId: UUID?): Boolean =
@@ -193,18 +214,7 @@ internal class RoomDocumentTransactions(private val database: DocumentDatabase) 
                 check(connection.usePrepared("PRAGMA synchronous") { it.step() && it.getLong(0) == 2L })
             }
             connection.withTransaction(IMMEDIATE) {
-                if (expectedFixture != null) {
-                    val actual = connection.usePrepared("PRAGMA database_list") { statement ->
-                        var path: String? = null
-                        while (statement.step()) {
-                            if (statement.getText(1) == "main") path = statement.getText(2)
-                        }
-                        path
-                    }
-                    if (actual.isNullOrEmpty() || File(actual).canonicalFile != expectedFixture) {
-                        throw TrashPhotoRetirementConflict()
-                    }
-                }
+                if (expectedFixture != null) connection.requireTrashDatabase(expectedFixture)
                 block(database.documents())
             }
         }

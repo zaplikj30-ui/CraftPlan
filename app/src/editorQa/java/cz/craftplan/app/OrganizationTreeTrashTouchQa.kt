@@ -164,6 +164,12 @@ internal fun exerciseTreeTrashUserControls(
                         find(app.getString(R.string.organization_trash_purge_pending)) != null &&
                             find(app.getString(R.string.organization_trash_purge_complete)) == null
                     }
+                    wait("removed photograph is unconfirmed and remaining photograph is listed separately") {
+                        find(app.getString(R.string.organization_trash_purge_progress_file, 1,
+                            app.getString(R.string.organization_trash_file_unconfirmed))) != null &&
+                            find(app.getString(R.string.organization_trash_purge_progress_file, 2,
+                                app.getString(R.string.organization_trash_file_waiting))) != null
+                    }
                     clickLabel(R.string.organization_trash_purge_resume)
                 }
                 wait("confirmed mixed purge only") {

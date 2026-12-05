@@ -267,6 +267,7 @@ internal fun OrganizationHome(
             onPurgePreview = if (state.treeTrashEnabled) state::previewOrganizationTrashPurge else null,
             onPurgeConfirm = if (state.canConfirmFixtureTrashPurge) state::confirmFixtureTrashPurge else null,
             purgeOutcome = state.organizationTrashPurgeOutcome,
+            purgeProgress = state.organizationTrashPurgeProgress,
             onPurgeResume = if (state.canConfirmFixtureTrashPurge && state.organizationTrashHasPendingPurge)
                 state::finishFixtureTrashPurge else null,
             onClose = { trashDialog = false; state.clearOrganizationTrashMessage() },

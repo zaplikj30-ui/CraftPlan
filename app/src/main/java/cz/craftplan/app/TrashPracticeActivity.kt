@@ -129,6 +129,7 @@ class TrashPracticeActivity : ComponentActivity() {
                                     onPurgePreview = state::previewOrganizationTrashPurge,
                                     onPurgeConfirm = state::confirmFixtureTrashPurge,
                                     purgeOutcome = state.organizationTrashPurgeOutcome,
+                                    purgeProgress = state.organizationTrashPurgeProgress,
                                     onPurgeResume = state::finishFixtureTrashPurge
                                         .takeIf { state.organizationTrashHasPendingPurge },
                                 )

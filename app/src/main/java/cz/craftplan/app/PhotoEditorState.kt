@@ -435,6 +435,8 @@ internal class PhotoEditorState(
     var organizationTrashPurgeOutcome by mutableStateOf<TrashPurgeOutcome?>(null)
         private set
     private var trashPurgePendingRefresh: Job? = null
+    var organizationTrashPurgeProgress by mutableStateOf<List<TrashGroupProgress>?>(null)
+        private set
     var organizationTrashHasPendingPurge by mutableStateOf(false)
         private set
     val canConfirmFixtureTrashPurge: Boolean
@@ -553,9 +555,13 @@ internal class PhotoEditorState(
         val backup = storage.backup ?: return
         if (!canConfirmFixtureTrashPurge) return
         trashPurgePendingRefresh?.cancel()
+        organizationTrashPurgeProgress = null
         trashPurgePendingRefresh = viewModelScope.launch {
             try {
                 organizationTrashHasPendingPurge = withContext(Dispatchers.IO) { backup.hasQaPendingTrashGroups() }
+                if (organizationTrashHasPendingPurge) {
+                    organizationTrashPurgeProgress = withContext(Dispatchers.IO) { backup.readQaPendingTrashProgress() }
+                }
             } catch (error: CancellationException) {
                 throw error
             } catch (_: Exception) {

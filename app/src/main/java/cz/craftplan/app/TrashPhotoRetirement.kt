@@ -55,6 +55,14 @@ internal const val TRASH_MEDIA_COMPLETE = 2
 // Batch members may only be advanced by the future batch cleanup protocol.
 internal const val TRASH_MEDIA_BATCH_DEFERRED = 3
 
+internal enum class TrashFileProgress { WAITING, REMOVED_UNCONFIRMED, COMPLETE, UNVERIFIED }
+
+internal data class TrashGroupProgress(
+    val removedNodeCount: Int,
+    // Order matches the immutable receipt order. Never expose storage paths or identifiers in the UI.
+    val files: List<TrashFileProgress>,
+)
+
 @Dao
 internal interface TrashPhotoRetirementDao {
     @Query("SELECT * FROM trash_retirement_workspace WHERE slot = 0")
