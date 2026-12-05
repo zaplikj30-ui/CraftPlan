@@ -308,6 +308,7 @@ internal fun OrganizationHome(
         state, onOpenBackup = if (backupAvailable) {
             { settings = false; backupSettings = true }
         } else null,
+        backupLabel = state.portableBackup.settingsLabel,
         onOpenPhotoSettings = { settings = false; photoSettings = PhotoSettingsEntry.SETTINGS },
         onDismiss = { settings = false },
     )

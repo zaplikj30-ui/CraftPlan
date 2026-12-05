@@ -29,6 +29,9 @@ internal fun Context.isolatedM2StartupQaEnabled(): Boolean =
 internal fun Context.isolatedM2BackupCandidateQaEnabled(): Boolean =
     isolatedM2StartupQaEnabled() && BuildConfig.ENABLE_M2_BACKUP_CANDIDATE_QA
 
+internal fun Context.isolatedM2BackupRecoveryOnlyQaEnabled(): Boolean =
+    isolatedM2BackupCandidateQaEnabled() && BuildConfig.ENABLE_M2_BACKUP_RECOVERY_ONLY_QA
+
 // Reconciliation protects any writer that can see the same files, independently of
 // which backup features are visible in this build's menus.
 internal fun Context.backupStartupProtectionEnabled(): Boolean =

@@ -35,6 +35,7 @@ import androidx.compose.ui.window.DialogProperties
 @Composable
 internal fun EditorSettingsDialog(
     state: PhotoEditorState, onOpenBackup: (() -> Unit)? = null,
+    backupLabel: Int = R.string.backup_settings,
     onOpenPhotoSettings: (() -> Unit)? = null, onDismiss: () -> Unit,
 ) {
     var diagnosticHistoryOpen by rememberSaveable { mutableStateOf(false) }
@@ -55,7 +56,7 @@ internal fun EditorSettingsDialog(
                             }
                         }
                         if (onOpenBackup != null) {
-                            TextButton(onClick = onOpenBackup) { Text(stringResource(R.string.backup_settings)) }
+                            TextButton(onClick = onOpenBackup) { Text(stringResource(backupLabel)) }
                         }
                         Text(
                             stringResource(R.string.editor_status_bar_settings),

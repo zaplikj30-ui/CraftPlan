@@ -434,6 +434,8 @@
     <string name="organization_note">Poznámka (nepovinná)</string>
     <string name="organization_load_failed">Zakázky se nepodařilo načíst. Zkusit znovu</string>
     <string name="organization_save_failed">Uložení se nepodařilo ověřit. Zadané údaje zůstaly ve formuláři.</string>
+    <string name="backup_recovery_results">Výsledky záloh a importu</string>
+    <string name="backup_recovery_results_only">Nové zálohy, obnovy ani importy nejsou v této verzi dostupné. Předchozí výsledek si stále můžeš ověřit.</string>
     <string name="backup_settings">Zálohování a obnova</string>
     <string name="backup_test_scope">Zkušební režim. Záloha zahrnuje uloženou práci v CraftPlanu, nikoli galerii telefonu nebo rozpracované snímky. Obnova je zatím jen do prázdné instalace.</string>
     <string name="backup_unencrypted_notice">ZIP není chráněný heslem. Kdo k němu má přístup, může číst fotografie, poznámky a údaje zakázek. Nic se neodesílá samo.</string>

@@ -58,10 +58,13 @@ internal class PortableBackupUiState(
     private val trashOptionsOverride: SharedPreferences? = null,
     val hasCopyOption: Boolean = false,
     private val copyCheckpointOverride: PortableBackupCopyAttempt? = null,
+    val newOperationsEnabled: Boolean = true,
 ) {
     private val documents = PortableBackupAndroidDocuments(context.applicationContext)
     private var archive: File? = null
-    val hasTrashOption: Boolean get() = wideCandidate
+    val hasTrashOption: Boolean get() = wideCandidate && newOperationsEnabled
+    val hasCopyReview: Boolean get() = hasCopyOption || (wideCandidate && !newOperationsEnabled)
+    val settingsLabel: Int get() = if (newOperationsEnabled) R.string.backup_settings else R.string.backup_recovery_results
     private val backupPreferences = if (wideCandidate)
         trashOptionsOverride ?: context.applicationContext.getSharedPreferences("portable_backup_options", Context.MODE_PRIVATE)
     else null
@@ -71,6 +74,7 @@ internal class PortableBackupUiState(
         private set
 
     fun changeTrashChoice(include: Boolean) {
+        if (!newOperationsEnabled) return
         val preferences = backupPreferences ?: return
         if (include == includeTrash || busy || pickerOpen || prepared || savingTrashChoice || recoveryBlocked) return
         savingTrashChoice = true
@@ -110,6 +114,7 @@ internal class PortableBackupUiState(
         private set
 
     fun prepare() {
+        if (!newOperationsEnabled) return
         if (archive != null || savingTrashChoice) return
         val withTrash = includeTrash
         start(R.string.backup_working_prepare) {
@@ -136,6 +141,7 @@ internal class PortableBackupUiState(
     }
 
     fun openPicker(): Boolean {
+        if (!newOperationsEnabled) return false
         if (busy || pickerOpen || savingTrashChoice || recoveryBlocked || !mayStart()) return false
         pickerOpen = true
         return true
@@ -145,7 +151,7 @@ internal class PortableBackupUiState(
 
     fun saveSelected(uri: Uri?) {
         pickerEnded()
-        if (uri == null) return
+        if (!newOperationsEnabled || uri == null) return
         val source = archive ?: run {
             notice = R.string.backup_operation_failed
             return
@@ -158,6 +164,7 @@ internal class PortableBackupUiState(
     }
 
     fun prepareShare(title: String) {
+        if (!newOperationsEnabled) return
         val source = archive ?: return
         if (!canSharePrepared) return
         start(R.string.backup_working_save) {
@@ -200,8 +207,10 @@ internal class PortableBackupUiState(
     var directRestoreChecking by mutableStateOf(false)
         private set
     private var directRestoreChecked by mutableStateOf(false)
+    val needsDirectRestoreReview: Boolean
+        get() = hasDirectRestoreReceipt && !directRestoreChecked
     val canOpenDirectRestore: Boolean
-        get() = !hasDirectRestoreReceipt || (directRestoreChecked && !directRestoreChecking && directRestoreResult == null)
+        get() = newOperationsEnabled && !needsDirectRestoreReview && !directRestoreChecking && directRestoreResult == null
 
     fun openDirectRestorePicker(): Boolean = canOpenDirectRestore && openPicker()
 
@@ -249,7 +258,7 @@ internal class PortableBackupUiState(
     }
 
     private val copyCheckpoint by lazy {
-        check(hasCopyOption && context.portableBackupTrialEnabled())
+        check(hasCopyReview && context.portableBackupTrialEnabled())
         copyCheckpointOverride ?: PortableBackupCopyAttempt(context.applicationContext.filesDir, ::syncPrivateDirectory)
     }
     private var copyCandidate: PortableBackupPreparedCopy? = null
@@ -263,7 +272,7 @@ internal class PortableBackupUiState(
         private set
 
     fun checkPreviousCopy() {
-        if (!hasCopyOption || copyChecking || busy) return
+        if (!hasCopyReview || copyChecking || busy) return
         copyChecking = true
         copyChecked = false
         scope.launch {
@@ -295,7 +304,7 @@ internal class PortableBackupUiState(
 
     fun acknowledgePreviousCopy() {
         val expected = copyResult ?: return
-        if (!hasCopyOption || copyChecking || busy) return
+        if (!hasCopyReview || copyChecking || busy) return
         copyChecking = true
         scope.launch {
             try {
@@ -320,7 +329,7 @@ internal class PortableBackupUiState(
 
     fun prepareCopySelected(uri: Uri?) {
         pickerEnded()
-        if (uri == null || !hasCopyOption || copyCandidate != null) return
+        if (uri == null || !newOperationsEnabled || !hasCopyOption || copyCandidate != null) return
         val control = PortableBackupRestoreControl()
         start(R.string.backup_import_copy_preparing, control = control) {
             var opened: PortableBackupPreparedCopy? = null
@@ -359,7 +368,7 @@ internal class PortableBackupUiState(
 
     fun confirmCopy() {
         val candidate = copyCandidate ?: return
-        if (!hasCopyOption || !copyChecked || copyResult != null || busy || copyChecking ||
+        if (!newOperationsEnabled || !hasCopyOption || !copyChecked || copyResult != null || busy || copyChecking ||
             pickerOpen || recoveryBlocked || !mayStart()) return
         start(R.string.backup_restore_finalizing, refresh = true) {
             copyCandidate = null
@@ -582,11 +591,13 @@ internal fun PortableBackupDialog(state: PortableBackupUiState, onDismiss: () ->
     val chooserTitle = stringResource(R.string.backup_share)
     AlertDialog(
         onDismissRequest = ::dismiss,
-        title = { Text(stringResource(R.string.backup_settings)) },
+        title = { Text(stringResource(state.settingsLabel)) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(stringResource(R.string.backup_test_scope))
-                Text(stringResource(R.string.backup_unencrypted_notice))
+                if (state.newOperationsEnabled) {
+                    Text(stringResource(R.string.backup_test_scope))
+                    Text(stringResource(R.string.backup_unencrypted_notice))
+                } else Text(stringResource(R.string.backup_recovery_results_only))
                 if (state.hasDirectRestoreReceipt) {
                     val receipt = state.directRestoreResult
                     if (receipt != null) {
@@ -599,7 +610,7 @@ internal fun PortableBackupDialog(state: PortableBackupUiState, onDismiss: () ->
                         TextButton(onClick = state::acknowledgePreviousDirectRestore, enabled = interactive) {
                             Text(stringResource(R.string.backup_direct_restore_acknowledge))
                         }
-                    } else if (!state.canOpenDirectRestore && !state.directRestoreChecking && !state.recoveryBlocked) {
+                    } else if (state.needsDirectRestoreReview && !state.directRestoreChecking && !state.recoveryBlocked) {
                         if (currentNotice == R.string.backup_direct_restore_check_failed) {
                             Text(stringResource(R.string.backup_direct_restore_check_failed))
                         }
@@ -631,31 +642,33 @@ internal fun PortableBackupDialog(state: PortableBackupUiState, onDismiss: () ->
                     Text(stringResource(if (state.includeTrash) R.string.backup_trash_included
                         else R.string.backup_trash_omitted))
                 }
-                Button(onClick = state::prepare, enabled = interactive && !state.prepared, modifier = Modifier.fillMaxWidth()) {
-                    Text(stringResource(R.string.backup_prepare))
-                }
-                if (state.prepared) {
+                if (state.newOperationsEnabled) {
+                    Button(onClick = state::prepare, enabled = interactive && !state.prepared, modifier = Modifier.fillMaxWidth()) {
+                        Text(stringResource(R.string.backup_prepare))
+                    }
+                    if (state.prepared) {
+                        TextButton(onClick = {
+                            if (state.openPicker()) {
+                                try {
+                                    save.launch("CraftPlan-zaloha-${LocalDate.now()}.zip")
+                                } catch (_: Exception) { state.reportPickerError() }
+                            }
+                        }, enabled = interactive) { Text(stringResource(R.string.backup_save)) }
+                        if (state.canSharePrepared) TextButton(onClick = { state.prepareShare(chooserTitle) }, enabled = interactive) {
+                            Text(stringResource(R.string.backup_share))
+                        }
+                    }
                     TextButton(onClick = {
-                        if (state.openPicker()) {
+                        if (state.openDirectRestorePicker()) {
                             try {
-                                save.launch("CraftPlan-zaloha-${LocalDate.now()}.zip")
+                                open.launch(arrayOf(PortableBackupAndroidDocuments.ZIP_MIME_TYPE, "application/x-zip-compressed"))
                             } catch (_: Exception) { state.reportPickerError() }
                         }
-                    }, enabled = interactive) { Text(stringResource(R.string.backup_save)) }
-                    if (state.canSharePrepared) TextButton(onClick = { state.prepareShare(chooserTitle) }, enabled = interactive) {
-                        Text(stringResource(R.string.backup_share))
+                    }, enabled = interactive && state.canOpenDirectRestore) {
+                        Text(stringResource(R.string.backup_restore))
                     }
                 }
-                TextButton(onClick = {
-                    if (state.openDirectRestorePicker()) {
-                        try {
-                            open.launch(arrayOf(PortableBackupAndroidDocuments.ZIP_MIME_TYPE, "application/x-zip-compressed"))
-                        } catch (_: Exception) { state.reportPickerError() }
-                    }
-                }, enabled = interactive && state.canOpenDirectRestore) {
-                    Text(stringResource(R.string.backup_restore))
-                }
-                if (state.hasCopyOption) {
+                if (state.hasCopyReview) {
                     val previous = state.copyResult
                     if (previous != null) {
                         val receipt = previous.receipt
@@ -665,7 +678,7 @@ internal fun PortableBackupDialog(state: PortableBackupUiState, onDismiss: () ->
                         TextButton(onClick = state::acknowledgePreviousCopy, enabled = interactive) {
                             Text(stringResource(R.string.backup_import_copy_acknowledge))
                         }
-                    } else if (state.copyChecked) {
+                    } else if (state.copyChecked && state.hasCopyOption) {
                         TextButton(onClick = {
                             if (state.openPicker()) {
                                 try {
@@ -674,14 +687,14 @@ internal fun PortableBackupDialog(state: PortableBackupUiState, onDismiss: () ->
                                 } catch (_: Exception) { state.reportPickerError() }
                             }
                         }, enabled = interactive) { Text(stringResource(R.string.backup_import_copy)) }
-                    } else if (!state.copyChecking) {
+                    } else if (!state.copyChecking && !state.copyChecked) {
                         TextButton(onClick = state::checkPreviousCopy, enabled = interactive) {
                             Text(stringResource(R.string.backup_import_copy_check))
                         }
                     }
                 }
                 currentNotice?.takeUnless { state.hasDirectRestoreReceipt &&
-                    it == R.string.backup_direct_restore_check_failed && !state.canOpenDirectRestore
+                    it == R.string.backup_direct_restore_check_failed && state.needsDirectRestoreReview
                 }?.let { Text(stringResource(it)) }
                 if (phase == PortableBackupRestoreControl.Phase.PREPARING && progress?.validating == false &&
                     progress.receivedMiB > 0) {

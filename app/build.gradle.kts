@@ -42,6 +42,11 @@ val isolatedM2BackupCandidateQa = providers.gradleProperty("craftplanM2BackupCan
 require(!isolatedM2BackupCandidateQa || isolatedM2StartupQa) {
     "The integrated M2 backup candidate requires isolated startup QA."
 }
+// Same candidate identity and storage, with only new backup operations hidden.
+val isolatedM2BackupRecoveryOnlyQa = providers.gradleProperty("craftplanM2BackupRecoveryOnlyQa").orNull == "true"
+require(!isolatedM2BackupRecoveryOnlyQa || isolatedM2BackupCandidateQa) {
+    "Recovery-only verification uses the exact isolated M2 backup workspace."
+}
 // The SAF fixture should not appear in the system picker during other QA.
 val slowBackupProviderQa = providers.gradleProperty("craftplanSlowBackupProviderQa").orNull == "true"
 require(!slowBackupProviderQa || isolatedM2StandardQa || isolatedM2BackupCandidateQa) {
@@ -76,6 +81,7 @@ android {
         buildConfigField("boolean", "ENABLE_STANDARD_BACKUP_QA", "false")
         buildConfigField("boolean", "ENABLE_M2_STARTUP_QA", "false")
         buildConfigField("boolean", "ENABLE_M2_BACKUP_CANDIDATE_QA", "false")
+        buildConfigField("boolean", "ENABLE_M2_BACKUP_RECOVERY_ONLY_QA", "false")
         buildConfigField("boolean", "USE_LEGACY_EDITOR_DEFAULTS", "false")
         buildConfigField("int", "M1_BUILD_NUMBER", "0")
     }
@@ -98,6 +104,10 @@ android {
                 versionNameSuffix = "-m2-backup-candidate-qa"
                 manifestPlaceholders["craftplanLauncherLabel"] = "CraftPlan M2 (ověření obnovy)"
                 buildConfigField("boolean", "ENABLE_M2_BACKUP_CANDIDATE_QA", "true")
+                if (isolatedM2BackupRecoveryOnlyQa) {
+                    versionNameSuffix = "-m2-backup-recovery-only-qa"
+                    buildConfigField("boolean", "ENABLE_M2_BACKUP_RECOVERY_ONLY_QA", "true")
+                }
             }
         }
         if (isolatedM2StandardQa) {

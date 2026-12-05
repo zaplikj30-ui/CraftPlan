@@ -3,6 +3,7 @@ package cz.craftplan.app
 import android.content.Context
 import android.os.Build
 import android.system.Os
+import androidx.room3.useReaderConnection
 import androidx.room3.useWriterConnection
 import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.SQLiteException
@@ -2422,6 +2423,107 @@ class StorageRuntimeQaTest {
             } finally {
                 automation.serviceInfo = automation.serviceInfo.apply { this.flags = priorFlags }
                 inst.runOnMainSync { home.finishAndRemoveTask() }
+            }
+        }
+
+    @Test
+    fun recoveryOnlyCandidateKeepsReceiptAndBlocksUnreconciledWrites() =
+        isolated(allowStartupOnlyTablet = true, timeoutMs = 80_000) {
+            check(context.isolatedM2BackupRecoveryOnlyQaEnabled() &&
+                InstrumentationRegistry.getArguments().getString("craftplanRecoveryOnlyQa") == "true")
+            val root = context.filesDir
+            val store = AppDocumentStorage.get(context)
+            val backup = checkNotNull(store.backup)
+            val catalog = checkNotNull(store.organization)
+            val ids = store.imports.list().confirmed.toSet()
+            val nodes = catalog.nodes().associateBy { it.id }
+            val placement = ids.associateWith { catalog.placement(it) }
+            val opened = ids.associateWith { store.imports.open(it) }
+            check(ids.size == 2 && nodes.size == 5 && nodes.values.count { it.name == "QA Android Picker Fixture" } == 1 &&
+                opened.values.all { it.photoBytes.contentEquals(photoBytes) &&
+                    it.snapshot.dimensions.single().measurement == ManualLengthMeasurement.parse("1/3 in") })
+            val receiptAttempt = openDocumentDatabase(context, File(root, "m1-documents.db")).let { db ->
+                try {
+                    db.useReaderConnection { reader ->
+                        reader.usePrepared("SELECT operationId, archiveSha256 FROM backup_copy_receipt WHERE photoCount = 0 AND organizationNodeCount = 1") { row ->
+                            check(row.step())
+                            val attempt = BackupCopyAttempt(UUID.fromString(row.getText(0)), row.getText(1))
+                            check(!row.step())
+                            attempt
+                        }
+                    }
+                } finally { db.close() }
+            }
+            val receipt = checkNotNull(backup.findZip64CopyReceipt(receiptAttempt.id))
+            val checkpoint = PortableBackupCopyAttempt(root, ::syncPrivateDirectory)
+            check(checkpoint.read() == null)
+            checkpoint.persist(receiptAttempt) // Re-present the exact known synthetic, committed outcome.
+
+            val journalDir = File(root, PortableBackupScratch.DIRECTORY_NAME).also { check(it.isDirectory) }
+            val journal = File(journalDir, PortableBackupRestoreJournal.Mode.COPY.fileName)
+            val broken = byteArrayOf(0x43, 0x50, 0x43, 0x31)
+            val inst = InstrumentationRegistry.getInstrumentation()
+            val ui = StandardBackupRestartUi(inst.uiAutomation, context)
+            var key: Any? = null
+            var activity: MainActivity? = null
+            fun fileKey() = Files.readAttributes(journal.toPath(), java.nio.file.attribute.BasicFileAttributes::class.java,
+                java.nio.file.LinkOption.NOFOLLOW_LINKS).fileKey()
+            fun removeOwnedJournal() {
+                key?.let { owned ->
+                    check(fileKey() == owned && journal.readBytes().contentEquals(broken))
+                    Files.delete(journal.toPath())
+                    syncPrivateDirectory(journalDir)
+                    key = null
+                }
+            }
+            try {
+                Files.write(journal.toPath(), broken, java.nio.file.StandardOpenOption.CREATE_NEW,
+                    java.nio.file.StandardOpenOption.WRITE)
+                key = checkNotNull(fileKey())
+                java.nio.channels.FileChannel.open(journal.toPath(), java.nio.file.StandardOpenOption.WRITE).use { it.force(true) }
+                syncPrivateDirectory(journalDir)
+                val window = inst.startActivitySync(android.content.Intent(context, MainActivity::class.java)
+                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_MULTIPLE_TASK)) as MainActivity
+                activity = window
+                ui.await(R.string.backup_startup_failed)
+                ui.assertAbsent(R.string.organization_menu, R.string.organization_add, R.string.backup_recovery_results)
+                assertArrayEquals(broken, journal.readBytes())
+                assertEquals(receiptAttempt, checkpoint.read())
+                removeOwnedJournal()
+                ui.click(R.string.backup_startup_retry)
+                ui.await(R.string.organization_menu)
+                inst.runOnMainSync {
+                    val state = androidx.lifecycle.ViewModelProvider(window)[PhotoEditorState::class.java].portableBackup
+                    check(state.hasCopyReview && state.hasDirectRestoreReceipt && !state.hasCopyOption &&
+                        !state.openPicker() && !state.openDirectRestorePicker())
+                    state.prepare()
+                    check(!state.busy && !state.prepared)
+                }
+                ui.click(R.string.organization_menu)
+                ui.click(R.string.editor_settings)
+                ui.assertAbsent(R.string.backup_settings)
+                ui.click(R.string.backup_recovery_results)
+                ui.await(context.getString(R.string.backup_import_copy_done, 0, 1))
+                ui.assertAbsent(R.string.backup_prepare, R.string.backup_restore, R.string.backup_import_copy,
+                    R.string.backup_save, R.string.backup_share)
+                ui.click(R.string.backup_import_copy_acknowledge)
+                val deadline = android.os.SystemClock.uptimeMillis() + 8_000
+                while (checkpoint.read() != null && android.os.SystemClock.uptimeMillis() < deadline) delay(50)
+                assertNull(checkpoint.read())
+                assertEquals(receipt, backup.findZip64CopyReceipt(receiptAttempt.id))
+                assertEquals(ids, store.imports.list().confirmed.toSet())
+                assertEquals(nodes, catalog.nodes().associateBy { it.id })
+                for (id in ids) {
+                    val after = store.imports.open(id)
+                    assertEquals(opened.getValue(id).version, after.version)
+                    assertEquals(opened.getValue(id).snapshot, after.snapshot)
+                    assertArrayEquals(photoBytes, after.photoBytes)
+                    assertEquals(placement[id], catalog.placement(id))
+                }
+                println("CRAFTPLAN_M2_RECOVERY_ONLY_VERIFIED blocked=true receipt=true photos=2")
+            } finally {
+                inst.runOnMainSync { activity?.finishAndRemoveTask() }
+                removeOwnedJournal()
             }
         }
 
