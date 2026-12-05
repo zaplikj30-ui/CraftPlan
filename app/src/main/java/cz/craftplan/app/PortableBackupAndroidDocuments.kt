@@ -19,6 +19,7 @@ internal class BackupShareProvider : FileProvider()
  * arbitrary bridges to filesystem paths, or implicit external communication. */
 internal class PortableBackupAndroidDocuments(private val context: Context) {
     private val resolver: ContentResolver get() = context.contentResolver
+    internal val canUseOrganizationTrashCandidate: Boolean get() = context.wideBackupEnabled()
 
     /** [createdDocument] comes ONLY from the user's CreateDocument result. */
     suspend fun saveNewDocument(privateZip: File, createdDocument: Uri): BackupHandoffReceipt =
@@ -54,6 +55,13 @@ internal class PortableBackupAndroidDocuments(private val context: Context) {
     ): BackupCut {
         check(BuildConfig.DEBUG && context.packageName == "cz.craftplan.app.m2qa")
         return readSelectedDocument(selectedDocument) { store.restoreZip64CandidateFromDocument(control, it) }
+    }
+
+    internal suspend fun restoreOrganizationTrashCandidateFromDocument(
+        store: PortableBackupStore, selectedDocument: Uri, control: PortableBackupRestoreControl,
+    ): BackupCut {
+        check(canUseOrganizationTrashCandidate)
+        return readSelectedDocument(selectedDocument) { store.restoreOrganizationTrashCandidateFromDocument(control, it) }
     }
 
     /** Returns the private staged handle on the caller's IO dispatcher, so

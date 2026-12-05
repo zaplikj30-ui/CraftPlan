@@ -117,7 +117,9 @@ internal class PortableBackupUiState(
             try {
                 val shareable = withContext(Dispatchers.IO) {
                     val store = backupStore()
-                    val file = if (wideCandidate) store.exportZip64CandidateToPrivateStage(withTrash)
+                    val file = if (documents.canUseOrganizationTrashCandidate && wideCandidate)
+                        store.exportOrganizationTrashCandidateToPrivateStage(withTrash)
+                    else if (wideCandidate) store.exportZip64CandidateToPrivateStage(withTrash)
                         else store.exportToPrivateStage()
                     generated = file
                     file.length() <= MAX_BACKUP_FILE_BYTES
@@ -367,7 +369,9 @@ internal class PortableBackupUiState(
             val store = withContext(Dispatchers.IO) { backupStore() }
             openedStore = store
             control.checkpoint()
-            val cut = if (wideCandidate) documents.restoreZip64CandidateFromDocument(store, uri, control)
+            val cut = if (documents.canUseOrganizationTrashCandidate && wideCandidate)
+                documents.restoreOrganizationTrashCandidateFromDocument(store, uri, control)
+            else if (wideCandidate) documents.restoreZip64CandidateFromDocument(store, uri, control)
                 else documents.restoreFromDocument(store, uri, control)
             restored = true
             releasePrivateStage()

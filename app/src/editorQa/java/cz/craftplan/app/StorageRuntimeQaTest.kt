@@ -1279,6 +1279,58 @@ class StorageRuntimeQaTest {
     }
 
     @Test
+    fun organizationTreeTrashUsesAndroidDocumentAndReopensHiddenState() =
+        isolated(allowIsolatedM2Tablet = true, timeoutMs = 120_000) {
+            check(context.wideBackupEnabled())
+            val photo = PhotoId(UUID.randomUUID().toString())
+            val original = seedV2Photo(photo)
+            val (archive, marker) = withDatabase { db ->
+                val (organization, imports) = organizedImports(db, guardTreeTrash = true)
+                val (_, job) = organization.createJobWithCustomer(UUID.randomUUID().toString(),
+                    listOf("Cvičný", "", ""), UUID.randomUUID().toString(), "Cvičná zakázka", "", "")
+                organization.moveConfirmedPhotos(mapOf(photo to null), job.id)
+                val tree = OrganizationTreeTrashStore(RoomDocumentTransactions(db), db.organization(),
+                    db.organizationTreeTrash(), db.photoCopies(), db.photoTrash(),
+                    { !imports.hasBackupDrafts() }, { syncPrivateDirectory(dbFile.parentFile!!) })
+                val hidden = tree.put(job, UUID.randomUUID(), 1)
+                backupStore(db, imports).exportOrganizationTrashCandidateToPrivateStage() to hidden
+            }
+            try {
+                assertTrue(runCatching { PortableBackupArchive.read(archive) }.exceptionOrNull() is InvalidPortableBackup)
+                val target = newBackupTarget()
+                val receipt = withNewWideBackupSystemDocument(context) { uri ->
+                    val documents = PortableBackupAndroidDocuments(context)
+                    val saved = documents.saveZip64CandidateDocument(archive, uri)
+                    target.withDatabase { db ->
+                        val (_, imports) = target.organizedImports(db, guardTreeTrash = true)
+                        val store = target.backupStore(db, imports)
+                        assertTrue(runCatching { documents.restoreFromDocument(store, uri, PortableBackupRestoreControl()) }
+                            .exceptionOrNull() is InvalidPortableBackup)
+                        assertFalse(db.backupCatalog().hasNonSyntheticWork())
+                        val cut = documents.restoreOrganizationTrashCandidateFromDocument(
+                            store, uri, PortableBackupRestoreControl())
+                        assertEquals(listOf(marker), cut.organizationTrash)
+                        assertTrue(cut.includesTrash)
+                    }
+                    saved
+                }
+                assertEquals(archive.length(), receipt.bytes)
+                target.withDatabase { db ->
+                    val (organization, imports) = target.organizedImports(db, guardTreeTrash = true)
+                    assertTrue(imports.list().confirmed.isEmpty())
+                    assertEquals(marker.rootId, organization.placement(photo))
+                    val tree = OrganizationTreeTrashStore(RoomDocumentTransactions(db), db.organization(),
+                        db.organizationTreeTrash(), db.photoCopies(), db.photoTrash(),
+                        { !imports.hasBackupDrafts() }, { syncPrivateDirectory(dbFile.parentFile!!) })
+                    tree.restore(marker)
+                    assertEquals(original.snapshot, imports.open(photo).snapshot)
+                    assertArrayEquals(photoBytes, imports.open(photo).photoBytes)
+                }
+                println("CRAFTPLAN_TREE_TRASH_ANDROID_DOCUMENT bytes=${receipt.bytes} sha256=${receipt.sha256}")
+            } finally { check(archive.delete()) }
+        }
+
+    @Test
     fun organizationTreeTrashTravelsThroughRoomBackupWithRollbackAndOptionalOmission() =
         isolated(allowIsolatedM2Tablet = true, timeoutMs = 120_000) {
             val hiddenPhoto = PhotoId(UUID.randomUUID().toString())

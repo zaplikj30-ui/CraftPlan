@@ -170,7 +170,7 @@ internal class PortableBackupStore(
     internal suspend fun exportZip64CandidateToPrivateStage(includeTrash: Boolean = true): File =
         exportToPrivateStage(wide = true, includeTrash = includeTrash)
 
-    // Distinct isolated Room V4 path. Existing backup UI never calls this.
+    // Distinct Room V4 path; dialog uses it only in the isolated QA package.
     internal suspend fun exportOrganizationTrashCandidateToPrivateStage(includeTrash: Boolean = true): File =
         exportToPrivateStage(wide = true, includeTrash = includeTrash, allowOrganizationTrash = true)
 
@@ -379,6 +379,13 @@ internal class PortableBackupStore(
         restoreClean(PortableBackupArchivePolicy.ZIP64_CANDIDATE, control = null, allowOrganizationTrash = true) {
             receive -> receive(source)
         }
+
+    internal suspend fun restoreOrganizationTrashCandidateFromDocument(
+        control: PortableBackupRestoreControl? = null,
+        openSource: () -> InputStream,
+    ): BackupCut = restoreClean(PortableBackupArchivePolicy.ZIP64_CANDIDATE, control, allowOrganizationTrash = true) {
+        receive -> openSource().use(receive)
+    }
 
     private suspend fun restoreClean(
         policy: PortableBackupArchivePolicy,
