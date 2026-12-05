@@ -4,6 +4,14 @@
 
 **[Mapa závazků a dalších kroků M2–M5](docs/CRAFTPLAN_MAPA_ZAVAZKU.md)** propojuje hlavní plán, katalog požadavků, schválené UX a skutečné ověření. Je to rozcestník, nikoli nový rozsah vývoje.
 
+### M2: dlouhá historie jiné fotografie už neblokuje ruční výmaz z Koše (jen izolované QA)
+
+**PASS 5. 12. 2026: 84 cílených JVM bez chyb, selhání či přeskočení; 6/6 testů na fyzickém SM-X936B (8,594 s).** V Room s **20 001 revizemi jiné fotografie** zálohová cesta správně odmítla překročení stávajícího limitu, nevytvořila částečný archiv, ale Koš bezpečně zobrazil náhled a odstranil jedinou vybranou cvičnou fotografii. Jiná fotografie, její přesný obsah, revize i poslední uložený stav zůstaly beze změny. Prošly také rollback, ochrana proti náhradě souboru, kontrola stárnutí náhledu, záloha s/bez Koše a průchod skutečnou nabídkou Cvičný Koš.
+
+Koš znovu ověřuje úplné aktuální vlastnictví v katalogu, obě množiny značek, záznamy kopií, čekající zápisy a žurnály; úplnou historii a obsah všech revizí načítá jen u cílových položek. Jedinečnost mediální identity jinde ověřuje proti potvrzenému katalogu a aktuální revizi. Toto oddělení se opírá o invariant zapisujících cest, které nemění identitu média mezi revizemi; nejde o všeobecný audit libovolně poškozených historických dat. Limity a validační pravidla archivů se nezvýšily. Počet revizí/objem snímků je stále omezen pro samotný vybraný rozsah; běžná kontrola pokračuje čtením aktuálních metadat v celém prostoru a potvrzených záznamů kopírování (jejich dosavadní bezpečná mez 2 001 zůstává). Nezávislá statická kontrola souhlasí s oddělením při platných zapisujících cestách. Běžný CraftPlan beze změny.
+
+QA APK `2da88c8f6177b6c44156adfa0005b30d84db5ca8e60c5ff7a362f1d26da6c006`, runner `fe7798b471840f69a8e50b1ecadefc83a45563d65c0af08d2f9d973a46d0385d`. **NOT RUN:** produkční aktivace. Další brány zahrnují podrobný skutečný výsledek po částečném přerušení dle ROZ-46, znovuotevření starších reálných struktur pouze se syntetickými daty, startup a souběh se zapisujícími cestami; automatické mazání podle stáří zůstává vypnuté.
+
 ### M2: Cvičný Koš otevřený z běžného startu CraftPlan M2 (test)
 
 **PASS 5. 12. 2026: 84 cílených JVM testů bez chyb, selhání či přeskočení; 5/5 cílených zkoušek na fyzickém SM-X936B (17,668 s).** Test použil skutečný launcher a nabídku ☰ → Cvičný Koš, bez injektování jiné obrazovky. Přidal vestavěný vzorek, odložil a obnovil cvičnou zakázku, znovu ji odložil, ověřil přesný náhled (1 zakázka, 1 fotografie), návrat bez změny a pak explicitní trvalý výmaz. Prošly také předchozí izolované testy obou dotykových cest, atomického rollbacku a výměny či nepřítomnosti souboru.

@@ -171,9 +171,15 @@ internal class PortableBackupStore(
             }
             BackupDocument(h, placements[id], chain)
         }
+        val operations = readBackupCopyClaims(copyDao, documents.size)
+        return BackupCut(UUID.randomUUID().toString(), UUID.randomUUID().toString(), nodes, documents, operations, trashDao.all(),
+            organizationTrash = organizationTrash)
+    }
+
+    private suspend fun readBackupCopyClaims(copyDao: PhotoCopyDao, count: Int): List<BackupCopyOperation> {
         val stored = copyDao.completed()
-        if (stored.size > documents.size || stored.size != copyDao.nonCancelledCount()) throw BackupSourceNeedsReview()
-        val operations = stored.map { row ->
+        if (stored.size > count || stored.size != copyDao.nonCancelledCount()) throw BackupSourceNeedsReview()
+        return stored.map { row ->
             val intent = OrganizationPhotoCopyIntentCodec.decode(row.intent)
             if (intent.operationId.toString() != row.operationId) throw InvalidPortableBackup("Copy operation ID differs")
             val mapping = copyDao.origins(row.operationId).map {
@@ -182,14 +188,10 @@ internal class PortableBackupStore(
             BackupCopyOperation(intent, PhotoCopyReceipt(intent.operationId, checkNotNull(row.fingerprint),
                 intent.destination, mapping))
         }
-        return BackupCut(UUID.randomUUID().toString(), UUID.randomUUID().toString(), nodes, documents, operations, trashDao.all(),
-            organizationTrash = organizationTrash)
     }
 
-    /** First read-only adapter for the Trash confirmation. Reuses the complete
-     * Room snapshot (including detached history, pending-work checks and both
-     * kinds of Trash). No archive or media is opened or written. Snapshot
-     * checks outside a future exclusive writer are for preview only. */
+    /** Group Trash checks complete current ownership but only reads history
+     * for the exact selection. ZIP archive validation and limits stay separate. */
     internal suspend fun previewTrashPurgeFromWorkspace(
         selection: TrashPurgeSelection, protection: TrashPurgeProtection,
     ): TrashPurgePreview {
@@ -201,7 +203,10 @@ internal class PortableBackupStore(
                 if (!PortableBackupRestoreJournal.definitelyAbsentForTrashPreview(publicationJournalDirectory)) {
                     TrashPurgePreview.Refused(TrashPurgeRefusal.WORKSPACE_BUSY)
                 } else {
-                    previewTrashPurge(confirmedCut(allowOrganizationTrash = true), selection, protection)
+                    transactions.read {
+                        scopedTrashPurge(selection, protection, BackupCutDaos(organizationDao, photoDao,
+                            backupDao, copyDao, trashDao, organizationTrashDao))
+                    }
                 }
             } catch (_: BackupSourceNeedsReview) {
                 TrashPurgePreview.Refused(TrashPurgeRefusal.WORKSPACE_BUSY)
@@ -568,19 +573,117 @@ internal class PortableBackupStore(
                 cut.photoTrash.find(id) != null || cut.copies.originExists(id) || cut.copies.refersToSourcePhoto(id)
             ) throw TrashPhotoRetirementConflict()
         }
-        val snapshot = readConfirmedCut(allowOrganizationTrash = true, daos = cut)
+        val snapshot = readTrashOwnership(cut)
         val memberIds = photos.mapTo(hashSetOf()) { it.documentId }
         val mediaIds = photos.mapTo(hashSetOf()) { it.mediaId }
         val mediaNames = photos.mapTo(hashSetOf()) { it.cleanupName }
         val nodeIds = nodes.mapTo(hashSetOf()) { it.nodeId }
-        if (PortableBackupArchive.verifyManifest(snapshot).any {
-                it.mediaId.toString() in mediaIds || it.mediaFileName() in mediaNames
-            } || snapshot.copyOperations.any { operation ->
+        if (snapshot.mediaIds.any { it.toString() in mediaIds } ||
+            snapshot.mediaNames.any { it in mediaNames } || snapshot.copies.any { operation ->
                 operation.intent.destination in nodeIds ||
                     operation.intent.sources.any { it.head.documentId in memberIds || it.placement in nodeIds }
             }
         ) throw TrashPhotoRetirementConflict()
         return group to photos
+    }
+
+    private class TrashOwnership(
+        val nodes: List<OrganizationNode>,
+        val nodeIds: Set<String>,
+        val heads: Map<String, DocumentHead>,
+        val placements: Map<String, String?>,
+        val photoMarkers: List<PhotoTrashEntry>,
+        val branchMarkers: List<OrganizationTrashMarker>,
+        val mediaIds: Set<UUID>,
+        val mediaNames: Set<String>,
+        val copies: List<BackupCopyOperation>,
+    )
+
+    /** Only the current catalog/head metadata of unrelated photos is inspected.
+     * Each row is bounded and verified; it is not accumulated with snapshots. */
+    private suspend fun DocumentDao.readTrashOwnership(daos: BackupCutDaos): TrashOwnership {
+        if (!noRecoverableDrafts() || daos.copies.hasPending() || daos.copies.hasDanglingOrigins() ||
+            daos.photos.hasUnownedTrashCatalog()) throw BackupSourceNeedsReview()
+        val nodes = daos.organization.nodes()
+        val nodeIds = PortableBackupArchive.verifyOrganizationMetadata(nodes).keys
+        val published = daos.organization.publishedPlacements().associate { it.photoId to it.nodeId }
+        val heads = linkedMapOf<String, DocumentHead>()
+        val placements = linkedMapOf<String, String?>()
+        val mediaIds = hashSetOf<UUID>()
+        val names = hashSetOf<String>()
+        for (id in confirmedPhotoIds()) {
+            currentCoroutineContext().ensureActive()
+            val h = head(id) ?: throw InvalidPortableBackup("Missing Trash ownership head")
+            val current = h.revisionId?.let { revision(it) } ?: throw InvalidPortableBackup("Missing Trash ownership revision")
+            val catalog = daos.photos.find(id) ?: throw InvalidPortableBackup("Missing Trash ownership catalog")
+            val metadata = SnapshotCodec.decode(catalog.metadata)
+            val photo = metadata.photo
+            val node = published[id]
+            if (h.documentId != id || current.documentId != id || current.storageGeneration != h.storageGeneration ||
+                current.previousRevisionId != h.previousRevisionId || current.editGeneration <= 0 ||
+                sha256(current.snapshot) != current.snapshotDigest ||
+                metadata.dimensions.isNotEmpty() || photo.id.documentId != id ||
+                SnapshotCodec.decode(current.snapshot).photo != photo ||
+                node != null && node !in nodeIds || !mediaIds.add(photo.mediaId) || !names.add(photo.mediaFileName())
+            ) throw InvalidPortableBackup("Conflicting Trash ownership")
+            heads[id] = h
+            placements[id] = node
+        }
+        if (published.keys.any { it !in heads }) throw InvalidPortableBackup("Unknown Trash placement owner")
+        val photoMarkers = daos.photoTrash.all()
+        val branchMarkers = daos.organizationTrash.all()
+        val copies = readBackupCopyClaims(daos.copies, heads.size)
+        PortableBackupArchive.verifyTrashMetadata(photoMarkers, placements, nodes, branchMarkers)
+        PortableBackupArchive.verifyCopyMetadata(copies, heads.keys)
+        return TrashOwnership(nodes, nodeIds, heads, placements, photoMarkers, branchMarkers, mediaIds, names, copies)
+    }
+
+    private suspend fun DocumentDao.scopedTrashPurge(
+        selected: TrashPurgeSelection, protection: TrashPurgeProtection, daos: BackupCutDaos,
+    ): TrashPurgePreview {
+        if (selected.photos.isEmpty() && selected.branches.isEmpty()) {
+            return TrashPurgePreview.Refused(TrashPurgeRefusal.EMPTY_SELECTION)
+        }
+        val workspace = readTrashOwnership(daos)
+        val children = workspace.nodes.groupBy { it.parentId }
+        val pending = ArrayDeque(selected.branches.map { it.rootId })
+        val affectedNodes = hashSetOf<String>()
+        while (pending.isNotEmpty()) {
+            val current = pending.removeFirst()
+            if (affectedNodes.add(current)) children[current].orEmpty().forEach { pending.addLast(it.id) }
+        }
+        val affectedDocuments = selected.photos.mapTo(hashSetOf()) { it.photoId }
+        for ((id, node) in workspace.placements) if (node in affectedNodes) affectedDocuments += id
+        var rows = 0
+        var snapshotBytes = 0L
+        val histories = affectedDocuments.sorted().mapNotNull { id ->
+            val h = workspace.heads[id] ?: return@mapNotNull null // Exact marker check classifies stale selection.
+            val chain = arrayListOf<DocumentRevision>()
+            val visited = hashSetOf<String>()
+            var revisionId = h.revisionId
+            while (revisionId != null) {
+                currentCoroutineContext().ensureActive()
+                val current = revisionId
+                if (!visited.add(current) || ++rows > MAX_BACKUP_REVISIONS) {
+                    throw InvalidPortableBackup("Unusable selected Trash revision chain")
+                }
+                val record = revision(current) ?: throw InvalidPortableBackup("Missing Trash revision")
+                snapshotBytes += record.snapshot.size
+                if (snapshotBytes > MAX_BACKUP_SNAPSHOT_BYTES) throw InvalidPortableBackup("Selected Trash snapshot size limit")
+                chain += record
+                revisionId = record.previousRevisionId
+            }
+            if (chain.size.toLong() != revisionCount(id)) throw InvalidPortableBackup("Unlinked Trash revision")
+            BackupDocument(h, workspace.placements[id], chain)
+        }
+        val media = PortableBackupArchive.verifyDocumentHistory(histories, workspace.nodeIds)
+            .associateBy { it.id.documentId }
+        val revisions = histories.flatMapTo(hashSetOf()) { doc -> doc.revisions.map { it.revisionId } }
+        if (workspace.copies.any { op -> op.receipt.origins.any { it.sourceRevision in revisions } }) {
+            return TrashPurgePreview.Refused(TrashPurgeRefusal.COPY_PROVENANCE)
+        }
+        return calculateVerifiedTrashPurge(workspace.nodes, histories, workspace.copies, workspace.photoMarkers,
+            workspace.branchMarkers, media, selected, protection)
     }
 
     private fun requireQaGroupJournalsAbsent() {
@@ -593,9 +696,8 @@ internal class PortableBackupStore(
         selected: TrashPurgeSelection, cut: BackupCutDaos,
     ): TrashPurgePreview.Scope {
         requireQaGroupJournalsAbsent()
-        val snapshot = readConfirmedCut(allowOrganizationTrash = true, daos = cut)
-        val scope = previewTrashPurge(snapshot, selected,
-            TrashPurgeProtection(false, false, emptySet(), emptySet(), emptySet()))
+        val scope = scopedTrashPurge(selected,
+            TrashPurgeProtection(false, false, emptySet(), emptySet(), emptySet()), cut)
             as? TrashPurgePreview.Scope ?: throw TrashPhotoRetirementConflict()
         val affected = scope.nodes.mapTo(hashSetOf()) { it.id }
         if (affected.isNotEmpty() && cut.organization.pendingPlacements().any { it.nodeId in affected }) {

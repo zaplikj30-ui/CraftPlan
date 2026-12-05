@@ -67,15 +67,29 @@ internal fun previewTrashPurge(
         return refuse(TrashPurgeRefusal.INVALID_CATALOG)
     }
 
-    val photoMarkers = cut.trashEntries.associateBy { it.photoId }
-    val branchMarkers = cut.organizationTrash.associateBy { it.rootId }
+    return calculateVerifiedTrashPurge(cut.nodes, cut.documents, cut.copyOperations, cut.trashEntries,
+        cut.organizationTrash, media, selected, protection)
+}
+
+/** The caller must validate organization, both Trash kinds, all copy
+ * obligations and the exact affected histories under the same Room snapshot. */
+internal fun calculateVerifiedTrashPurge(
+    nodes: List<OrganizationNode>, selectedHistories: List<BackupDocument>, copyOperations: List<BackupCopyOperation>,
+    trashEntries: List<PhotoTrashEntry>, organizationTrash: List<OrganizationTrashMarker>,
+    media: Map<String, StoredPhoto>, selected: TrashPurgeSelection, protection: TrashPurgeProtection,
+): TrashPurgePreview {
+    fun refuse(reason: TrashPurgeRefusal) = TrashPurgePreview.Refused(reason)
+    if (selected.photos.isEmpty() && selected.branches.isEmpty()) return refuse(TrashPurgeRefusal.EMPTY_SELECTION)
+    if (protection.pendingWork || protection.backupOrRestoreActive) return refuse(TrashPurgeRefusal.WORKSPACE_BUSY)
+    val photoMarkers = trashEntries.associateBy { it.photoId }
+    val branchMarkers = organizationTrash.associateBy { it.rootId }
     val photoIds = selected.photos.mapTo(hashSetOf()) { it.photoId }
     val rootIds = selected.branches.mapTo(hashSetOf()) { it.rootId }
     if (photoIds.size != selected.photos.size || rootIds.size != selected.branches.size ||
         selected.photos.any { it.restoredToRecovery || photoMarkers[it.photoId] != it } ||
         selected.branches.any { branchMarkers[it.rootId] != it }) return refuse(TrashPurgeRefusal.STALE_SELECTION)
 
-    val children = cut.nodes.groupBy { it.parentId }
+    val children = nodes.groupBy { it.parentId }
     val pending = ArrayDeque(rootIds)
     val nodeIds = hashSetOf<String>()
     while (pending.isNotEmpty()) {
@@ -84,11 +98,14 @@ internal fun previewTrashPurge(
         if (id in branchMarkers && id !in rootIds) return refuse(TrashPurgeRefusal.SEPARATE_NESTED_TRASH)
         children[id].orEmpty().forEach { pending.addLast(it.id) }
     }
-    val documents = cut.documents.filter { it.head.documentId in photoIds || it.nodeId in nodeIds }
+    val documents = selectedHistories.filter { it.head.documentId in photoIds || it.nodeId in nodeIds }
+    if (photoIds.any { id -> documents.none { it.head.documentId == id } }) {
+        return refuse(TrashPurgeRefusal.INVALID_CATALOG)
+    }
     val affectedIds = documents.mapTo(hashSetOf()) { it.head.documentId }
     // A copy can still need its historical references even when all affected
     // documents are in Trash. This preview never rewrites/retires copy receipts.
-    if (cut.copyOperations.any { operation ->
+    if (copyOperations.any { operation ->
         operation.intent.destination in nodeIds ||
             operation.intent.sources.any { it.head.documentId in affectedIds || it.placement in nodeIds } ||
             operation.receipt.origins.any { it.sourceId in affectedIds || it.targetId in affectedIds }
@@ -98,7 +115,7 @@ internal fun previewTrashPurge(
                 media.getValue(it.head.documentId).mediaId in protection.pinnedMediaIds
         }) return refuse(TrashPurgeRefusal.PROTECTED_CONTENT)
 
-    val nodesById = cut.nodes.associateBy { it.id }
+    val nodesById = nodes.associateBy { it.id }
     val contextIds = hashSetOf<String>()
     // Bind breadcrumbs to what the person actually sees. Each ancestor is
     // visited once, even when hundreds of photos share the same branch.
@@ -112,13 +129,13 @@ internal fun previewTrashPurge(
 
     return TrashPurgePreview.Scope(
         TrashPurgeSelection(selected.photos.sortedBy { it.photoId }, selected.branches.sortedBy { it.rootId }),
-        cut.nodes.filter { it.id in nodeIds }.sortedBy { it.id },
+        nodes.filter { it.id in nodeIds }.sortedBy { it.id },
         documents.sortedBy { it.head.documentId }.map { document ->
             TrashPurgePhotoScope(document.head, document.nodeId, media.getValue(document.head.documentId),
                 document.revisions.map { it.revisionId to it.snapshotDigest })
         },
-        cut.trashEntries.filter { it.photoId !in affectedIds && it.originalNodeId in nodeIds }.sortedBy { it.photoId },
-        cut.nodes.filter { it.id in contextIds }.sortedBy { it.id },
-        cut.organizationTrash.filter { it.rootId in contextIds }.sortedBy { it.rootId },
+        trashEntries.filter { it.photoId !in affectedIds && it.originalNodeId in nodeIds }.sortedBy { it.photoId },
+        nodes.filter { it.id in contextIds }.sortedBy { it.id },
+        organizationTrash.filter { it.rootId in contextIds }.sortedBy { it.rootId },
     )
 }

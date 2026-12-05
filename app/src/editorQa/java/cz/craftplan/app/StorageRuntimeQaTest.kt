@@ -1545,6 +1545,62 @@ class StorageRuntimeQaTest {
         }
 
     @Test
+    fun isolatedTrashScopeIgnoresLongUnrelatedHistoryWithoutChangingZipLimit() =
+        isolated(allowIsolatedM2Tablet = true) {
+            val selected = PhotoId(UUID.randomUUID().toString())
+            seedV2Photo(selected)
+            withDatabase { db ->
+                val (_, imports) = organizedImports(db, guardTreeTrash = true)
+                val stage = imports.receiveInto(photoBytes.inputStream(), null, PhotoQuality.FULL, null)
+                val live = stage.photoId
+                val livePhoto = StoredPhoto.synthetic.copy(id = live, mediaId = UUID.randomUUID())
+                val original = imports.confirm(stage, livePhoto)
+                val head = checkNotNull(db.documents().head(live.name))
+                val first = checkNotNull(head.revisionId)
+                val generation = head.storageGeneration
+                // Synthetic revisions of the unrelated confirmed photo, no extra JPEG bytes.
+                db.command("""
+                    WITH RECURSIVE series(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM series WHERE i < $MAX_BACKUP_REVISIONS)
+                    INSERT INTO document_revision (revisionId, documentId, storageGeneration, previousRevisionId,
+                        saveOperationId, editGeneration, snapshotDigest, snapshot)
+                    SELECT printf('a7100000-0000-4000-8000-%012x',series.i),
+                        original.documentId, original.storageGeneration,
+                        CASE WHEN series.i=1 THEN '$first' ELSE printf('a7100000-0000-4000-8000-%012x',series.i-1) END,
+                        printf('a7200000-0000-4000-8000-%012x',series.i),
+                        series.i+1, original.snapshotDigest, original.snapshot
+                    FROM series CROSS JOIN document_revision AS original WHERE original.revisionId='$first'
+                """.trimIndent())
+                val tip = "a7100000-0000-4000-8000-" + MAX_BACKUP_REVISIONS.toString(16).padStart(12, '0')
+                val parent = "a7100000-0000-4000-8000-" + (MAX_BACKUP_REVISIONS - 1).toString(16).padStart(12, '0')
+                db.command("UPDATE document_head SET revisionId='$tip', previousRevisionId='$parent' " +
+                    "WHERE documentId='${live.name}' AND storageGeneration='$generation'")
+                assertEquals(MAX_BACKUP_REVISIONS + 1L, db.documents().revisionCount(live.name))
+                trashStore(db, guardTreeTrash = true).trash(
+                    mapOf(selected to PhotoTrashLocation(null)), UUID.randomUUID(), 1)
+                val marker = checkNotNull(db.photoTrash().find(selected.name))
+                val selection = TrashPurgeSelection(listOf(marker), emptyList())
+                val store = backupStore(db, imports,
+                    retirementQa = TrashPhotoRetirementQa.forFixture(context, TrashEditorAccess()))
+                assertTrue(runCatching { store.exportOrganizationTrashCandidateToPrivateStage() }
+                    .exceptionOrNull() is InvalidPortableBackup)
+                assertFalse(hasPrivateBackupStage())
+                val preview = store.prepareTrashPurgeConfirmation(selection,
+                    TrashPurgeProtection(false, false, emptySet(), emptySet(), emptySet()))
+                    as TrashPurgeConfirmationPreview.Ready
+                assertEquals(listOf(selected.name), preview.confirmation.details().affectedPhotos.map { it.id })
+                val prepared = store.prepareQaTrashGroupRetirement(selection, UUID.randomUUID(), preview.confirmation)
+                val receipt = store.commitQaTrashGroupRetirement(prepared, preview.confirmation)
+                assertEquals(receipt, store.cleanupQaRetiredTrashGroup(prepared))
+                assertNull(db.documents().head(selected.name))
+                assertEquals(MAX_BACKUP_REVISIONS + 1L, db.documents().revisionCount(live.name))
+                assertEquals(tip, db.documents().head(live.name)?.revisionId)
+                val after = imports.open(live)
+                assertEquals(original.snapshot, after.snapshot)
+                assertArrayEquals(photoBytes, after.photoBytes)
+            }
+        }
+
+    @Test
     fun isolatedTrashGroupCleanupRefusesMissingOrReplacedMemberBeforeAnyUnlink() =
         isolated(allowIsolatedM2Tablet = true) {
             val first = PhotoId(UUID.randomUUID().toString())

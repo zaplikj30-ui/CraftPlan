@@ -237,9 +237,17 @@ internal object PortableBackupArchive {
         requireUuid(cut.backupId)
         requireUuid(cut.snapshotCutId)
         rejectUnless(cut.nodes.size <= MAX_BACKUP_NODES && cut.documents.size <= MAX_BACKUP_DOCUMENTS, "Object limit")
-        val nodes = cut.nodes.associateBy { it.id }
-        rejectUnless(nodes.size == cut.nodes.size, "Repeated organization ID")
-        for (node in cut.nodes) {
+        val nodes = verifyOrganizationMetadata(cut.nodes)
+        val documents = cut.documents.associate { it.head.documentId to it.nodeId }
+        verifyCopyMetadata(cut.copyOperations, documents.keys)
+        verifyTrashMetadata(cut.trashEntries, documents, cut.nodes, cut.organizationTrash, cut.includesTrash)
+        return verifyDocumentHistory(cut.documents, nodes.keys)
+    }
+
+    internal fun verifyOrganizationMetadata(organization: List<OrganizationNode>): Map<String, OrganizationNode> {
+        val nodes = organization.associateBy { it.id }
+        rejectUnless(nodes.size == organization.size, "Repeated organization ID")
+        for (node in organization) {
             requireUuid(node.id)
             val kind = OrganizationKind.entries.firstOrNull { it.code == node.kindCode }
                 ?: throw InvalidPortableBackup("Unknown organization kind")
@@ -252,7 +260,7 @@ internal object PortableBackupArchive {
                 "Invalid organization fields")
         }
         val checked = hashSetOf<String>()
-        for (node in cut.nodes) {
+        for (node in organization) {
             val path = hashSetOf<String>()
             var id: String? = node.id
             while (id != null && id !in checked) {
@@ -262,29 +270,49 @@ internal object PortableBackupArchive {
             checked.addAll(path)
         }
 
-        verifyCopyOperations(cut)
-        verifyTrashEntries(cut)
-        if (cut.organizationTrash.isNotEmpty()) {
-            rejectUnless(cut.includesTrash && cut.organizationTrash.size <= cut.nodes.size,
+        return nodes
+    }
+
+    internal fun verifyTrashMetadata(
+        entries: List<PhotoTrashEntry>, documents: Map<String, String?>, nodes: List<OrganizationNode>,
+        markers: List<OrganizationTrashMarker>, includesTrash: Boolean = true,
+    ) {
+        rejectUnless(entries.size <= documents.size, "Trash entry count limit")
+        val seen = hashSetOf<String>()
+        for (entry in entries) {
+            rejectUnless(includesTrash || entry.restoredToRecovery, "Excluded trash is present in backup")
+            requireUuid(entry.photoId)
+            requireUuid(entry.token)
+            entry.originalNodeId?.let(::requireUuid)
+            rejectUnless(documents.containsKey(entry.photoId) && seen.add(entry.photoId) &&
+                documents[entry.photoId] == null && entry.trashedAt >= 0 &&
+                (!entry.restoredToRecovery || entry.originalNodeId != null), "Conflicting trash entry")
+        }
+        if (markers.isNotEmpty()) {
+            rejectUnless(includesTrash && markers.size <= nodes.size,
                 "Invalid organization Trash scope or count")
-            val photoTrashTokens = cut.trashEntries.mapTo(hashSetOf()) { it.token }
-            for (marker in cut.organizationTrash) {
+            val photoTrashTokens = entries.mapTo(hashSetOf()) { it.token }
+            for (marker in markers) {
                 rejectUnless(marker.token !in photoTrashTokens, "Shared Trash token")
             }
             try {
-                OrganizationTrashTree.build(cut.nodes, cut.organizationTrash)
+                OrganizationTrashTree.build(nodes, markers)
             } catch (error: InvalidOrganizationTrash) {
                 throw InvalidPortableBackup("Invalid organization Trash", error)
             }
         }
 
+    }
+
+    internal fun verifyDocumentHistory(documents: List<BackupDocument>, nodes: Set<String>): List<StoredPhoto> {
+        rejectUnless(documents.size <= MAX_BACKUP_DOCUMENTS, "Selected document limit")
         val photoIds = hashSetOf<String>()
         val mediaIds = hashSetOf<UUID>()
         val operations = hashSetOf<String>()
         val dimensionOwners = hashMapOf<UUID, String>()
         val revisions = hashSetOf<String>()
         var snapshotBytes = 0L
-        return cut.documents.map { document ->
+        return documents.map { document ->
             val h = document.head
             requireUuid(h.documentId)
             requireUuid(h.storageGeneration)
@@ -318,27 +346,11 @@ internal object PortableBackupArchive {
         }
     }
 
-    private fun verifyTrashEntries(cut: BackupCut) {
-        rejectUnless(cut.trashEntries.size <= cut.documents.size, "Trash entry count limit")
-        val documents = cut.documents.associateBy { it.head.documentId }
-        val seen = hashSetOf<String>()
-        for (entry in cut.trashEntries) {
-            rejectUnless(cut.includesTrash || entry.restoredToRecovery, "Excluded trash is present in backup")
-            requireUuid(entry.photoId)
-            requireUuid(entry.token)
-            entry.originalNodeId?.let(::requireUuid)
-            val photo = documents[entry.photoId] ?: throw InvalidPortableBackup("Trash entry without photo")
-            rejectUnless(seen.add(entry.photoId) && photo.nodeId == null && entry.trashedAt >= 0 &&
-                (!entry.restoredToRecovery || entry.originalNodeId != null), "Conflicting trash entry")
-        }
-    }
-
-    private fun verifyCopyOperations(cut: BackupCut) {
-        rejectUnless(cut.copyOperations.size <= cut.documents.size, "Copy operation count limit")
-        val documents = cut.documents.mapTo(hashSetOf()) { it.head.documentId }
+    internal fun verifyCopyMetadata(copies: List<BackupCopyOperation>, documents: Set<String>) {
+        rejectUnless(copies.size <= documents.size, "Copy operation count limit")
         val operationIds = hashSetOf<UUID>()
         val targetIds = hashSetOf<String>()
-        for ((intent, receipt) in cut.copyOperations) {
+        for ((intent, receipt) in copies) {
             OrganizationPhotoCopyIntentCodec.encode(intent)
             rejectUnless(receipt.operationId == intent.operationId && operationIds.add(receipt.operationId) &&
                 receipt.destination == intent.destination && receipt.fingerprint.length == 64 &&

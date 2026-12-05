@@ -92,6 +92,11 @@ internal interface PhotoImportDao {
     @Query("SELECT EXISTS(SELECT 1 FROM photo_import WHERE photoId = :id)")
     suspend fun exists(id: String): Boolean
 
+    @Query("""SELECT EXISTS(SELECT 1 FROM photo_import AS p
+        LEFT JOIN document_head AS h ON h.documentId = p.photoId
+        WHERE h.revisionId IS NULL)""")
+    suspend fun hasUnownedTrashCatalog(): Boolean
+
     @Insert
     suspend fun insert(row: PhotoImportRow)
 

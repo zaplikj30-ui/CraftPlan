@@ -1330,6 +1330,7 @@ internal class TestCatalog(private val db: TestDocumentTransactions) : PhotoImpo
 
     override suspend fun find(id: String): PhotoImportRow? = rows[id]?.takeIf { it.metadata.size <= MAX_IMPORT_CATALOG_BYTES }
     override suspend fun exists(id: String): Boolean = id in rows
+    override suspend fun hasUnownedTrashCatalog(): Boolean = rows.keys.any { db.heads[it]?.revisionId == null }
     override suspend fun insert(row: PhotoImportRow) {
         check(row.photoId !in rows)
         rows[row.photoId] = row

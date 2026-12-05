@@ -80,6 +80,10 @@ internal interface PhotoCopyDao {
     @Query("SELECT * FROM photo_copy_origin WHERE operationId = :id ORDER BY sourceId, targetId LIMIT 2001")
     suspend fun origins(id: String): List<PhotoCopyOriginRow>
 
+    @Query("""SELECT EXISTS(SELECT 1 FROM photo_copy_origin AS origin LEFT JOIN photo_copy_operation AS op
+        ON op.operationId = origin.operationId WHERE op.operationId IS NULL)""")
+    suspend fun hasDanglingOrigins(): Boolean
+
     @Query("SELECT EXISTS(SELECT 1 FROM photo_copy_origin WHERE targetId = :id)")
     suspend fun originExists(id: String): Boolean
 
