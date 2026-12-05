@@ -439,6 +439,7 @@ internal class PortableBackupUiState(
                 notice = when (error) {
                     is BackupRestoreCancelled -> R.string.backup_restore_cancelled
                     is BackupTargetNotEmpty -> R.string.backup_target_not_empty
+                    is BackupCopyTrashCleanupPending -> R.string.backup_import_copy_trash_cleanup_pending
                     is UnsupportedBackupCopy -> when (error.reason) {
                         UnsupportedBackupCopyReason.COPY_PROVENANCE -> R.string.backup_import_copy_has_history
                         UnsupportedBackupCopyReason.ORGANIZATION_TRASH -> R.string.backup_import_copy_has_job_trash
@@ -611,7 +612,8 @@ internal fun PortableBackupDialog(state: PortableBackupUiState, onDismiss: () ->
                         preview.jobs, preview.folders, preview.photos, preview.revisions))
                     Text(stringResource(R.string.backup_import_copy_space,
                         Formatter.formatFileSize(context, preview.mediaBytes + preview.revisionBytes)))
-                    Text(if (preview.includesTrash) stringResource(R.string.backup_import_copy_trash, preview.photosInTrash)
+                    Text(if (preview.includesTrash) stringResource(R.string.backup_import_copy_trash,
+                        preview.photosInTrash, preview.jobsInTrash, preview.foldersInTrash)
                         else stringResource(R.string.backup_trash_omitted))
                     Text(stringResource(R.string.backup_import_copy_explanation))
                 }

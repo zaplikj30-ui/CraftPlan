@@ -77,6 +77,9 @@ internal interface TrashPhotoRetirementDao {
     @Query("SELECT EXISTS(SELECT 1 FROM trash_photo_retirement)")
     suspend fun hasAnyRetirement(): Boolean
 
+    @Query("SELECT EXISTS(SELECT 1 FROM trash_photo_retirement WHERE cleanupPhase IS NOT $TRASH_MEDIA_COMPLETE)")
+    suspend fun hasPendingMediaCleanup(): Boolean
+
     @Query("SELECT EXISTS(SELECT 1 FROM trash_photo_retirement WHERE documentId = :id OR mediaId = :media)")
     suspend fun hasRetiredIdentity(id: String, media: String?): Boolean
 

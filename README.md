@@ -4,6 +4,12 @@
 
 **[Mapa závazků a dalších kroků M2–M5](docs/CRAFTPLAN_MAPA_ZAVAZKU.md)** propojuje hlavní plán, katalog požadavků, schválené UX a skutečné ověření. Je to rozcestník, nikoli nový rozsah vývoje.
 
+### M2: Koš zakázek na obrazovce „Importovat jako kopii“
+
+**PASS 5. 12. 2026: 69/69 striktních JVM, striktní QA APK a runner, 3/3 scénáře na izolovaném SM-X936B (8,930 s).** Z testovacího Domů se prošlo přes Zálohování a obnovu a skutečný systémový výběr k potvrzení. Náhled odlišil celkové počty od počtů v Koši včetně fotky a podsložky skrytých pod vyhozenou zakázkou. Dotyk přidal právě jednu samostatnou kopii, která zůstala v Koši; po ručním vrácení se shodla fotografie, přesná kóta a vazba. Původní zakázka zůstala skrytá. Zvlášť ověřeno, že rozpracované trvalé mazání ve stejné Room (syntetický nedokončený doklad vložený až po přípravě) zablokuje zápis ještě před médii a bez přidání záznamu. Test neprovedl žádný trvalý výmaz.
+
+Zapnuto pouze pod existující bránou samostatné M2 testovací aplikace, ne v běžném balíčku. Dotyková zkouška použila skutečnou obrazovku a oddělené syntetické úložiště. SHA-256 QA APK `53353a3e0fbbbb6a7264700dd1283773d9ca235e5ffea7f6895df9dba4dc4cc3`, runner `8399d9eda40eb24b536324973747474ac0a4ae880157b6cca2c467e957e7bd19`; běžné APK beze změny. **NOT RUN:** spojení úplného restartu a převodu vnořeného Koše v jednom scénáři, skutečný souběh trvalého výmazu, telefon. Historie starších kopií je stále bezpečně odmítnutá. Nejde o dokončení celého importu ani vydání M2.
+
 ### M2: přenos zakázky i vnořené složky v Koši do neprázdné testovací databáze
 
 **PASS 5. 12. 2026: 69/69 striktních JVM, sestavení QA aplikace i runneru a 3/3 scénáře na izolovaném SM-X936B (2,274 s).** Testovací cesta pro ZIP bez historie předchozího kopírování přemapuje identitu zakázky, složky, jejich původních rodičů a samostatných značek Koše. Nový strom, média, revize, Koš a doklad importu se zapisují společně. Vyvolané selhání při vložení druhé značky nezanechalo novou zakázku, složku, značku, soubor ani doklad. Původní strom a Koš zůstaly stejné. Po úspěšném zápisu a opětovném otevření téže Room zůstaly obě nové položky skryté; návrat zakázky neobnovil samostatně vyhozenou podsložku. Až po návratu podsložky byla vidět kopie s přesnou kótou, stejným obrazem a správným umístěním. Původní Koš a bajty zdrojového ZIPu beze změny.

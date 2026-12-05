@@ -23,6 +23,8 @@ internal data class PortableBackupCopyPreview(
     val includesTrash: Boolean,
     val mediaBytes: Long,
     val revisionBytes: Long,
+    val jobsInTrash: Int = 0,
+    val foldersInTrash: Int = 0,
 )
 
 /** Only private, verified data crosses the confirmation boundary. This object
@@ -123,16 +125,21 @@ internal class PortableBackupPreparedCopy private constructor(
                 val plan = planPortableBackupCopy(original, checkpoint = ::checkActive,
                     allowOrganizationTrash = allowOrganizationTrash)
                 val remapped = plan.remapped
+                val trashedNodes = if (remapped.organizationTrash.isEmpty()) emptySet()
+                    else OrganizationTrashTree.build(remapped.nodes, remapped.organizationTrash).hiddenIds
                 val preview = PortableBackupCopyPreview(
                     customers = remapped.nodes.count { it.kind == OrganizationKind.CUSTOMER },
                     jobs = remapped.nodes.count { it.kind == OrganizationKind.JOB },
                     folders = remapped.nodes.count { it.kind == OrganizationKind.FOLDER },
                     photos = remapped.documents.size,
                     revisions = remapped.documents.sumOf { it.revisions.size },
-                    photosInTrash = remapped.trashEntries.count { !it.restoredToRecovery },
+                    photosInTrash = remapped.trashEntries.count { !it.restoredToRecovery } +
+                        remapped.documents.count { it.nodeId in trashedNodes },
                     includesTrash = remapped.includesTrash,
                     mediaBytes = plan.photosBySourceMediaId.values.sumOf { it.size.toLong() },
                     revisionBytes = remapped.documents.sumOf { it.revisions.sumOf { row -> row.snapshot.size.toLong() } },
+                    jobsInTrash = remapped.nodes.count { it.id in trashedNodes && it.kind == OrganizationKind.JOB },
+                    foldersInTrash = remapped.nodes.count { it.id in trashedNodes && it.kind == OrganizationKind.FOLDER },
                 )
                 checkActive()
                 val digest = archiveHash.digest().joinToString("") { "%02x".format(it) }

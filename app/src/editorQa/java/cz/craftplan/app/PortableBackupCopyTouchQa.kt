@@ -27,6 +27,7 @@ internal suspend fun exerciseWideBackupCopyTouch(
     checkpoint: PortableBackupCopyAttempt,
     archive: File?,
     restartedWithCommit: Boolean? = null,
+    expectedTreeTrash: Boolean = false,
     checkCopied: suspend () -> Unit,
 ) {
     val inst = InstrumentationRegistry.getInstrumentation()
@@ -137,7 +138,12 @@ internal suspend fun exerciseWideBackupCopyTouch(
         if (restartedWithCommit == null) {
             tapLabel(R.string.backup_import_copy)
             selectExactPickerRow()
-            find(app.getString(R.string.backup_import_copy_summary, 0, 0, 0, 1, 1))
+            if (expectedTreeTrash) {
+                find(app.getString(R.string.backup_import_copy_summary, 1, 1, 1, 1, 1))
+                find(app.getString(R.string.backup_import_copy_trash, 1, 1, 1))
+            } else {
+                find(app.getString(R.string.backup_import_copy_summary, 0, 0, 0, 1, 1))
+            }
             check(checkpoint.read() == null) // No confirmation or write at preflight.
             // Preflight already owns a verified private copy. Remove the exact
             // temporary public row before a test can kill this process.
@@ -148,7 +154,7 @@ internal suspend fun exerciseWideBackupCopyTouch(
         if (restartedWithCommit == false) {
             find(app.getString(R.string.backup_import_copy_not_done))
         } else {
-            find(app.getString(R.string.backup_import_copy_done, 1, 0))
+            find(app.getString(R.string.backup_import_copy_done, 1, if (expectedTreeTrash) 3 else 0))
         }
         checkCopied()
         tapLabel(R.string.backup_import_copy_acknowledge)

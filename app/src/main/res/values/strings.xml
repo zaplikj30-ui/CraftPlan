@@ -488,7 +488,8 @@
     <string name="backup_import_copy_preparing">Připravuji kopii ze zálohy…</string>
     <string name="backup_import_copy_summary">Přibude: zákazníci %1$d, zakázky %2$d, složky %3$d, fotografie %4$d, revize %5$d.</string>
     <string name="backup_import_copy_space">Odhad velikosti dat kopie: %1$s. Před zápisem se znovu zkontroluje volné místo.</string>
-    <string name="backup_import_copy_trash">Záloha zahrnuje Koš. Přibude v něm %1$d fotek.</string>
+    <string name="backup_import_copy_trash">V Koši přibude: fotografie %1$d, zakázky %2$d, složky %3$d.</string>
+    <string name="backup_import_copy_trash_cleanup_pending">V Koši ještě není dokončené trvalé mazání. Záloha se nepřidala. Nejdřív dokonči mazání v Koši.</string>
     <string name="backup_import_copy_explanation">Stávající zakázky a fotografie se nepřepíšou ani nesloučí. Přidají se samostatné kopie.</string>
     <string name="backup_import_copy_confirm">Přidat kopii</string>
     <string name="backup_import_copy_not_done">Předchozí kopie se neuložila. Nic se znovu nespustilo.</string>

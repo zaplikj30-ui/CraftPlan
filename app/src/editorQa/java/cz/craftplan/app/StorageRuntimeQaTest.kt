@@ -1173,6 +1173,65 @@ class StorageRuntimeQaTest {
         }
 
     @Test
+    fun isolatedJobTrashCopyUsesTouchConfirmationAndBlocksPendingPermanentDeletion() =
+        isolated(allowIsolatedM2Tablet = true, timeoutMs = 120_000) {
+            val existing = PhotoId(UUID.randomUUID().toString())
+            val original = seedV2Photo(existing)
+            withDatabase { db ->
+                val (organization, imports) = organizedImports(db, guardTreeTrash = true)
+                val (_, job) = organization.createJobWithCustomer(UUID.randomUUID().toString(),
+                    listOf("Cvičný", "", ""), UUID.randomUUID().toString(), "Cvičná zakázka", "", "")
+                val folder = organization.create(UUID.randomUUID().toString(), OrganizationKind.FOLDER, job.id,
+                    "Cvičná podsložka", "", "")
+                organization.moveConfirmedPhotos(mapOf(existing to null), folder.id)
+                val tree = OrganizationTreeTrashStore(RoomDocumentTransactions(db), db.organization(),
+                    db.organizationTreeTrash(), db.photoCopies(), db.photoTrash(),
+                    { !imports.hasBackupDrafts() }, { syncPrivateDirectory(dbFile.parentFile!!) })
+                val existingMarker = tree.put(job, UUID.randomUUID(), 1)
+                val store = backupStore(db, imports, organizationTrashCopyFixture = true)
+                val archive = store.exportOrganizationTrashCandidateToPrivateStage()
+                try {
+                    val prepared = store.prepareZip64CopyCandidate { archive.inputStream() }
+                    val cleanup = UUID.randomUUID().toString()
+                    // Private synthetic receipt only. No unlink is run, and the IDs
+                    // are unrelated to the two branches under test.
+                    val receipt = TrashPhotoRetirementReceipt(cleanup, UUID.randomUUID().toString(),
+                        sha256(photoBytes), sha256(photoBytes), UUID.randomUUID().toString(),
+                        UUID.randomUUID().toString(), sha256(photoBytes), photoBytes.size,
+                        cleanupPhase = TRASH_MEDIA_PENDING)
+                    db.trashPhotoRetirement().record(receipt)
+                    val refusedOperation = UUID.randomUUID()
+                    assertTrue(runCatching {
+                        store.publishZip64CopyCandidate(refusedOperation, prepared)
+                    }.exceptionOrNull() is BackupCopyTrashCleanupPending)
+                    assertNull(store.findZip64CopyReceipt(refusedOperation))
+                    assertEquals(3, db.organization().nodes().size)
+                    assertEquals(listOf(existingMarker), tree.entries())
+                    assertEquals(1, db.trashPhotoRetirement().advanceCleanup(cleanup,
+                        TRASH_MEDIA_PENDING, TRASH_MEDIA_COMPLETE))
+
+                    val checkpoint = PortableBackupCopyAttempt(dbFile.parentFile!!, ::syncPrivateDirectory)
+                    val storage = DocumentStorage(repository(db), imports, organization, store,
+                        backupStartup = PortableBackupStartup { store.reconcileZip64CandidatePublication() })
+                    exerciseWideBackupCopyTouch(storage, checkpoint, archive, expectedTreeTrash = true) {
+                        val added = (tree.entries() - existingMarker).single()
+                        assertNotEquals(existingMarker.rootId, added.rootId)
+                        assertTrue(imports.list().confirmed.isEmpty())
+                        assertEquals(folder.id, organization.placement(existing))
+                        tree.restore(added)
+                        val copy = imports.list().confirmed.single()
+                        assertNotEquals(existing, copy)
+                        assertArrayEquals(photoBytes, imports.open(copy).photoBytes)
+                        assertEquals(original.snapshot.dimensions.single().measurement,
+                            imports.open(copy).snapshot.dimensions.single().measurement)
+                    }
+                    assertNull(checkpoint.read())
+                    assertEquals(listOf(existingMarker), tree.entries())
+                } finally { check(archive.delete()) }
+            }
+        }
+
+    @Test
     fun candidateCopyPreviewLeavesExistingRoomDocumentsUntouched() = isolated(allowIsolatedM2Tablet = true) {
         val existingId = PhotoId(UUID.randomUUID().toString())
         val saved = seedV2Photo(existingId)
@@ -4092,7 +4151,7 @@ class StorageRuntimeQaTest {
                     publication(it)
                 },
                 trashRetirementQa = retirementQa,
-                allowOrganizationTrashForCopyFixture = organizationTrashCopyFixture,
+                allowOrganizationTrashCopy = organizationTrashCopyFixture,
                 verifyPhoto = { photo, bytes ->
                     verify(photo, bytes)
                     wideGuard?.checkpoint(bytes.size.toLong())

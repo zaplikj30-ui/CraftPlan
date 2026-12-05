@@ -93,6 +93,7 @@ private fun openDocumentStorage(
         scratchDirectory = { backupScratch.directory },
         publicationJournalDirectory = File(privateDirectory, PortableBackupScratch.DIRECTORY_NAME),
         trashRetirementQa = retirement,
+        allowOrganizationTrashCopy = practice == null && context.wideBackupEnabled(),
     ) { photo, bytes ->
         val candidate = ImportCandidate(photo.id, photo.sha256)
         val admitted = if (photo.mimeType == PhotoMediaFormat.JPEG.mime) previewJpeg(candidate, bytes, photo)
@@ -190,6 +191,11 @@ internal class RoomDocumentTransactions(private val database: DocumentDatabase) 
         }
         if (actual.isNullOrEmpty() || File(actual).canonicalFile != expected) throw TrashPhotoRetirementConflict()
     }
+
+    // Call while holding this workspace's writer, so retirement cannot
+    // change between this check and the import commit.
+    suspend fun hasPendingTrashMediaCleanup(): Boolean =
+        database.trashPhotoRetirement().hasPendingMediaCleanup()
 
     override suspend fun hasRetiredPhotos(): Boolean =
         database.trashPhotoRetirement().hasAnyRetirement() || database.photoCopies().retiredTargetCount() != 0

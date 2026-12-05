@@ -18,6 +18,7 @@ internal class BackupCopyTargetChanged : IOException("A generated copy identity 
 internal class BackupCopyOperationConflict : IOException("Copy operation was confirmed for a different archive")
 internal class BackupOrganizationTrashNeedsSupport : IOException("Workspace contains organization Trash that cannot yet be exported or updated by backup")
 internal class BackupTargetNotEmpty : IOException("Restore requires a clean workspace")
+internal class BackupCopyTrashCleanupPending : IOException("Pending Trash cleanup blocks backup copy")
 internal class BackupSourceNeedsReview : IOException("Resolve pending photo work before exporting")
 internal class BackupPublicationUncertain(cause: Exception) : IOException("Restore result must be verified", cause)
 
@@ -41,7 +42,7 @@ internal class PortableBackupStore(
     private val candidateCheckpoint: (CandidatePublicationPoint) -> Unit = {},
     private val trashRetirementQa: TrashPhotoRetirementQa? = null,
     private val publicationJournalDirectory: File = directory,
-    private val allowOrganizationTrashForCopyFixture: Boolean = false,
+    private val allowOrganizationTrashCopy: Boolean = false,
     private val verifyPhoto: (StoredPhoto, ByteArray) -> Unit,
 ) {
     private val copyPreparationOwner = Any()
@@ -1085,7 +1086,7 @@ internal class PortableBackupStore(
             control = control,
             checkpoint = { context.ensureActive() },
             owner = copyPreparationOwner,
-            allowOrganizationTrash = allowOrganizationTrashForCopyFixture,
+            allowOrganizationTrash = allowOrganizationTrashCopy,
             openSource = openSource)
     }
 
@@ -1123,7 +1124,11 @@ internal class PortableBackupStore(
                         if (existing.archiveSha256 != prepared.archiveSha256) throw BackupCopyOperationConflict()
                         return@write existing to false
                     }
-                    if (!allowOrganizationTrashForCopyFixture && backupDao.hasOrganizationTrash()) {
+                    if (allowOrganizationTrashCopy) {
+                        val room = checkNotNull(transactions as? RoomDocumentTransactions)
+                        if (room.hasPendingTrashMediaCleanup()) throw BackupCopyTrashCleanupPending()
+                    }
+                    if (!allowOrganizationTrashCopy && backupDao.hasOrganizationTrash()) {
                         throw BackupOrganizationTrashNeedsSupport()
                     }
                     if (!noRecoverableDrafts() || copyDao.hasPending()) throw BackupSourceNeedsReview()
@@ -1141,7 +1146,7 @@ internal class PortableBackupStore(
                         context.ensureActive()
                         if (organizationTrashDao.hasToken(token)) throw BackupCopyTargetChanged()
                     }
-                    if (allowOrganizationTrashForCopyFixture) {
+                    if (allowOrganizationTrashCopy) {
                         OrganizationTrashTree.build(currentNodes + cut.nodes,
                             organizationTrashDao.all() + cut.organizationTrash)
                     }
