@@ -4,6 +4,12 @@
 
 **[Mapa závazků a dalších kroků M2–M5](docs/CRAFTPLAN_MAPA_ZAVAZKU.md)** propojuje hlavní plán, katalog požadavků, schválené UX a skutečné ověření. Je to rozcestník, nikoli nový rozsah vývoje.
 
+### M2: import jako kopie při dvou otevřených oknech
+
+**PASS 5. 12. 2026: 66/66 cílených JVM, striktní QA APK a runner, 3/3 fyzické scénáře na izolovaném SM-X936B (8,976 s).** Regresní scénář nejprve na předchozím APK reprodukoval vadu: druhé okno po návratu z výběru nabízelo další import, ačkoli první okno už kopii dokončilo a výsledek nebyl přečtený. Stará verze druhou kopii v tomto scénáři nevytvořila, ale nenabídla cestu k jejímu již uloženému výsledku. Po opravě zastaralá obrazovka nabídne ověřit předchozí import a zobrazí stejný výsledek; opožděné potvrzení druhého okna jej nesmaže znovu. Jedna kopie s přesnou kótou, zdroj nezměněn. Prošlo i zobrazení výsledku po ztraceném potvrzení v nové instanci stavu a dotykový tok z Domů přes systémový výběr. Souběh je testován jako dvě instance stavu obrazovky nad jednou Room a jedním sdíleným zámkem, ne dvě fyzicky otevřená okna systému.
+
+SHA-256 QA APK `f380a277c30095b69206e4e743132c0059f7d070db1e9b001d6e854714bca811`, runner `1ab8dc6d6b24af1d3ce4f38bb69fb0db1b7fccf73db6df8e1529bb91327596d7`; běžné APK beze změny. **NOT RUN v tomto kroku:** integrovaná zkouška úplného restartu po potvrzení dotykem. Zálohy s historií dřívějšího kopírování se při importu do obsazeného prostoru dál bezpečně odmítají. Žádné zapnutí v běžné verzi.
+
 ### M2: dokončený ruční Koš v testovací sestavě, včetně kopií a celých zakázek
 
 **PASS 5. 12. 2026: 88 cílených JVM bez chyb, selhání či přeskočení; 5/5 cílených zkoušek na SM-X936B (12,292 s).** Tablet nejprve trvale odebral jednu z dvojice cvičných kopií. Po přerušení mezi databází a odebráním souboru chybějící historická značka fyzické odebrání zablokovala; po doplnění přesného dokladu se odebrala pouze označená kopie. Druhá kopie, její kóty a oba originály zůstaly přesné i po čisté obnově zálohy. Poté prošlo také smazání celé cílové cvičné zakázky se zbývající kopií. Oba originály zůstaly funkční i po obnově, vyřazené kopie se nevrátily a opakovaný přístup k potvrzení původní operace nevytvořil další kopie. Regrese původního běžného vstupu testovací aplikace, Vysypat koš, mazání historického zdroje a čisté obnovy prošly.

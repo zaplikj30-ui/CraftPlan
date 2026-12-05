@@ -1379,6 +1379,82 @@ class StorageRuntimeQaTest {
         }
 
     @Test
+    fun copyPickerInSecondOpenWindowMustRecheckTheFirstImport() =
+        isolated(allowIsolatedM2Tablet = true, timeoutMs = 90_000) {
+            val context = InstrumentationRegistry.getInstrumentation().targetContext
+            val existing = PhotoId(UUID.randomUUID().toString())
+            val original = seedV2Photo(existing)
+            withDatabase { db ->
+                val (_, imports) = organizedImports(db)
+                val store = backupStore(db, imports)
+                val startup = PortableBackupStartup { store.reconcileZip64CandidatePublication() }
+                val directory = Files.createTempDirectory(dbFile.parentFile!!.toPath(), "copy-two-windows").toFile()
+                fun checkpoint() = PortableBackupCopyAttempt(directory, ::syncPrivateDirectory)
+                fun state(scope: CoroutineScope) = PortableBackupUiState(context, scope, { store }, { true },
+                    pausePhotoRefresh = {}, operationEnded = {}, wideCandidate = true, startupGate = { startup },
+                    hasCopyOption = true, copyCheckpointOverride = checkpoint())
+                suspend fun waitFor(predicate: () -> Boolean) = withContext(Dispatchers.Main) {
+                    withTimeout(10_000) { while (!predicate()) delay(20) }
+                }
+                val firstScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+                val secondScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+                val first = state(firstScope)
+                val second = state(secondScope)
+                val archive = store.exportZip64CandidateToPrivateStage()
+                try {
+                    withContext(Dispatchers.Main) {
+                        first.checkPreviousCopy()
+                        second.checkPreviousCopy()
+                    }
+                    waitFor { first.copyChecked && second.copyChecked }
+                    withWideBackupFromSystemPicker(context, archive) { chosen ->
+                        withContext(Dispatchers.Main) {
+                            first.prepareCopySelected(chosen)
+                            assertTrue(second.openPicker())
+                        }
+                        waitFor { first.copyPreview != null && !first.busy }
+                        withContext(Dispatchers.Main) { first.confirmCopy() }
+                        waitFor { first.copyResult != null && !first.busy }
+
+                        // The second picker returns after the first window writes.
+                        withContext(Dispatchers.Main) { second.prepareCopySelected(chosen) }
+                        waitFor { !second.busy }
+                        withContext(Dispatchers.Main) {
+                            assertNull(second.copyPreview)
+                            assertFalse("A stale picker must show the recheck action, not start another import",
+                                second.copyChecked)
+                            assertEquals(R.string.backup_import_copy_needs_review, second.notice)
+                            second.checkPreviousCopy()
+                        }
+                        waitFor { second.copyChecked }
+                        withContext(Dispatchers.Main) {
+                            assertEquals(first.copyResult, second.copyResult)
+                            first.acknowledgePreviousCopy()
+                        }
+                        waitFor { first.copyResult == null && !first.copyChecking }
+                        withContext(Dispatchers.Main) { second.acknowledgePreviousCopy() }
+                        waitFor { !second.copyChecking }
+                        withContext(Dispatchers.Main) { assertFalse(second.copyChecked) }
+                    }
+                    assertNull(checkpoint().read())
+                    val copy = (imports.list().confirmed.toSet() - existing).single()
+                    assertEquals(original.version, imports.open(existing).version)
+                    assertArrayEquals(photoBytes, imports.open(copy).photoBytes)
+                    assertEquals(original.snapshot.dimensions.single().measurement,
+                        imports.open(copy).snapshot.dimensions.single().measurement)
+                } finally {
+                    withContext(Dispatchers.Main) {
+                        first.discardCopyPreview()
+                        second.discardCopyPreview()
+                    }
+                    firstScope.cancel()
+                    secondScope.cancel()
+                    check(archive.delete())
+                }
+            }
+        }
+
+    @Test
     fun copyConfirmationFromHomeThroughSettingsAndSystemPicker() =
         isolated(allowIsolatedM2Tablet = true, timeoutMs = 90_000) {
             check(InstrumentationRegistry.getArguments().getString("craftplanCopyTouchQa") == "true")

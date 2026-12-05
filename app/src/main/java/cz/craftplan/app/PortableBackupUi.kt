@@ -282,6 +282,11 @@ internal class PortableBackupUiState(
                 copyPreview = adopted.preview
                 copyChecked = true
                 notice = null
+            } catch (error: BackupCopyAttemptNeedsReview) {
+                // A different open window may have confirmed while the picker
+                // was up. Do not keep offering a new import from stale state.
+                copyChecked = false
+                throw error
             } finally {
                 val abandoned = opened?.takeIf { it !== copyCandidate }
                 if (abandoned != null) withContext(NonCancellable + Dispatchers.IO) { abandoned.close() }
