@@ -492,6 +492,79 @@ class PortableBackupArchiveTest {
     }
 
     @Test
+    fun copyHistoryPrototypeRetainsOriginalEvidenceWithoutAllocatingRetiredAssets() {
+        val original = cut()
+        val destination = original.nodes.single { it.kind == OrganizationKind.FOLDER }
+        val copies = planOrganizationPhotoCopy(original.documents, destination)
+        val links = copies.photos.map { row ->
+            PhotoCopyOrigin(row.target.head.documentId, row.source.head.documentId,
+                checkNotNull(row.source.head.revisionId))
+        }.sortedBy { it.sourceId }
+        val retired = links.first()
+        val surviving = links.last()
+        val receipt = PhotoCopyReceipt(copies.intent.operationId, sha256(sample), destination.id, links)
+        val operation = BackupCopyOperation(copies.intent, receipt, setOf(retired.targetId))
+        val archived = original.copy(documents = original.documents.filter { it.head.documentId == surviving.sourceId } +
+            copies.photos.map { it.target }.filter { it.head.documentId == surviving.targetId },
+            copyOperations = listOf(operation))
+        val archive = folder.newFile()
+        PortableBackupArchive.writeRetiredCopyTargetCandidate(archive, archived) { sample }
+        val read = PortableBackupArchive.readRetiredCopyTargetCandidate(archive)
+        val supplied = sequenceOf(UUID.fromString(retired.targetId), UUID.fromString(retired.sourceId),
+            copies.intent.operationId, UUID.fromString(retired.sourceRevision))
+            .plus(generateSequence { UUID.randomUUID() }).iterator()
+        val digest = sha256(archive.readBytes())
+        val result = planPortableBackupHistoryImport(read, digest, supplied::next)
+        val remapped = result.content.remapped
+        assertEquals(archived.backupId, result.archiveId)
+        assertEquals(archived.snapshotCutId, result.archiveCutId)
+        assertEquals(digest, result.archiveSha256)
+        assertTrue(remapped.copyOperations.isEmpty())
+        val audit = result.audit.single()
+        assertEquals(operation, audit.archiveOperation)
+        assertNotEquals(destination.id, audit.localDestinationId)
+        val retiredLink = audit.links.single { it.archiveTargetId == retired.targetId }
+        assertNull(retiredLink.localTargetId)
+        assertNull(retiredLink.localSourceId)
+        assertNull(retiredLink.localSourceRevisionId)
+        val live = audit.links.single { it.archiveTargetId == surviving.targetId }
+        val localSource = remapped.documents.single { it.head.documentId == live.localSourceId }
+        val localTarget = remapped.documents.single { it.head.documentId == live.localTargetId }
+        assertEquals(localSource.head.revisionId, live.localSourceRevisionId)
+        assertNotEquals(surviving.sourceRevision, live.localSourceRevisionId)
+        assertNotEquals(surviving.targetId, live.localTargetId)
+        assertEquals(firstMeasurement(archived.documents.last()), firstMeasurement(localTarget))
+        assertTrue(remapped.documents.none { it.head.documentId == retired.targetId || it.head.documentId == retired.sourceId })
+        assertThrows(UnsupportedBackupCopy::class.java) { planPortableBackupCopy(read) }
+        assertEquals(digest, sha256(archive.readBytes()))
+    }
+
+    @Test
+    fun copyHistoryPrototypeRejectsPresentRevisionClaimedByAnotherDocumentButPreservesAbsentRevision() {
+        val original = cut()
+        val destination = original.nodes.single { it.kind == OrganizationKind.FOLDER }
+        val plan = planOrganizationPhotoCopy(listOf(original.documents.first()), destination)
+        val copy = plan.photos.single()
+        val archivedDocuments = original.documents + copy.target
+        fun backupClaim(revision: String): BackupCut {
+            val pin = plan.intent.sources.single()
+            val intent = plan.intent.copy(sources = listOf(pin.copy(head = pin.head.copy(revisionId = revision))))
+            val origin = PhotoCopyOrigin(copy.target.head.documentId, pin.head.documentId, revision)
+            return original.copy(documents = archivedDocuments, copyOperations = listOf(BackupCopyOperation(
+                intent, PhotoCopyReceipt(intent.operationId, sha256(sample), destination.id, listOf(origin)))))
+        }
+        val wrong = backupClaim(checkNotNull(original.documents.last().head.revisionId))
+        assertThrows(InvalidPortableBackup::class.java) { planPortableBackupHistoryImport(wrong, sha256(sample)) }
+        val historical = backupClaim(id())
+        val planned = planPortableBackupHistoryImport(historical, sha256(sample))
+        val audit = planned.audit.single()
+        assertEquals(historical.copyOperations.single(), audit.archiveOperation)
+        assertNotNull(audit.links.single().localSourceId)
+        assertNull(audit.links.single().localSourceRevisionId)
+        assertNotNull(audit.links.single().localTargetId)
+    }
+
+    @Test
     fun retiredCopyTargetsRoundTripWithUnchangedReceiptsAndNoRetiredMedia() {
         val original = cut()
         val destination = original.nodes.single { it.kind == OrganizationKind.FOLDER }

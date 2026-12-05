@@ -4,6 +4,12 @@
 
 **[Mapa závazků a dalších kroků M2–M5](docs/CRAFTPLAN_MAPA_ZAVAZKU.md)** propojuje hlavní plán, katalog požadavků, schválené UX a skutečné ověření. Je to rozcestník, nikoli nový rozsah vývoje.
 
+### M2: bezzápisový prototyp přenosu historie starších kopií
+
+**PASS 5. 12. 2026: 83/83 striktních offline JVM testů.** Prototyp ponechává původní archivní doklad včetně nezměněného otisku, identity zálohy a záznamu o již vyřazených kopiích. Vedle něj tvoří oddělené vazby na nově přidělená ID existujících fotek a přesných revizí. V5 po odebrání zdroje i jedné staré kopie zachovala celou historii a nevytvořila náhradu za odstraněné položky. Na syntetickém starším archivu byl prokázán rozdíl mezi chybějící historickou revizí (zůstává jen archivní informace) a přítomnou revizí patřící jiné fotce (odmítnutí). Do plánovaných lokálních fotek se nevkládá spustitelný galerijní doklad ani místní oprávnění k mazání.
+
+Není to uživatelská cesta: žádný zápis do Room, změna verze archivu, APK ani tablet v tomto kroku. Běžný import starší historii dál odmítá. Před zapnutím je nutná atomická oddělená evidence v místním úložišti, úplný export a opakovaný import této evidence, zvládnutí později odstraněné místní fotky a kontrola, že původní doklad nikdy neovlivní živé opakování kopie nebo Koš. Vazby evidovat nejméně se stavem „v archivu chyběla“, „živá nová“ a „později místně odebraná“; zkušební zápis ještě nepovolovat přes menu.
+
 ### M2: import vnořeného Koše po skutečném restartu aplikace
 
 **PASS 5. 12. 2026: 2/2 na izolovaném SM-X936B, testovací obrazovka nad stejným odděleným cvičným úložištěm.** Dotykový import cvičné zakázky, samostatně vyhozené podsložky a jedné fotky s kótou byl skutečně přerušen. **Před commitem** (14225 → 14428, 2,755 s verifikace) po novém spuštění byly pouze původní tři uzly a dvě značky Koše, nové médium se uklidilo a výsledek uvedl, že se kopie neuložila. **Po commitu** (14534 → 14682, 2,502 s) obrazovka ukázala jeden dříve dokončený import; obě nové položky zůstaly v Koši. Vrácení zakázky nevrátilo podsložku. Až po samostatném vrácení podsložky se objevila jedna nová fotografie s přesnou kótou, správnou polohou a nezměněnými bajty. Původní kóta zůstala v původní revizi, původní Koš nezměněný, žádné automatické opakování importu.
