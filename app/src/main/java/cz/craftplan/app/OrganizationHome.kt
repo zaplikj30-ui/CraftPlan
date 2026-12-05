@@ -76,6 +76,7 @@ internal fun OrganizationHome(
     var formKind by rememberSaveable { mutableStateOf<OrganizationKind?>(null) }
     var formParent by rememberSaveable { mutableStateOf<String?>(null) }
     var formId by rememberSaveable { mutableStateOf<String?>(null) }
+    var createForTransfer by rememberSaveable { mutableStateOf(false) }
     var customerForNewJob by rememberSaveable { mutableStateOf(false) }
     var customerDraft by rememberSaveable { mutableStateOf<ArrayList<String>?>(null) }
     var trashDialog by rememberSaveable { mutableStateOf(false) }
@@ -160,8 +161,15 @@ internal fun OrganizationHome(
         moveFailed = false
     }
 
-    if (moveDialog && inSelection) {
-        OrganizationMoveDialog(nodes.orEmpty(), selected.size, state.organizationBusy, moveFailed,
+    fun createTransferJob() {
+        createForTransfer = true
+        selectCustomer = true
+    }
+
+    if (moveDialog && inSelection && !createForTransfer) {
+        OrganizationMoveDialog(nodes, selected.size, state.organizationBusy, moveFailed,
+            loadFailed = state.organizationFailed, onRetryLoad = state::refreshOrganization,
+            onCreateJob = ::createTransferJob,
             onDismiss = { if (!state.organizationBusy) { moveDialog = false; moveFailed = false } },
             onMove = { destination ->
                 state.moveOrganizationPhotos(selected, destination) { succeeded ->
@@ -172,8 +180,10 @@ internal fun OrganizationHome(
         )
     }
 
-    if (copyDialog && inSelection) {
-        OrganizationMoveDialog(nodes.orEmpty(), selected.size, state.organizationBusy, copyFailed,
+    if (copyDialog && inSelection && !createForTransfer) {
+        OrganizationMoveDialog(nodes, selected.size, state.organizationBusy, copyFailed,
+            loadFailed = state.organizationFailed, onRetryLoad = state::refreshOrganization,
+            onCreateJob = ::createTransferJob,
             onDismiss = { if (!state.organizationBusy) { copyDialog = false; copyFailed = false } },
             onMove = { destination ->
                 state.copyOrganizationPhotos(selected, destination) {
@@ -333,8 +343,12 @@ internal fun OrganizationHome(
         }
     }
     if (selectCustomer) {
+        fun dismissCustomerPicker() {
+            selectCustomer = false
+            createForTransfer = false
+        }
         AlertDialog(
-            onDismissRequest = { selectCustomer = false },
+            onDismissRequest = ::dismissCustomerPicker,
             title = { Text(stringResource(R.string.organization_choose_customer)) },
             text = {
                 LazyColumn {
@@ -353,13 +367,14 @@ internal fun OrganizationHome(
                     create(OrganizationKind.CUSTOMER, null)
                 }) { Text(stringResource(R.string.organization_new_customer)) }
             },
-            dismissButton = { TextButton(onClick = { selectCustomer = false }) { Text(stringResource(R.string.cancel_value)) } },
+            dismissButton = { TextButton(onClick = ::dismissCustomerPicker) { Text(stringResource(R.string.cancel_value)) } },
         )
     }
     formKind?.let { kind ->
         val id = checkNotNull(formId)
         fun dismissForm() {
             formKind = null
+            createForTransfer = false
             customerForNewJob = false
             customerDraft = null
         }
@@ -367,12 +382,14 @@ internal fun OrganizationHome(
             OrganizationForm(
                 kind, state.organizationBusy, state.organizationFailed,
                 onDismiss = { if (!state.organizationBusy) dismissForm() },
+                advancesToJob = customerForNewJob && kind == OrganizationKind.CUSTOMER,
                 onSave = { name, address, note ->
                     if (customerForNewJob && kind == OrganizationKind.CUSTOMER) {
                         customerDraft = arrayListOf(name, address, note)
                         create(OrganizationKind.JOB, id)
                     } else {
-                        state.createOrganizationNode(id, kind, formParent, name, address, note, customerDraft, ::dismissForm)
+                        state.createOrganizationNode(id, kind, formParent, name, address, note, customerDraft,
+                            openAfterSave = !createForTransfer, completed = ::dismissForm)
                     }
                 },
             )
@@ -401,9 +418,9 @@ internal fun OrganizationHome(
                 onClose = { selectedIds = emptySet() },
                 onSelectAll = { selectedIds = eligible },
                 onPreview = selected.singleOrNull()?.let { id -> { previewId = id } },
-                onMove = { moveFailed = false; moveDialog = true },
+                onMove = { state.refreshOrganization(); moveFailed = false; moveDialog = true },
                 onCopy = if (state.organizationCopyReady && copyWork == null && !state.organizationCopyCheckFailed) {
-                    { copyFailed = false; copyDialog = true }
+                    { state.refreshOrganization(); copyFailed = false; copyDialog = true }
                 } else null,
                 onTrash = if (trashCanMutate) {
                     { state.clearOrganizationTrashMessage(); trashConfirm = true }
@@ -545,6 +562,19 @@ internal fun OrganizationHome(
                         Text(stringResource(R.string.organization_new_customer))
                     }
                 }
+                item(span = { GridItemSpan(maxLineSpan) }) {
+                    TextButton(onClick = { selectCustomer = true }, enabled = canNavigate && !inSelection && nodes != null) {
+                        Text(stringResource(R.string.organization_new_job))
+                    }
+                }
+            } else if (current != null) {
+                val kind = if (current.kind == OrganizationKind.CUSTOMER) OrganizationKind.JOB else OrganizationKind.FOLDER
+                item(span = { GridItemSpan(maxLineSpan) }) {
+                    TextButton(onClick = { create(kind, current.id) }, enabled = canNavigate && !inSelection) {
+                        Text(stringResource(if (kind == OrganizationKind.JOB) R.string.organization_new_job
+                            else R.string.organization_new_folder))
+                    }
+                }
             }
             if (state.organizationFailed) {
                 item(span = { GridItemSpan(maxLineSpan) }) {
@@ -631,7 +661,7 @@ internal fun nodeLabel(node: OrganizationNode): String = node.name ?: stringReso
 private fun OrganizationForm(
     kind: OrganizationKind, busy: Boolean, failed: Boolean,
     onDismiss: () -> Unit, onSave: (String, String, String) -> Unit,
-    initial: OrganizationNode? = null, conflict: Boolean = false,
+    initial: OrganizationNode? = null, conflict: Boolean = false, advancesToJob: Boolean = false,
 ) {
     var name by rememberSaveable { mutableStateOf(initial?.name.orEmpty()) }
     var address by rememberSaveable { mutableStateOf(initial?.address.orEmpty()) }
@@ -653,13 +683,20 @@ private fun OrganizationForm(
                     OutlinedTextField(note, { if (it.length <= 4_000) note = it }, maxLines = 3,
                         enabled = !busy, label = { Text(stringResource(R.string.organization_note)) })
                 }
+                if (advancesToJob) Text(stringResource(R.string.organization_customer_then_job))
                 if (failed) Text(stringResource(R.string.organization_save_failed))
                 if (conflict) Text(stringResource(R.string.organization_edit_conflict))
             }
         },
         confirmButton = {
             Button(onClick = { onSave(name, address, note) }, enabled = !busy && !conflict) {
-                Text(stringResource(android.R.string.ok))
+                Text(stringResource(when {
+                    advancesToJob -> R.string.organization_continue_to_job
+                    initial != null -> android.R.string.ok
+                    kind == OrganizationKind.JOB -> R.string.organization_save_job
+                    kind == OrganizationKind.FOLDER -> R.string.organization_save_folder
+                    else -> R.string.organization_save_customer
+                }))
             }
         },
         dismissButton = {

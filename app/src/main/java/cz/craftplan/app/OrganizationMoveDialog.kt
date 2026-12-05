@@ -67,10 +67,12 @@ internal fun OrganizationSelectionBar(
 
 @Composable
 internal fun OrganizationMoveDialog(
-    nodes: List<OrganizationNode>, count: Int, busy: Boolean, failed: Boolean,
+    nodes: List<OrganizationNode>?, count: Int, busy: Boolean, failed: Boolean,
+    loadFailed: Boolean, onRetryLoad: () -> Unit, onCreateJob: () -> Unit,
     onDismiss: () -> Unit, onMove: (String) -> Unit, copy: Boolean = false, canConfirm: Boolean = true,
 ) {
-    val paths = remember(nodes) { moveDestinationPaths(nodes) }
+    val paths = remember(nodes) { moveDestinationPaths(nodes.orEmpty()) }
+    val availability = organizationDestinationAvailability(nodes, loadFailed, paths)
     val rawLabels = paths.map { path ->
         val id = path.last().id
         id to movePathLabel(path)
@@ -93,13 +95,24 @@ internal fun OrganizationMoveDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(stringResource(R.string.organization_selection_count, count))
-                if (paths.isEmpty()) Text(stringResource(empty))
-                else LazyColumn(Modifier.heightIn(max = 220.dp)) {
-                    items(paths, key = { it.last().id }) { path ->
-                        val id = path.last().id
-                        TextButton(onClick = { destination = id }, enabled = !busy,
-                            modifier = Modifier.fillMaxWidth().semantics { selected = destination == id }) {
-                            Text(labels.getValue(id))
+                when (availability) {
+                    OrganizationDestinationAvailability.LOADING -> Text(stringResource(R.string.organization_destinations_loading))
+                    OrganizationDestinationAvailability.FAILED -> TextButton(onClick = onRetryLoad, enabled = !busy) {
+                        Text(stringResource(R.string.organization_load_failed))
+                    }
+                    OrganizationDestinationAvailability.EMPTY -> {
+                        Text(stringResource(empty))
+                        TextButton(onClick = onCreateJob, enabled = !busy) {
+                            Text(stringResource(R.string.organization_new_job))
+                        }
+                    }
+                    OrganizationDestinationAvailability.AVAILABLE -> LazyColumn(Modifier.heightIn(max = 220.dp)) {
+                        items(paths, key = { it.last().id }) { path ->
+                            val id = path.last().id
+                            TextButton(onClick = { destination = id }, enabled = !busy,
+                                modifier = Modifier.fillMaxWidth().semantics { selected = destination == id }) {
+                                Text(labels.getValue(id))
+                            }
                         }
                     }
                 }

@@ -6,6 +6,14 @@
 
 **Tablet 1270: interní aktualizace prošla.** [Podepsaná instalace, šest původních fotografií a ověření obou způsobů otevření](docs/QA_M2_TABLET_UPGRADE_1267.md#běžný-craftplan-1270-na-fyzickém-tabletu). Podržení jedné fotografie → ⋮ → Prohlédnout fotografii; klepnutí stále otevře editor. Telefon a veřejné vydání mimo rozsah.
 
+### M2: ovládání Přidat/Opakovat a cíle pro fotografie
+
+Přidat je na hlavní obrazovce a v přehledech ikona tří dlaždic a plus. Opakovat má uvnitř kruhové šipky symbol poslední dostupné akce (foťák, série, import, zakázka nebo složka), ne náhled uživatelské fotografie; bezpečné spuštění akce a kontextové omezení zůstaly stejné. Obě tlačítka mají názvy pro čtečku obrazovky.
+
+Hlášení z interní verze 1270: při výběru tří fotografií nabídka kopírování tvrdila, že není žádná zakázka, i když ji uživatel pokládal za vytvořenou. Snímek neprokazuje, zda byla uložena zakázka, jen zákazník nebo došlo k problému s načtením. Přesun i kopírování používají stejné cíle: aktivní zakázka je cílem i bez složky. Seznam cílů se při otevření aktualizuje. Načítání, chyba čtení a chybějící cíle mají různé stavy. Když není žádný cíl, lze založit zakázku přímo z dialogu a vrátit se k označeným fotkám. Formulář nového zákazníka v tomto toku výslovně pokračuje k uložení zakázky. Tlačítka Nová zakázka a Nová složka jsou viditelná v příslušném přehledu. Samotný zápis přesunu/kopie ani databázové schéma se nemění.
+
+**PASS:** 16/16 cílených JVM testů (dostupnost cílů, platné cesty, organizace a výběr), strict offline; Android QA zkompilována včetně scénáře vytvoření zakázky z výběru, přesunu tří fotek a jejich následného přesunu do nové složky. **NOT RUN:** tento scénář na zařízení a APK; fyzicky ověřit v jedné společné sestavě s gestem výběru.
+
 ### M2: výběr fotografií po podržení a tahu
 
 Podržení způsobilé fotografie přidá první položku a následný tah bez zvednutí prstu přidává další v pořadí aktuálního přehledu. Dříve vybrané položky zůstávají označené i při obrácení tahu. Běžný tah bez podržení dál posouvá seznam; kliknutí a dostupné akce výběru se nemění. U okraje se přehled při aktivním tahu posouvá. Skryté položky, nezpůsobilé fotky a složky se tímto gestem nevyberou; gesto nic nezapisuje.

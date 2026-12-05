@@ -265,11 +265,11 @@
     <string name="organization_move_photos">Přesunout do zakázky nebo složky</string>
     <string name="organization_move_confirm">Přesunout</string>
     <string name="organization_move_destination">Cíl: %1$s</string>
-    <string name="organization_move_no_destinations">Nejdřív založ zakázku, do které můžeš fotky přesunout.</string>
+    <string name="organization_move_no_destinations">Není tu žádná dostupná zakázka. Založ novou a výběr fotek zůstane označený.</string>
     <string name="organization_move_failed">Přesun se nepodařilo potvrdit. Zkontroluj, kde fotky jsou, a zkus to znovu.</string>
     <string name="organization_copy_photos">Kopírovat do zakázky nebo složky</string>
     <string name="organization_copy_confirm">Kopírovat</string>
-    <string name="organization_copy_no_destinations">Nejdřív založ zakázku, do které můžeš fotky zkopírovat.</string>
+    <string name="organization_copy_no_destinations">Není tu žádná dostupná zakázka. Založ novou a výběr fotek zůstane označený.</string>
     <string name="organization_copy_start_failed">Kopírování se nepodařilo zahájit. Zkontroluj výběr, cíl a volné místo.</string>
     <string name="organization_copy_pending">Nedokončené kopírování</string>
     <string name="organization_copy_committed">Kopírování dokončeno</string>
@@ -425,6 +425,12 @@
     <string name="organization_edit_job">Upravit zakázku</string>
     <string name="organization_edit_conflict">Údaje se mezitím změnily. Zavři formulář a otevři ho znovu.</string>
     <string name="organization_new_folder">Nová složka</string>
+    <string name="organization_destinations_loading">Načítám zakázky…</string>
+    <string name="organization_continue_to_job">Pokračovat k zakázce</string>
+    <string name="organization_customer_then_job">V dalším kroku ulož zakázku. Zákazník se uloží společně s ní.</string>
+    <string name="organization_save_job">Uložit zakázku</string>
+    <string name="organization_save_folder">Uložit složku</string>
+    <string name="organization_save_customer">Uložit zákazníka</string>
     <string name="organization_choose_customer">Vyber zákazníka pro zakázku</string>
     <string name="organization_customer_at">Zákazník · %1$s</string>
     <string name="organization_job_at">Zakázka · %1$s</string>

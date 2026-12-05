@@ -38,3 +38,14 @@ internal fun moveDestinationPaths(nodes: List<OrganizationNode>): List<List<Orga
         path.asReversed()
     }
 }
+
+internal enum class OrganizationDestinationAvailability { LOADING, FAILED, EMPTY, AVAILABLE }
+
+internal fun organizationDestinationAvailability(
+    nodes: List<OrganizationNode>?, loadFailed: Boolean, paths: List<List<OrganizationNode>>,
+): OrganizationDestinationAvailability = when {
+    paths.isNotEmpty() -> OrganizationDestinationAvailability.AVAILABLE
+    loadFailed -> OrganizationDestinationAvailability.FAILED
+    nodes == null -> OrganizationDestinationAvailability.LOADING
+    else -> OrganizationDestinationAvailability.EMPTY
+}

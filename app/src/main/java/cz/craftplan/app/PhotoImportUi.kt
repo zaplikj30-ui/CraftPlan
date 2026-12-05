@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -43,6 +44,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Icon
@@ -158,10 +161,12 @@ internal fun CameraOptions(selected: PhotoCamera?, select: (PhotoCamera) -> Unit
     }
 }
 
-internal enum class OrganizationAction(val label: Int) {
-    SHOOT(R.string.photo_camera_shoot), SERIES(R.string.photo_camera_series_start),
-    IMPORT(R.string.import_photo), JOB(R.string.organization_new_job),
-    FOLDER(R.string.organization_new_folder),
+internal enum class OrganizationAction(val label: Int, val icon: Int) {
+    SHOOT(R.string.photo_camera_shoot, R.drawable.ic_action_camera),
+    SERIES(R.string.photo_camera_series_start, R.drawable.ic_action_camera_series),
+    IMPORT(R.string.import_photo, R.drawable.ic_home_gallery),
+    JOB(R.string.organization_new_job, R.drawable.ic_action_job),
+    FOLDER(R.string.organization_new_folder, R.drawable.ic_organization_folder),
 }
 
 internal fun organizationActions(kind: OrganizationKind?): List<OrganizationAction> =
@@ -301,11 +306,14 @@ internal fun PhotoImportControls(
         }
         var addMenu by remember { mutableStateOf(false) }
         val addEnabled = canTakePhoto && contextReady && !state.organizationBusy
+        val quickButton = Modifier.size(width = 72.dp, height = 56.dp)
+        val quickShape = RoundedCornerShape(12.dp)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             Box {
-                Button(onClick = { addMenu = true }, enabled = addEnabled,
-                    modifier = Modifier.heightIn(min = 48.dp)) {
-                    Text(stringResource(R.string.organization_add))
+                FilledIconButton(onClick = { addMenu = true }, enabled = addEnabled,
+                    modifier = quickButton, shape = quickShape) {
+                    Icon(painterResource(R.drawable.ic_home_add), stringResource(R.string.organization_add),
+                        Modifier.size(28.dp))
                 }
                 DropdownMenu(expanded = addMenu && addEnabled, onDismissRequest = { addMenu = false }) {
                     for (action in actions) {
@@ -320,11 +328,17 @@ internal fun PhotoImportControls(
                 }
             }
             val repeat = state.lastOrganizationAction?.takeIf { it in actions }
-            FilledTonalButton(onClick = { repeat?.let(::runAction) }, enabled = addEnabled && repeat != null,
-                modifier = Modifier.heightIn(min = 48.dp).semantics {
+            FilledTonalIconButton(onClick = { repeat?.let(::runAction) }, enabled = addEnabled && repeat != null,
+                modifier = quickButton.semantics {
                     if (repeat != null) stateDescription = pickerContext.getString(repeat.label)
-                }) {
-                Text(stringResource(R.string.organization_repeat))
+                }, shape = quickShape) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(painterResource(R.drawable.ic_toolbar_repeat), stringResource(R.string.organization_repeat),
+                        Modifier.size(40.dp))
+                    if (repeat != null) {
+                        Icon(painterResource(repeat.icon), contentDescription = null, modifier = Modifier.size(20.dp))
+                    }
+                }
             }
         }
     }

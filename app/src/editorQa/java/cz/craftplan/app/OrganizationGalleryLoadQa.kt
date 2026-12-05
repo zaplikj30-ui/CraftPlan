@@ -237,6 +237,76 @@ internal fun checkGalleryDeviceLoad(storage: DocumentStorage, count: Int, first:
         } finally { measuring.set(false) }
         val added = observed - before
         if (count >= 100) check(added.isNotEmpty()) { "Gallery viewport did not advance at $count" }
+        if (InstrumentationRegistry.getArguments().getString("craftplanGalleryTransferQa") == "true") {
+            check(count == 10)
+            val action = AccessibilityNodeInfo.ACTION_LONG_CLICK
+            fun text(id: Int) = app.getString(id)
+            fun press(id: Int) = click(label(text(id)))
+            fun assignName(name: String) {
+                val setText = AccessibilityNodeInfo.ACTION_SET_TEXT
+                val field = waitNode("organization name") {
+                    nodes().firstOrNull { it.isEditable && it.actionList.any { a -> a.id == setText } }
+                }
+                check(field.performAction(setText, Bundle().apply {
+                    putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, name)
+                }))
+            }
+            fun selectThree() {
+                val tile = waitNode(tile1) {
+                    var n = nodes().firstOrNull { it.text?.toString() == tile1 }
+                    while (n != null && n.actionList.none { it.id == action }) n = n.parent
+                    n
+                }
+                check(tile.performAction(action))
+                click(label(app.getString(R.string.import_open_confirmed, 2)))
+                click(label(app.getString(R.string.import_open_confirmed, 3)))
+                label(app.getString(R.string.organization_selection_count, 3))
+                press(R.string.organization_selection_actions)
+                press(R.string.organization_move_photos)
+            }
+            press(R.string.organization_back)
+            click(label(mode(R.string.organization_view_large)))
+            press(R.string.organization_view_names)
+            label(mode(R.string.organization_view_names))
+            val ids = onMain { state.importedPhotos.confirmed.take(3) }
+            check(ids.size == 3)
+            label(text(R.string.organization_jobs))
+            selectThree()
+            label(text(R.string.organization_move_no_destinations))
+            press(R.string.organization_new_job)
+            label(text(R.string.organization_choose_customer))
+            press(R.string.organization_new_customer)
+            assignName("QA zákazník")
+            press(R.string.organization_continue_to_job)
+            assignName("QA zakázka")
+            press(R.string.organization_save_job)
+            label(app.getString(R.string.organization_selection_count, 3))
+            click(label("QA zákazník / QA zakázka"))
+            press(R.string.organization_move_confirm)
+            label(text(R.string.organization_jobs))
+            val job = onMain { state.organizationNodes.orEmpty().single { it.kind == OrganizationKind.JOB } }
+            val placement = checkNotNull(storage.organization)
+            check(kotlinx.coroutines.runBlocking { ids.all { placement.placement(it) == job.id } })
+            press(R.string.organization_jobs)
+            click(label("QA zákazník"))
+            click(label("QA zakázka"))
+            press(R.string.organization_new_folder)
+            assignName("QA složka")
+            press(R.string.organization_save_folder)
+            label("QA složka")
+            press(R.string.organization_back)
+            selectThree()
+            click(label("QA zákazník / QA zakázka / QA složka"))
+            press(R.string.organization_move_confirm)
+            label(text(R.string.organization_back))
+            val folder = onMain { state.organizationNodes.orEmpty().single { it.kind == OrganizationKind.FOLDER } }
+            check(kotlinx.coroutines.runBlocking { ids.all { placement.placement(it) == folder.id } })
+            click(label("QA složka"))
+            label(app.getString(R.string.import_open_confirmed, 3))
+            inst.sendStatus(2, Bundle().apply {
+                putString("stream", "\nCRAFTPLAN_THREE_PHOTOS_MOVED_TO_NEW_JOB_AND_FOLDER\n")
+            })
+        }
         val samples = frames.sorted()
         val p95Us = samples.getOrNull((samples.size * 0.95).toInt().coerceAtMost(samples.lastIndex))
             ?.div(1000L) ?: -1

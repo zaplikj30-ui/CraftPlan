@@ -289,7 +289,7 @@ internal class PhotoEditorState(
 
     fun createOrganizationNode(
         id: String, kind: OrganizationKind, parentId: String?, name: String, address: String, note: String,
-        newCustomer: List<String>?, completed: () -> Unit,
+        newCustomer: List<String>?, openAfterSave: Boolean, completed: () -> Unit,
     ) {
         if (portableBackup.busy || organizationBusy || importBusy || openingPhoto || photo != null) return
         organizationBusy = true
@@ -307,7 +307,7 @@ internal class PhotoEditorState(
                 }
                 val ids = saved.mapTo(hashSetOf()) { it.id }
                 organizationNodes = organizationNodes.orEmpty().filterNot { it.id in ids } + saved
-                showOrganizationNode(id)
+                if (openAfterSave) showOrganizationNode(id)
                 organizationFailed = false
                 completed()
             } catch (error: CancellationException) {
