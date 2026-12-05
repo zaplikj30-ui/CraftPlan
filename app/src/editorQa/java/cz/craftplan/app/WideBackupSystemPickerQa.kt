@@ -16,9 +16,11 @@ import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withContext
 
 /** Exposes only one synthetic ZIP to the real platform chooser. No unrelated
  * files are selected, and only the single newly allocated row is deleted. */
@@ -121,9 +123,20 @@ internal suspend fun <T> withWideBackupFromSystemPicker(
 
 /** Actual CreateDocument, production handoff, and verified length at the local destination. */
 internal suspend fun saveWideBackupToSystemDocument(
-    context: Context, archive: File, afterSave: suspend (Uri) -> Unit = {},
+    context: Context, archive: File, guard: WideQaDiskGuard? = null, afterSave: suspend (Uri) -> Unit = {},
 ): BackupHandoffReceipt = withNewWideBackupSystemDocument(context) { document ->
-    val receipt = PortableBackupAndroidDocuments(context).saveZip64CandidateDocument(archive, document)
+    val receipt = if (guard == null) {
+        PortableBackupAndroidDocuments(context).saveZip64CandidateDocument(archive, document)
+    } else withContext(Dispatchers.IO) {
+        // Keep the real CreateDocument URI and the production streaming/SHA read-back
+        // engine, injecting the live check at the only writable stream.
+        guard.checkpoint(archive.length())
+        saveAndReadBackZip64Candidate(archive, openNewDestination = {
+            guard.output(checkNotNull(context.contentResolver.openOutputStream(document, "wt")))
+        }, reopenDestination = {
+            guard.input(checkNotNull(context.contentResolver.openInputStream(document)), forCopy = false)
+        })
+    }
     check(wideBackupSystemDocumentSize(context, document) == archive.length())
     afterSave(document)
     check(wideBackupSystemDocumentSize(context, document) == receipt.bytes)
@@ -204,6 +217,7 @@ internal suspend fun <T> withNewWideBackupSystemDocument(
             DocumentsContract.getDocumentId(document) == localDocumentId &&
             wideBackupSystemDocumentSize(context, document, name) == 0L)
         owned = document
+        println("CRAFTPLAN_WIDE_QA_OWNED_DOCUMENT name=$name")
         return use(document)
     } finally {
         try {

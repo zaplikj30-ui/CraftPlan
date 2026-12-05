@@ -18,6 +18,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
@@ -1552,14 +1554,29 @@ class StorageRuntimeQaTest {
     fun realWideRoomExportSavesAndRestoresThroughAndroidOnTablet() =
         wideTabletRestore(viaPicker = false, realRoomExport = true)
 
+    @Test
+    fun realTwentyGbRoomExportSavesAndRestoresThroughAndroidOnTablet() = wideTabletRestore(
+        viaPicker = false, realRoomExport = true, twentyGb = true,
+    )
+
     private fun wideTabletRestore(
         viaPicker: Boolean, saveViaPicker: Boolean = false, twentyGb: Boolean = false,
         nearClassicLimit: Boolean = false, aboveClassicLimit: Boolean = false, realRoomExport: Boolean = false,
-    ) = isolated(allowIsolatedM2Tablet = true, timeoutMs = 900_000) {
+    ) = isolated(allowIsolatedM2Tablet = true,
+        timeoutMs = if (twentyGb && realRoomExport) 2_100_000 else 900_000,
+        wideNonce = if (twentyGb && realRoomExport) checkNotNull(
+            InstrumentationRegistry.getArguments().getString("craftplanRealRoomTwentyGbNonce"),
+        ) else null,
+    ) {
         val args = InstrumentationRegistry.getArguments()
         check(args.getString("craftplanWideDiskQa") == "true" && context.packageName == "cz.craftplan.app.m2qa"
             && Build.MODEL == "SM-X936B")
         check(!twentyGb || args.getString("craftplanTwentyGbQa") == "true")
+        val guard = if (twentyGb && realRoomExport) {
+            check(args.getString("craftplanRealRoomTwentyGbQa") == "true" &&
+                args.getString("craftplanWideSystemSaveQa") == "true")
+            WideQaDiskGuard(backupDirectoryForTest(), currentCoroutineContext()).also { it.begin() }
+        } else null
         assertWideSpace(twentyGb)
         val edge = 3072
         val bitmap = android.graphics.Bitmap.createBitmap(edge, edge, android.graphics.Bitmap.Config.ARGB_8888)
@@ -1611,15 +1628,25 @@ class StorageRuntimeQaTest {
         }
         val cut = BackupCut(id(), id(), listOf(customer, job, folder), documents)
         val seedArchive = createWideFixture()
-        if (nearClassicLimit) PortableBackupArchive.write(seedArchive, cut) { media }
-        else PortableBackupArchive.writeZip64Candidate(seedArchive, cut) { media }
+        if (guard != null) println("CRAFTPLAN_REAL_ROOM_20GB_PHASE seed")
+        when {
+            guard != null -> PortableBackupArchive.writeZip64CandidateForExport(seedArchive, cut,
+                beforeWrite = guard::checkpoint, checkpoint = { guard.checkpoint() },
+                beforeMedia = guard::checkpoint, media = { media })
+            nearClassicLimit -> PortableBackupArchive.write(seedArchive, cut) { media }
+            else -> PortableBackupArchive.writeZip64Candidate(seedArchive, cut) { media }
+        }
         var exportedCut: BackupCut? = null
         val archive = if (realRoomExport) {
             val source = newBackupTarget()
             source.withDatabase { db ->
                 val (_, imports) = source.organizedImports(db)
-                val regular = source.backupStore(db, imports)
-                seedArchive.inputStream().use { regular.restoreZip64CleanCandidate(it) }
+                val regular = source.backupStore(db, imports, wideGuard = guard)
+                if (guard != null) println("CRAFTPLAN_REAL_ROOM_20GB_PHASE source_room")
+                guard?.checkpoint(seedArchive.length())
+                seedArchive.inputStream().use {
+                    regular.restoreZip64CleanCandidate(guard?.input(it) ?: it)
+                }
                 Files.delete(seedArchive.toPath())
                 var mediaReads = 0
                 for (space in listOf(listOf(0L), listOf(Long.MAX_VALUE, 0L))) {
@@ -1633,8 +1660,9 @@ class StorageRuntimeQaTest {
                     assertFalse(source.hasPrivateBackupStage())
                     assertEquals(documents.size, imports.list().confirmed.size)
                 }
+                if (guard != null) println("CRAFTPLAN_REAL_ROOM_20GB_PHASE export_room")
                 regular.exportZip64CandidateToPrivateStage().also { file ->
-                    exportedCut = PortableBackupArchive.readZip64Candidate(file)
+                    exportedCut = PortableBackupArchive.readZip64Candidate(file) { _, _ -> guard?.checkpoint() }
                     assertEquals(cut.nodes.associateBy { it.id }, exportedCut!!.nodes.associateBy { it.id })
                     assertEquals(cut.documents.associate { it.head.documentId to it.head.revisionId },
                         exportedCut!!.documents.associate { it.head.documentId to it.head.revisionId })
@@ -1673,13 +1701,20 @@ class StorageRuntimeQaTest {
         suspend fun restoreVia(document: android.net.Uri?): BackupCut = target.withDatabase { db ->
             val (_, imports) = target.organizedImports(db)
             assertFalse(db.backupCatalog().hasNonSyntheticWork())
-            val backup = target.backupStore(db, imports)
+            val backup = target.backupStore(db, imports, wideGuard = guard)
             if (nearClassicLimit) {
                 val control = PortableBackupRestoreControl()
                 if (document == null) backup.restoreFromDocument(control) { archive.inputStream() }
                 else PortableBackupAndroidDocuments(context).restoreFromDocument(backup, document, control)
             } else if (document == null) {
                 archive.inputStream().use { backup.restoreZip64CleanCandidate(it) }
+            } else if (guard != null) {
+                guard.checkpoint(size)
+                withContext(Dispatchers.IO) {
+                    backup.restoreZip64CandidateFromDocument {
+                        guard.input(checkNotNull(context.contentResolver.openInputStream(document)))
+                    }
+                }
             } else {
                 PortableBackupAndroidDocuments(context).restoreZip64CandidateFromDocument(backup, document)
             }
@@ -1687,14 +1722,20 @@ class StorageRuntimeQaTest {
         val restored = when {
             twentyGb || realRoomExport -> {
                 var passed: BackupCut? = null
-                val receipt = saveWideBackupToSystemDocument(context, archive) { savedDocument ->
+                if (guard != null) println("CRAFTPLAN_REAL_ROOM_20GB_PHASE android_save")
+                val receipt = saveWideBackupToSystemDocument(context, archive, guard) { savedDocument ->
                     // Read back first, then free only our own private generation.
-                    // Restore and the second hash check use the same local SAF document.
+                    // Restore uses the same local SAF document that passed SHA read-back.
                     Files.delete(archive.toPath())
+                    if (guard != null) println("CRAFTPLAN_REAL_ROOM_20GB_PHASE restore_room")
                     passed = restoreVia(savedDocument)
                 }
                 assertEquals(size, receipt.bytes)
-                val label = if (realRoomExport) "CRAFTPLAN_REAL_ROOM_WIDE" else "CRAFTPLAN_TWENTY_GB_SAVED"
+                val label = when {
+                    guard != null -> "CRAFTPLAN_REAL_ROOM_20GB_SAVED"
+                    realRoomExport -> "CRAFTPLAN_REAL_ROOM_WIDE"
+                    else -> "CRAFTPLAN_TWENTY_GB_SAVED"
+                }
                 println("$label bytes=$size sha256=${receipt.sha256}")
                 checkNotNull(passed)
             }
@@ -1710,6 +1751,8 @@ class StorageRuntimeQaTest {
             assertEquals(documents.map { PhotoId(it.head.documentId) }.toSet(),
                 imports.list().inOrganization(folder.id).toSet())
             for (document in documents) {
+                currentCoroutineContext().ensureActive()
+                guard?.checkpoint()
                 val reopened = imports.open(PhotoId(document.head.documentId))
                 assertFalse(reopened.recovered)
                 assertEquals(DocumentVersion(document.head.storageGeneration, document.head.revisionId), reopened.version)
@@ -1718,6 +1761,7 @@ class StorageRuntimeQaTest {
                 assertEquals(1L, db.documents().revisionCount(document.head.documentId))
             }
         }
+        guard?.report()
         println("CRAFTPLAN_WIDE_TABLET_RESTORED classicBoundary=$nearClassicLimit bytes=$size photos=$count revisions=$count systemPicker=$viaPicker")
     }
 
@@ -2239,6 +2283,7 @@ class StorageRuntimeQaTest {
         allowIsolatedM2Tablet: Boolean = false,
         crossDeviceRole: String? = null,
         timeoutMs: Long = 60_000,
+        wideNonce: String? = null,
         test: suspend Fixture.() -> Unit,
     ) = runBlocking {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
@@ -2252,7 +2297,15 @@ class StorageRuntimeQaTest {
             args.getString("craftplanCrossDeviceQa") == "true" && context.packageName == "cz.craftplan.app.m2qa"
         check(BuildConfig.DEBUG && BuildConfig.ENABLE_STRESS_TOOLS &&
             (disposableEmulator || verifiedTabletCopy || verifiedTransferCopy))
-        val directory = Files.createTempDirectory(context.cacheDir.toPath(), "storage-qa-").toFile()
+        val directory = if (wideNonce == null) {
+            Files.createTempDirectory(context.cacheDir.toPath(), "storage-qa-").toFile()
+        } else {
+            check(verifiedTabletCopy && wideNonce.matches(Regex("[a-f0-9]{32}")))
+            File(context.cacheDir, "real-room-wide-qa-$wideNonce").also {
+                check(it.mkdir()) { "Expected a new isolated wide QA work directory" }
+                println("CRAFTPLAN_REAL_ROOM_20GB_OWNED_WORKSPACE name=${it.name}")
+            }
+        }
         try {
             syncPrivateDirectory(context.cacheDir)
             withTimeout(timeoutMs) { Fixture(context, instrumentation.context, directory).test() }
@@ -2358,6 +2411,7 @@ class StorageRuntimeQaTest {
             db: DocumentDatabase, imports: PhotoImports, available: (() -> Long)? = null,
             beforeRename: (File) -> Unit = {},
             publication: (PortableBackupStore.CandidatePublicationPoint) -> Unit = {},
+            wideGuard: WideQaDiskGuard? = null,
             verify: (StoredPhoto, ByteArray) -> Unit = { photo, bytes ->
                 previewJpeg(ImportCandidate(photo.id, photo.sha256), bytes, photo).bitmap.recycle()
             },
@@ -2369,9 +2423,15 @@ class StorageRuntimeQaTest {
             },
                 RoomDocumentTransactions(db), db.organization(), db.photoImports(), db.backupCatalog(), db.photoCopies(), db.photoTrash(),
                 db.backupCopyReceipts(), db.organizationTreeTrash(), { !imports.hasBackupDrafts() },
-                availableBytes = available,
-                candidateCheckpoint = publication,
-                verifyPhoto = verify)
+                availableBytes = wideGuard?.let { it::usable } ?: available,
+                candidateCheckpoint = {
+                    wideGuard?.checkpoint()
+                    publication(it)
+                },
+                verifyPhoto = { photo, bytes ->
+                    verify(photo, bytes)
+                    wideGuard?.checkpoint(bytes.size.toLong())
+                })
         }
 
         fun organizedImports(db: DocumentDatabase): Pair<OrganizationStore, PhotoImports> {
