@@ -392,6 +392,34 @@ internal class QaLocalDocumentPicker(private val app: Application) {
         it.isVisibleToUser && it.viewIdResourceName?.endsWith(":id/breadcrumb_text") == true &&
             it.text?.toString() in downloadsLabels
     }
+    /** A later OpenDocument may reopen at the fixture already. In particular,
+     * a provider's toolbar title is visible but is not a clickable root row. */
+    fun selectExactProviderDocument(label: String, fileName: String) {
+        fun rootRow(root: AccessibilityNodeInfo): AccessibilityNodeInfo? = nodes(root).firstOrNull {
+            if (!it.isVisibleToUser || it.text?.toString() != label) false else {
+                val pkg = root.packageName.toString()
+                generateSequence(it) { current ->
+                    current.parent?.takeIf { parent -> parent.packageName?.toString() == pkg }
+                }.takeWhile { candidate -> candidate != root }.any { candidate ->
+                    candidate.isVisibleToUser && candidate.isEnabled && candidate.isClickable &&
+                        candidate.actionList.any { action -> action.id == AccessibilityNodeInfo.ACTION_CLICK }
+                }
+            }
+        }
+        val destination = waitNode("exact synthetic document or its provider unavailable") { root ->
+            exact(root, fileName) ?: rootRow(root) ?: drawer(root)
+        }
+        if (destination.text?.toString() == fileName) {
+            click(destination)
+            return
+        }
+        click(destination)
+        if (destination.text?.toString() != label) {
+            click(waitNode("isolated provider row unavailable", ::rootRow))
+        }
+        click(waitNode("isolated exact document unavailable") { root -> exact(root, fileName) })
+    }
+
     fun enterExactProvider(label: String) {
         val destination = waitNode("isolated provider or navigation drawer unavailable") { root ->
             exact(root, label) ?: drawer(root)

@@ -6,6 +6,7 @@ import android.os.Build;
 import android.os.CancellationSignal;
 import android.os.ParcelFileDescriptor;
 import android.os.SystemClock;
+import android.util.Base64;
 import android.provider.DocumentsContract.Document;
 import android.provider.DocumentsContract.Path;
 import android.provider.DocumentsContract.Root;
@@ -23,6 +24,11 @@ public final class SlowBackupDocumentsProvider extends DocumentsProvider {
     private static final String ROOT_NAME = "CraftPlan QA pomaly zdroj";
     private static final String FILE_NAME = "CraftPlan-QA-slow-fixture.zip";
     private static final String ZIP = "application/zip";
+    // A STORED v1 archive containing just one synthetic, namelike test node,
+    // UUID 1e45df8e-8ab3-41e7-aaaf-a95d647b9900, with manifest SHA-256 and no media.
+    private static final byte[] PICKER_FIXTURE = Base64.decode(
+            "UEsDBBQAAAAAAAAAIQDAFl7YsgAAALIAAAAUAAAAY3JhZnRwbGFuLWJhY2t1cC5iaW5DUEJLAAAAAQAAAAEAJGVjN2ViYjM0LTQzNGMtNGEyZC1iMWFiLWQ0MWVjNTI1YzkwMAAkN2M5YTQ4YzgtNmQzZS00ZDAyLTkwZjQtMDBhMDFhN2NiYzg3AQAAAAEAJDFlNDVkZjhlLThhYjMtNDFlNy1hYWFmLWE5NWQ2NDdiOTkwMAAAAAABAQAZUUEgQW5kcm9pZCBQaWNrZXIgRml4dHVyZQAAAAAAAAAAAAEAAAAAUEsDBBQAAAAAAAAAIQBUF01OQAAAAEAAAAAXAAAAY3JhZnRwbGFuLWJhY2t1cC5zaGEyNTZkYjczNmZiZjMxNGNlYzcxMjljMjc1YTQ5YTY0Y2Y2YjA0NTc2OGI0OTczNWNkMTgwZGJkZGE5NzJkNzEzY2M1UEsBAhQDFAAAAAAAAAAhAMAWXtiyAAAAsgAAABQAAAAAAAAAAAAAAIABAAAAAGNyYWZ0cGxhbi1iYWNrdXAuYmluUEsBAhQDFAAAAAAAAAAhAFQXTU5AAAAAQAAAABcAAAAAAAAAAAAAAIAB5AAAAGNyYWZ0cGxhbi1iYWNrdXAuc2hhMjU2UEsFBgAAAAACAAIAhwAAAFkBAAAAAA==",
+            Base64.DEFAULT);
     private final AtomicInteger opened = new AtomicInteger();
     private final AtomicInteger paused = new AtomicInteger();
     private final AtomicInteger released = new AtomicInteger();
@@ -31,8 +37,15 @@ public final class SlowBackupDocumentsProvider extends DocumentsProvider {
 
     private boolean available() {
         return "SM-X936B".equals(Build.MODEL) && getContext() != null
-                && "cz.craftplan.app.m2standardqa.test".equals(getContext().getPackageName());
+                && ("cz.craftplan.app.m2standardqa.test".equals(getContext().getPackageName()) || integrated());
     }
+
+    private boolean integrated() {
+        return getContext() != null && "cz.craftplan.app.m2startupqa.test".equals(getContext().getPackageName());
+    }
+
+    private String rootName() { return integrated() ? "CraftPlan QA ZIP source" : ROOT_NAME; }
+    private String fileName() { return integrated() ? "CraftPlan-QA-picker-fixture.zip" : FILE_NAME; }
 
     private void require(boolean valid) throws FileNotFoundException {
         if (!available() || !valid) throw new FileNotFoundException();
@@ -47,7 +60,7 @@ public final class SlowBackupDocumentsProvider extends DocumentsProvider {
             for (String column : cursor.getColumnNames()) row.add(switch (column) {
                 case Root.COLUMN_ROOT_ID -> ROOT_ID;
                 case Root.COLUMN_DOCUMENT_ID -> DIRECTORY;
-                case Root.COLUMN_TITLE -> ROOT_NAME;
+                case Root.COLUMN_TITLE -> rootName();
                 case Root.COLUMN_FLAGS -> Root.FLAG_LOCAL_ONLY;
                 case Root.COLUMN_MIME_TYPES -> ZIP;
                 default -> null;
@@ -76,10 +89,11 @@ public final class SlowBackupDocumentsProvider extends DocumentsProvider {
         MatrixCursor.RowBuilder row = cursor.newRow();
         for (String column : cursor.getColumnNames()) row.add(switch (column) {
             case Document.COLUMN_DOCUMENT_ID -> id;
-            case Document.COLUMN_DISPLAY_NAME -> isDirectory ? ROOT_NAME : FILE_NAME;
+            case Document.COLUMN_DISPLAY_NAME -> isDirectory ? rootName() : fileName();
             case Document.COLUMN_MIME_TYPE -> isDirectory ? Document.MIME_TYPE_DIR : ZIP;
             case Document.COLUMN_FLAGS -> 0;
             case Document.COLUMN_LAST_MODIFIED -> 1L;
+            case Document.COLUMN_SIZE -> integrated() && !isDirectory ? (long) PICKER_FIXTURE.length : null;
             case "craftplan_opened" -> opened.get();
             case "craftplan_paused" -> paused.get();
             case "craftplan_released" -> released.get();
@@ -110,8 +124,12 @@ public final class SlowBackupDocumentsProvider extends DocumentsProvider {
         new Thread(() -> {
             try (ParcelFileDescriptor.AutoCloseOutputStream stream =
                          new ParcelFileDescriptor.AutoCloseOutputStream(ends[1])) {
-                SystemClock.sleep(9_000);
-                stream.write(new byte[] { 1, 2, 3, 4 }); // Deliberately not a valid archive.
+                if (integrated()) {
+                    stream.write(PICKER_FIXTURE);
+                } else {
+                    SystemClock.sleep(9_000);
+                    stream.write(new byte[] { 1, 2, 3, 4 }); // Deliberately not a valid archive.
+                }
             } catch (IOException canceledRead) {
                 // The consumer closed after canceling, which is also valid.
             } finally {

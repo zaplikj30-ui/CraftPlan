@@ -2,7 +2,7 @@
     <application>
         <provider
             android:name="cz.craftplan.qa.SlowBackupDocumentsProvider"
-            android:authorities="cz.craftplan.app.m2standardqa.test.slow-backup"
+            android:authorities="${applicationId}.slow-backup"
             android:exported="true"
             android:grantUriPermissions="true"
             android:permission="android.permission.MANAGE_DOCUMENTS">

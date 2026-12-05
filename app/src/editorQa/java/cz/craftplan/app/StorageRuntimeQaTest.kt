@@ -2330,6 +2330,102 @@ class StorageRuntimeQaTest {
         }
 
     @Test
+    fun ordinaryStyleCandidateSelectsZipInAndroidAndConfirmsCopy() =
+        isolated(allowStartupOnlyTablet = true, timeoutMs = 100_000) {
+            val inst = InstrumentationRegistry.getInstrumentation()
+            val app = context.applicationContext as android.app.Application
+            check(app.isolatedM2BackupCandidateQaEnabled() && Build.MODEL == "SM-X936B" &&
+                InstrumentationRegistry.getArguments().getString("craftplanIntegratedPickerQa") == "true")
+            val automation = inst.uiAutomation
+            val priorFlags = automation.serviceInfo.flags
+            val ui = StandardBackupRestartUi(automation, app)
+            val storage = AppDocumentStorage.get(app)
+            val imports = storage.imports
+            val organization = checkNotNull(storage.organization)
+            val backup = checkNotNull(storage.backup)
+            val checkpoint = PortableBackupCopyAttempt(app.filesDir, ::syncPrivateDirectory)
+            val ids = imports.list().confirmed.toSet()
+            val nodes = organization.nodes().associateBy { it.id }
+            val versions = ids.associateWith { imports.open(it) }
+            val placements = ids.associateWith { organization.placement(it) }
+            check(ids.size == 2 && nodes.size == 4 && placements.values.filterNotNull().toSet().size == 2 &&
+                nodes.values.all { it.name in setOf("Cvičné měření", "Cvičný zákazník") } &&
+                versions.values.all { it.photoBytes.contentEquals(photoBytes) &&
+                    it.snapshot.dimensions.single().measurement == ManualLengthMeasurement.parse("1/3 in") })
+            check(checkpoint.read() == null && !imports.hasBackupDrafts())
+
+            suspend fun verifyPhotos() {
+                assertEquals(ids, imports.list().confirmed.toSet())
+                for (id in ids) {
+                    val before = versions.getValue(id)
+                    val after = imports.open(id)
+                    assertEquals(before.version, after.version)
+                    assertEquals(before.snapshot, after.snapshot)
+                    assertArrayEquals(before.photoBytes, after.photoBytes)
+                    assertEquals(placements[id], organization.placement(id))
+                }
+            }
+
+            val home = inst.startActivitySync(android.content.Intent(app, MainActivity::class.java)
+                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_MULTIPLE_TASK)) as MainActivity
+            fun chooseArchive(button: Int) {
+                ui.await(button, enabled = true)
+                ui.click(button)
+                val picker = QaLocalDocumentPicker(app)
+                picker.selectExactProviderDocument("CraftPlan QA ZIP source", "CraftPlan-QA-picker-fixture.zip")
+            }
+            try {
+                automation.serviceInfo = automation.serviceInfo.apply {
+                    this.flags = priorFlags or android.accessibilityservice.AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
+                }
+                ui.click(R.string.organization_menu)
+                ui.click(R.string.editor_settings)
+                ui.click(R.string.backup_settings)
+                chooseArchive(R.string.backup_restore)
+                ui.await(R.string.backup_restore_confirmation_title)
+                ui.click(R.string.backup_restore_now)
+                ui.await(R.string.backup_target_not_empty)
+                verifyPhotos()
+                assertEquals(nodes, organization.nodes().associateBy { it.id })
+                println("CRAFTPLAN_M2_PICKER_OCCUPIED_REFUSED")
+
+                chooseArchive(R.string.backup_import_copy)
+                ui.await(app.getString(R.string.backup_import_copy_summary, 1, 0, 0, 0, 0))
+                ui.click(android.R.string.cancel)
+                ui.await(R.string.backup_import_copy, enabled = true)
+                ui.assertAbsent(R.string.backup_import_copy_confirm)
+                assertNull(checkpoint.read())
+                verifyPhotos()
+                assertEquals(nodes, organization.nodes().associateBy { it.id })
+                println("CRAFTPLAN_M2_PICKER_PREVIEW_CANCELLED")
+
+                chooseArchive(R.string.backup_import_copy)
+                ui.await(app.getString(R.string.backup_import_copy_summary, 1, 0, 0, 0, 0))
+                ui.click(R.string.backup_import_copy_confirm)
+                ui.await(app.getString(R.string.backup_import_copy_done, 0, 1))
+                val attempt = checkNotNull(checkpoint.read())
+                val receipt = checkNotNull(backup.findZip64CopyReceipt(attempt.id))
+                assertEquals(attempt.archiveSha256, receipt.archiveSha256)
+                assertEquals(0, receipt.photoCount)
+                assertEquals(1, receipt.organizationNodeCount)
+                val after = organization.nodes().associateBy { it.id }
+                assertEquals(nodes, after.filterKeys { it in nodes })
+                val imported = (after.keys - nodes.keys).single()
+                assertNotEquals("1e45df8e-8ab3-41e7-aaaf-a95d647b9900", imported)
+                assertEquals("QA Android Picker Fixture", after.getValue(imported).name)
+                verifyPhotos()
+                ui.click(R.string.backup_import_copy_acknowledge)
+                ui.await(R.string.backup_import_copy, enabled = true)
+                assertNull(checkpoint.read())
+                assertEquals(receipt, backup.findZip64CopyReceipt(attempt.id))
+                println("CRAFTPLAN_M2_PICKER_CONFIRMED acknowledged=true newNodes=1 protectedPhotos=2")
+            } finally {
+                automation.serviceInfo = automation.serviceInfo.apply { this.flags = priorFlags }
+                inst.runOnMainSync { home.finishAndRemoveTask() }
+            }
+        }
+
+    @Test
     fun ordinaryStyleStartupProtectionMigratesWorkAndKeepsNewFeaturesDisabled() =
         isolated(allowStartupOnlyTablet = true, timeoutMs = 65_000) {
             val inst = InstrumentationRegistry.getInstrumentation()

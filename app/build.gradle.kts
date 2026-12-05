@@ -44,8 +44,8 @@ require(!isolatedM2BackupCandidateQa || isolatedM2StartupQa) {
 }
 // The SAF fixture should not appear in the system picker during other QA.
 val slowBackupProviderQa = providers.gradleProperty("craftplanSlowBackupProviderQa").orNull == "true"
-require(!slowBackupProviderQa || isolatedM2StandardQa) {
-    "The synthetic document provider is only available in isolated M2 standard instrumentation."
+require(!slowBackupProviderQa || isolatedM2StandardQa || isolatedM2BackupCandidateQa) {
+    "The synthetic document provider is only available in isolated M2 backup instrumentation."
 }
 // One-off, isolated release verification; never changes the normal M1 identity.
 val releaseCheck = providers.gradleProperty("craftplanReleaseCheck").orNull == "true"
