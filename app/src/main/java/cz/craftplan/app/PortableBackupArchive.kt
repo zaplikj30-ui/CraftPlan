@@ -60,6 +60,7 @@ internal data class BackupCut(
     val copyOperations: List<BackupCopyOperation> = emptyList(),
     val trashEntries: List<PhotoTrashEntry> = emptyList(),
     val includesTrash: Boolean = true,
+    val organizationTrash: List<OrganizationTrashMarker> = emptyList(),
 )
 
 /** Only completed operations travel with a whole-workspace backup. */
@@ -73,6 +74,7 @@ internal object PortableBackupArchive {
     private const val LEGACY_FORMAT = 1
     private const val COPY_PROVENANCE_FORMAT = 2
     private const val PHOTO_TRASH_FORMAT = 3
+    private const val ORGANIZATION_TRASH_FORMAT = 4
     private const val SCOPE_FULL = 0
     private const val SCOPE_WITHOUT_TRASH = 1
     private const val MAX_COPY_INTENT_BYTES = 512 * 1024
@@ -86,6 +88,17 @@ internal object PortableBackupArchive {
      * The platform writer adds the ZIP64 records only when required. */
     internal fun writeZip64Candidate(output: File, cut: BackupCut, media: (StoredPhoto) -> ByteArray) =
         writeWithPolicy(output, cut, PortableBackupArchivePolicy.ZIP64_CANDIDATE, media = media)
+
+    /** Codec-only: no workspace publisher can use this format until it can
+     * preserve all organization Trash markers atomically. */
+    internal fun writeOrganizationTrashCandidate(output: File, cut: BackupCut, media: (StoredPhoto) -> ByteArray) =
+        writeWithPolicy(output, cut, PortableBackupArchivePolicy.ZIP64_CANDIDATE,
+            media = media, allowOrganizationTrash = true)
+
+    internal fun readOrganizationTrashCandidate(
+        file: File, stageMedia: (StoredPhoto, ByteArray) -> Unit = { _, _ -> },
+    ): BackupCut = readWithDirectoryPolicy(file, PortableBackupArchivePolicy.ZIP64_CANDIDATE,
+        stageMedia, allowOrganizationTrash = true)
 
     /** Check the conservative write budget before writing even the header. */
     internal fun writeForExport(
@@ -104,8 +117,10 @@ internal object PortableBackupArchive {
         output: File, cut: BackupCut, policy: PortableBackupArchivePolicy, media: (StoredPhoto) -> ByteArray,
         beforeWrite: (Long) -> Unit = {}, checkpoint: () -> Unit = {},
         beforeMedia: (Long) -> Unit = {},
+        allowOrganizationTrash: Boolean = false,
     ) {
         checkpoint()
+        rejectUnless(allowOrganizationTrash || cut.organizationTrash.isEmpty(), "Unsupported organization Trash")
         val photos = verifyManifest(cut)
         val manifest = encode(cut)
         rejectUnless(output.isFile && output.length() == 0L, "Expected empty private stage")
@@ -129,7 +144,8 @@ internal object PortableBackupArchive {
             }
         }
         // Verify the exact finalized file, not just the input records.
-        readWithDirectoryPolicy(output, policy, { _, _ -> }, checkpoint = checkpoint)
+        readWithDirectoryPolicy(output, policy, { _, _ -> }, checkpoint = checkpoint,
+            allowOrganizationTrash = allowOrganizationTrash)
     }
 
     /** Reads and verifies the entire archive. The callback may only stage into a
@@ -160,6 +176,7 @@ internal object PortableBackupArchive {
         file: File, policy: PortableBackupArchivePolicy, stageMedia: (StoredPhoto, ByteArray) -> Unit,
         beforeStagingMedia: (Long) -> Unit = {},
         checkpoint: () -> Unit = {},
+        allowOrganizationTrash: Boolean = false,
     ): BackupCut {
         try {
             checkpoint()
@@ -178,7 +195,7 @@ internal object PortableBackupArchive {
                 val manifestBytes = zip.readExact(manifest, MAX_MANIFEST_BYTES)
                 val claimedDigest = zip.readExact(digest, 64).toString(Charsets.US_ASCII)
                 rejectUnless(sha256(manifestBytes) == claimedDigest, "Manifest digest differs")
-                val cut = decode(manifestBytes)
+                val cut = decode(manifestBytes, allowOrganizationTrash)
                 val photos = verifyManifest(cut)
                 rejectUnless(byName.keys == (photos.map(::path) + HEADER + MANIFEST_DIGEST).toSet(), "ZIP entries do not match manifest")
                 val mediaBytes = photos.sumOf { it.size.toLong() }
@@ -233,6 +250,19 @@ internal object PortableBackupArchive {
 
         verifyCopyOperations(cut)
         verifyTrashEntries(cut)
+        if (cut.organizationTrash.isNotEmpty()) {
+            rejectUnless(cut.includesTrash && cut.organizationTrash.size <= cut.nodes.size,
+                "Invalid organization Trash scope or count")
+            val photoTrashTokens = cut.trashEntries.mapTo(hashSetOf()) { it.token }
+            for (marker in cut.organizationTrash) {
+                rejectUnless(marker.token !in photoTrashTokens, "Shared Trash token")
+            }
+            try {
+                OrganizationTrashTree.build(cut.nodes, cut.organizationTrash)
+            } catch (error: InvalidOrganizationTrash) {
+                throw InvalidPortableBackup("Invalid organization Trash", error)
+            }
+        }
 
         val photoIds = hashSetOf<String>()
         val mediaIds = hashSetOf<UUID>()
@@ -325,6 +355,7 @@ internal object PortableBackupArchive {
         DataOutputStream(this).use { d ->
             d.writeInt(MAGIC)
             val format = when {
+                cut.organizationTrash.isNotEmpty() -> ORGANIZATION_TRASH_FORMAT
                 cut.trashEntries.isNotEmpty() -> PHOTO_TRASH_FORMAT
                 cut.copyOperations.isNotEmpty() -> COPY_PROVENANCE_FORMAT
                 else -> LEGACY_FORMAT
@@ -371,13 +402,23 @@ internal object PortableBackupArchive {
                     d.writeByte(if (entry.restoredToRecovery) 1 else 0)
                 }
             }
+            if (format >= ORGANIZATION_TRASH_FORMAT) {
+                d.writeInt(cut.organizationTrash.size)
+                for (marker in cut.organizationTrash) {
+                    d.writeUTF(marker.rootId)
+                    d.writeUTF(marker.originalParentId)
+                    d.writeUTF(marker.token)
+                    d.writeLong(marker.trashedAt)
+                }
+            }
         }
     }.toByteArray().also { rejectUnless(it.size <= MAX_MANIFEST_BYTES, "Manifest size limit") }
 
-    private fun decode(bytes: ByteArray): BackupCut = DataInputStream(ByteArrayInputStream(bytes)).use { d ->
+    private fun decode(bytes: ByteArray, allowOrganizationTrash: Boolean): BackupCut = DataInputStream(ByteArrayInputStream(bytes)).use { d ->
         rejectUnless(d.readInt() == MAGIC, "Unsupported backup format")
         val format = d.readInt()
-        rejectUnless(format in LEGACY_FORMAT..PHOTO_TRASH_FORMAT && d.readInt() == MEASUREMENT_ENCODING,
+        val maximum = if (allowOrganizationTrash) ORGANIZATION_TRASH_FORMAT else PHOTO_TRASH_FORMAT
+        rejectUnless(format in LEGACY_FORMAT..maximum && d.readInt() == MEASUREMENT_ENCODING,
             "Unsupported backup format")
         val backupId = d.readUTF()
         val snapshotCutId = d.readUTF()
@@ -433,7 +474,9 @@ internal object PortableBackupArchive {
             }
         }
         val trash = if (format < PHOTO_TRASH_FORMAT) emptyList() else {
-            val n = d.count(documents.size).also { rejectUnless(it > 0, "Empty trash metadata") }
+            val n = d.count(documents.size).also {
+                rejectUnless(format >= ORGANIZATION_TRASH_FORMAT || it > 0, "Empty trash metadata")
+            }
             List(n) {
                 val id = d.readUTF()
                 val original = d.optional()
@@ -444,8 +487,12 @@ internal object PortableBackupArchive {
                 PhotoTrashEntry(id, original, token, time, restoredToRecovery = state == 1)
             }
         }
+        val organizationTrash = if (format < ORGANIZATION_TRASH_FORMAT) emptyList() else {
+            val n = d.count(nodes.size).also { rejectUnless(it > 0, "Empty organization trash metadata") }
+            List(n) { OrganizationTrashMarker(d.readUTF(), d.readUTF(), d.readUTF(), d.readLong()) }
+        }
         rejectUnless(d.read() == -1, "Unexpected manifest bytes")
-        BackupCut(backupId, snapshotCutId, nodes, documents, operations, trash, includesTrash)
+        BackupCut(backupId, snapshotCutId, nodes, documents, operations, trash, includesTrash, organizationTrash)
     }
 
     private const val CLASSIC_ZIP_END_BYTES = 22L

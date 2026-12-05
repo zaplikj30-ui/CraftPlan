@@ -69,6 +69,166 @@ class PortableBackupArchiveTest {
     }
 
     @Test
+    fun organizationTrashFormatRoundTripsAndExistingRestoreRefusesItBeforeStaging() {
+        val base = cut()
+        val job = base.nodes.single { it.kind == OrganizationKind.JOB }
+        val nested = base.nodes.single { it.kind == OrganizationKind.FOLDER }
+        val markers = listOf(OrganizationTrashMarker(job.id, checkNotNull(job.parentId), id(), 10),
+            OrganizationTrashMarker(nested.id, job.id, id(), 5))
+        val cut = base.copy(organizationTrash = markers)
+        val file = folder.newFile()
+        PortableBackupArchive.writeOrganizationTrashCandidate(file, cut) { sample }
+        assertEquals(4, formatVersion(file))
+        val restored = PortableBackupArchive.readOrganizationTrashCandidate(file) { _, bytes ->
+            assertArrayEquals(sample, bytes)
+        }
+        assertEquals(base.nodes, restored.nodes)
+        assertEquals(markers, restored.organizationTrash)
+        assertEquals(base.documents.map { it.head to it.nodeId }, restored.documents.map { it.head to it.nodeId })
+        assertEquals(base.documents.map(::firstMeasurement), restored.documents.map(::firstMeasurement))
+        assertThrows(InvalidPortableBackup::class.java) {
+            PortableBackupArchive.readZip64CandidateForRestore(file, { fail("Unexpected staging budget") }) { _, _ ->
+                fail("Existing workspace publisher must not see V4 media")
+            }
+        }
+        assertThrows(InvalidPortableBackup::class.java) {
+            PortableBackupArchive.read(file) { _, _ -> fail("Legacy reader must not stage V4") }
+        }
+        val blank = folder.newFile()
+        assertThrows(InvalidPortableBackup::class.java) { PortableBackupArchive.write(blank, cut) { sample } }
+        assertEquals(0, blank.length())
+        assertEquals(UnsupportedBackupCopyReason.ORGANIZATION_TRASH,
+            assertThrows(UnsupportedBackupCopy::class.java) { planPortableBackupCopy(cut) }.reason)
+    }
+
+    private fun firstMeasurement(document: BackupDocument) =
+        SnapshotCodec.decode(document.revisions.first().snapshot).dimensions.single().measurement
+
+    @Test
+    fun organizationTrashProjectionDropsOnlyHiddenBranchesAndSurvivesLegacyReader() {
+        val base = cut()
+        val job = base.nodes.single { it.kind == OrganizationKind.JOB }
+        val f = base.nodes.single { it.kind == OrganizationKind.FOLDER }
+        val child = f.copy(id = id(), parentId = f.id, name = "Podložka")
+        val sibling = f.copy(id = id(), parentId = job.id, name = "Zůstane")
+        val siblingPhoto = document(sibling.id)
+        val source = base.copy(nodes = base.nodes + listOf(child, sibling),
+            documents = base.documents + listOf(document(child.id), siblingPhoto),
+            organizationTrash = listOf(OrganizationTrashMarker(f.id, job.id, id(), 10)))
+        val projected = selectPortableBackupTrash(source, includeTrash = false)
+        assertFalse(projected.includesTrash)
+        assertTrue(projected.organizationTrash.isEmpty())
+        assertEquals((base.nodes - f) + sibling, projected.nodes)
+        assertEquals(listOf(base.documents.first(), siblingPhoto), projected.documents)
+        assertEquals(4, source.documents.size)
+        val zip = folder.newFile()
+        PortableBackupArchive.writeOrganizationTrashCandidate(zip, projected) { sample }
+        val classicReader = PortableBackupArchive.read(zip)
+        assertFalse(classicReader.includesTrash)
+        assertEquals(projected.documents.map { it.head to it.nodeId },
+            classicReader.documents.map { it.head to it.nodeId })
+    }
+
+    @Test
+    fun organizationTrashRejectsConflictingScopeWrongParentsSharedTokensAndCustomerRoots() {
+        val base = cut()
+        val customer = base.nodes.single { it.kind == OrganizationKind.CUSTOMER }
+        val job = base.nodes.single { it.kind == OrganizationKind.JOB }
+        val nested = base.nodes.single { it.kind == OrganizationKind.FOLDER }
+        val marker = OrganizationTrashMarker(job.id, customer.id, id(), 10)
+        val variants = listOf(base.copy(organizationTrash = listOf(marker), includesTrash = false),
+            base.copy(organizationTrash = listOf(marker, marker.copy(token = id()))),
+            base.copy(organizationTrash = listOf(marker.copy(originalParentId = id()))),
+            base.copy(organizationTrash = listOf(marker.copy(rootId = customer.id))),
+            base.copy(organizationTrash = listOf(marker, OrganizationTrashMarker(nested.id, job.id, marker.token, 1))),
+            base.copy(organizationTrash = listOf(marker.copy(trashedAt = -1))),
+            base.copy(organizationTrash = listOf(marker.copy(token = "bad-id"))))
+        for (invalid in variants) {
+            val empty = folder.newFile()
+            assertThrows(InvalidPortableBackup::class.java) {
+                PortableBackupArchive.writeOrganizationTrashCandidate(empty, invalid) { sample }
+            }
+            assertEquals(0, empty.length())
+        }
+    }
+
+    @Test
+    fun restoredParentDoesNotRestoreChildExplicitlyTrashedEarlier() {
+        val base = cut()
+        val job = base.nodes.single { it.kind == OrganizationKind.JOB }
+        val folder = base.nodes.single { it.kind == OrganizationKind.FOLDER }
+        val child = folder.copy(id = id(), parentId = folder.id, name = "Skrytá podsložka")
+        val markers = listOf(OrganizationTrashMarker(job.id, checkNotNull(job.parentId), id(), 10),
+            OrganizationTrashMarker(folder.id, job.id, id(), 5))
+        val tree = OrganizationTrashTree.build(base.nodes + child, markers)
+        assertEquals(setOf(job.id, folder.id, child.id), tree.hiddenIds)
+        assertEquals(folder.id, tree.closestTrashedRoot(child.id))
+        assertThrows(InvalidOrganizationTrash::class.java) {
+            tree.markersAfterRestore(folder.id, markers.last().token)
+        }
+        assertThrows(InvalidOrganizationTrash::class.java) { tree.markersAfterRestore(job.id, id()) }
+        val afterRoot = tree.markersAfterRestore(job.id, markers.first().token)
+        assertEquals(listOf(markers.last()), afterRoot)
+        val reopened = OrganizationTrashTree.build(base.nodes + child, afterRoot)
+        assertEquals(setOf(folder.id, child.id), reopened.hiddenIds)
+        assertTrue(reopened.markersAfterRestore(folder.id, markers.last().token).isEmpty())
+    }
+
+    @Test
+    fun candidateOrganizationTrashReaderCanStillDecodeEarlierManifestVersions() {
+        val base = cut()
+        val saved = base.documents.last()
+        val job = base.nodes.single { it.kind == OrganizationKind.JOB }
+        val plan = planOrganizationPhotoCopy(listOf(saved), job, UUID.randomUUID())
+        val copy = plan.photos.single()
+        val receipt = PhotoCopyReceipt(plan.intent.operationId, sha256(sample), job.id,
+            listOf(PhotoCopyOrigin(copy.target.head.documentId, saved.head.documentId,
+                checkNotNull(saved.head.revisionId))))
+        val v2 = base.copy(documents = base.documents + copy.target,
+            copyOperations = listOf(BackupCopyOperation(plan.intent, receipt)))
+        val nested = base.nodes.single { it.kind == OrganizationKind.FOLDER }
+        val hiddenSource = v2.copy(organizationTrash = listOf(OrganizationTrashMarker(nested.id, job.id, id(), 1)))
+        assertThrows(BackupTrashSelectionConflict::class.java) {
+            selectPortableBackupTrash(hiddenSource, includeTrash = false)
+        }
+        val v3 = v2.copy(documents = v2.documents.map {
+            if (it.head.documentId == saved.head.documentId) it.copy(nodeId = null) else it
+        }, trashEntries = listOf(PhotoTrashEntry(saved.head.documentId, saved.nodeId, id(), 1)))
+        for (cut in listOf(base, v2, v3)) {
+            val file = folder.newFile()
+            PortableBackupArchive.write(file, cut) { sample }
+            val decoded = PortableBackupArchive.readOrganizationTrashCandidate(file)
+            assertEquals(cut.copyOperations, decoded.copyOperations)
+            assertEquals(cut.trashEntries, decoded.trashEntries)
+            assertTrue(decoded.organizationTrash.isEmpty())
+        }
+        val mixed = v3.copy(organizationTrash = hiddenSource.organizationTrash)
+        val mixedZip = folder.newFile()
+        PortableBackupArchive.writeOrganizationTrashCandidate(mixedZip, mixed) { sample }
+        assertEquals(4, formatVersion(mixedZip))
+        val decoded = PortableBackupArchive.readOrganizationTrashCandidate(mixedZip)
+        assertEquals(mixed.copyOperations, decoded.copyOperations)
+        assertEquals(mixed.trashEntries, decoded.trashEntries)
+        assertEquals(mixed.organizationTrash, decoded.organizationTrash)
+    }
+
+    @Test
+    fun organizationTrashGraphHandlesDeepBranchesAndRejectsDisconnectedCycles() {
+        val root = cut()
+        val f = root.nodes.single { it.kind == OrganizationKind.FOLDER }
+        val branch = generateSequence(f) { p -> p.copy(id = id(), parentId = p.id) }.drop(1).take(4_000).toList()
+        val anchor = OrganizationTrashMarker(f.id, checkNotNull(f.parentId), id(), 1)
+        val tree = OrganizationTrashTree.build(root.nodes + branch, listOf(anchor))
+        assertEquals(4_001, tree.hiddenIds.size)
+        assertEquals(f.id, tree.closestTrashedRoot(branch.last().id))
+        assertThrows(InvalidOrganizationTrash::class.java) {
+            OrganizationTrashTree.build(root.nodes + branch.mapIndexed { i, node ->
+                if (i == 0) node.copy(parentId = branch.last().id) else node
+            }, listOf(anchor))
+        }
+    }
+
+    @Test
     fun candidateSizeBudgetCrossesClassicAndZip64BoundariesWithoutIntegerOverflow() {
         val classic = PortableBackupArchivePolicy.CLASSIC
         val candidate = PortableBackupArchivePolicy.ZIP64_CANDIDATE

@@ -9,7 +9,7 @@ internal data class PortableBackupCopyPlan(
     val photosBySourceMediaId: Map<UUID, StoredPhoto>,
 )
 
-internal enum class UnsupportedBackupCopyReason { COPY_PROVENANCE }
+internal enum class UnsupportedBackupCopyReason { COPY_PROVENANCE, ORGANIZATION_TRASH }
 
 internal class UnsupportedBackupCopy(val reason: UnsupportedBackupCopyReason) :
     java.io.IOException("The backup cannot be safely imported as a copy: ${reason.name}")
@@ -24,6 +24,11 @@ internal fun planPortableBackupCopy(
     // a defined representation for remapped provenance, never drop or forge it.
     if (source.copyOperations.isNotEmpty()) {
         throw UnsupportedBackupCopy(UnsupportedBackupCopyReason.COPY_PROVENANCE)
+    }
+    // Appending a V4 cut before the writer can persist organization markers
+    // would silently reactivate the whole subtree.
+    if (source.organizationTrash.isNotEmpty()) {
+        throw UnsupportedBackupCopy(UnsupportedBackupCopyReason.ORGANIZATION_TRASH)
     }
     val sourcePhotos = PortableBackupArchive.verifyManifest(source)
     val existingIds = hashSetOf(source.backupId, source.snapshotCutId)

@@ -16,21 +16,26 @@ internal fun selectPortableBackupTrash(cut: BackupCut, includeTrash: Boolean): B
         .filterNot(PhotoTrashEntry::restoredToRecovery)
         .map(PhotoTrashEntry::photoId)
         .toHashSet()
-    if (excluded.isEmpty()) return cut.copy(includesTrash = false)
+    if (excluded.isEmpty() && cut.organizationTrash.isEmpty()) return cut.copy(includesTrash = false)
 
-    // The projected archive is validated by the writer as usual. Also check the
-    // original so filtering cannot hide inconsistent data in omitted records.
+    // Validate before filtering; an omitted scope must not hide an invalid original.
     PortableBackupArchive.verifyManifest(cut)
+    val hiddenNodes = if (cut.organizationTrash.isEmpty()) emptySet()
+        else OrganizationTrashTree.build(cut.nodes, cut.organizationTrash).hiddenIds
+    cut.documents.filter { it.nodeId in hiddenNodes }.forEach { excluded += it.head.documentId }
     val retainedOperations = cut.copyOperations.filter { operation ->
         val origins = operation.receipt.origins
         val hasIncludedTarget = origins.any { it.targetId !in excluded }
         if (!hasIncludedTarget) return@filter false
-        if (origins.any { it.targetId in excluded || it.sourceId in excluded }) {
+        if (operation.intent.destination in hiddenNodes ||
+            origins.any { it.targetId in excluded || it.sourceId in excluded }) {
             throw BackupTrashSelectionConflict()
         }
         true
     }
     return cut.copy(
+        nodes = cut.nodes.filterNot { it.id in hiddenNodes },
+        organizationTrash = emptyList(),
         documents = cut.documents.filterNot { it.head.documentId in excluded },
         copyOperations = retainedOperations,
         trashEntries = cut.trashEntries.filterNot { it.photoId in excluded },
