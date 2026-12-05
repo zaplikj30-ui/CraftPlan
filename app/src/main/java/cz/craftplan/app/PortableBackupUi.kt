@@ -31,6 +31,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
+import android.text.format.Formatter
+import java.util.UUID
 import java.io.File
 import java.time.LocalDate
 import kotlinx.coroutines.CancellationException
@@ -39,6 +41,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+private class BackupCopyRecoveryFailed(cause: Exception) : IllegalStateException(cause)
 
 /** UI state stays with the editor ViewModel while a system picker is open.
  * Until Android UI/restore QA passes, it is reachable only from test settings. */
@@ -52,6 +56,8 @@ internal class PortableBackupUiState(
     private val wideCandidate: Boolean = false,
     private val startupGate: () -> PortableBackupStartup? = { null },
     private val trashOptionsOverride: SharedPreferences? = null,
+    val hasCopyOption: Boolean = false,
+    private val copyCheckpointOverride: PortableBackupCopyAttempt? = null,
 ) {
     private val documents = PortableBackupAndroidDocuments(context.applicationContext)
     private var archive: File? = null
@@ -174,12 +180,171 @@ internal class PortableBackupUiState(
                 recoveryBlocked = false
                 busy = false
                 operationEnded(true)
+                checkPreviousCopy()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
                 // Keep all project mutations gated until the situation is understood.
             } finally {
                 recoveryRetrying = false
+            }
+        }
+    }
+
+    private val copyCheckpoint by lazy {
+        check(hasCopyOption && context.wideBackupEnabled())
+        copyCheckpointOverride ?: PortableBackupCopyAttempt(context.applicationContext.filesDir, ::syncPrivateDirectory)
+    }
+    private var copyCandidate: PortableBackupPreparedCopy? = null
+    var copyPreview by mutableStateOf<PortableBackupCopyPreview?>(null)
+        private set
+    var copyResult by mutableStateOf<BackupCopyAttemptStatus?>(null)
+        private set
+    var copyChecked by mutableStateOf(false)
+        private set
+    var copyChecking by mutableStateOf(false)
+        private set
+
+    fun checkPreviousCopy() {
+        if (!hasCopyOption || copyChecking || busy) return
+        copyChecking = true
+        copyChecked = false
+        scope.launch {
+            try {
+                copyResult = withContext(Dispatchers.IO) {
+                    checkNotNull(startupGate()).duringRestore {
+                        val store = backupStore()
+                        try {
+                            store.reconcileZip64CandidatePublication()
+                        } catch (error: Exception) {
+                            if (error is CancellationException) throw error
+                            throw BackupCopyRecoveryFailed(error)
+                        }
+                        copyCheckpoint.status(store::findZip64CopyReceipt)
+                    }
+                }
+                copyChecked = true
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: BackupCopyRecoveryFailed) {
+                recoveryBlocked = true
+                busy = true
+            } catch (_: Exception) {
+                copyResult = null
+                notice = R.string.backup_import_copy_needs_review
+            } finally { copyChecking = false }
+        }
+    }
+
+    fun acknowledgePreviousCopy() {
+        val expected = copyResult ?: return
+        if (!hasCopyOption || copyChecking || busy) return
+        copyChecking = true
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    checkNotNull(startupGate()).duringRestore {
+                        val current = copyCheckpoint.status(backupStore()::findZip64CopyReceipt)
+                        if (current != expected) throw BackupCopyAttemptNeedsReview()
+                        copyCheckpoint.acknowledge(expected.attempt)
+                    }
+                }
+                copyResult = null
+                notice = null
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                copyResult = null
+                copyChecked = false
+                notice = R.string.backup_import_copy_needs_review
+            } finally { copyChecking = false }
+        }
+    }
+
+    fun prepareCopySelected(uri: Uri?) {
+        pickerEnded()
+        if (uri == null || !hasCopyOption || copyCandidate != null) return
+        val control = PortableBackupRestoreControl()
+        start(R.string.backup_import_copy_preparing, control = control) {
+            var opened: PortableBackupPreparedCopy? = null
+            try {
+                withContext(Dispatchers.IO) {
+                    checkNotNull(startupGate()).duringRestore {
+                        if (copyCheckpoint.read() != null) throw BackupCopyAttemptNeedsReview()
+                        opened = documents.prepareZip64CopyFromDocument(backupStore(), uri, control)
+                    }
+                }
+                control.checkpoint()
+                val adopted = checkNotNull(opened)
+                copyCandidate = adopted
+                copyPreview = adopted.preview
+                copyChecked = true
+                notice = null
+            } finally {
+                val abandoned = opened?.takeIf { it !== copyCandidate }
+                if (abandoned != null) withContext(NonCancellable + Dispatchers.IO) { abandoned.close() }
+            }
+        }
+    }
+
+    fun discardCopyPreview() {
+        val abandoned = copyCandidate ?: return
+        copyCandidate = null
+        copyPreview = null
+        // This owns only the disposable private preflight, not a confirmed attempt.
+        CoroutineScope(Dispatchers.IO).launch { abandoned.close() }
+    }
+
+    fun confirmCopy() {
+        val candidate = copyCandidate ?: return
+        if (!hasCopyOption || !copyChecked || copyResult != null || busy || copyChecking ||
+            pickerOpen || recoveryBlocked || !mayStart()) return
+        start(R.string.backup_restore_finalizing, refresh = true) {
+            copyCandidate = null
+            copyPreview = null
+            try {
+                val attempt = BackupCopyAttempt(UUID.randomUUID(), candidate.archiveSha256)
+                copyChecked = false
+                val (result, publicationError) = withContext(Dispatchers.IO) {
+                    checkNotNull(startupGate()).duringRestore {
+                        val store = backupStore()
+                        copyCheckpoint.persist(attempt)
+                        val publicationError = try {
+                            store.publishZip64CopyCandidate(attempt.id, candidate)
+                            null
+                        } catch (cancelled: CancellationException) {
+                            withContext(NonCancellable) {
+                                try {
+                                    store.reconcileZip64CandidatePublication()
+                                } catch (error: Exception) {
+                                    throw BackupCopyRecoveryFailed(error)
+                                }
+                            }
+                            // The next UI reads the checkpoint, it does not replay the copy.
+                            throw cancelled
+                        } catch (error: Exception) {
+                            error
+                        }
+                        val stored = try {
+                            copyCheckpoint.status(store::findZip64CopyReceipt)
+                                ?: throw BackupCopyAttemptNeedsReview()
+                        } catch (error: Exception) {
+                            if (error is CancellationException) throw error
+                            throw BackupCopyRecoveryFailed(error)
+                        }
+                        stored to publicationError
+                    }
+                }
+                copyResult = result
+                copyChecked = true
+                notice = null
+                if (result.receipt == null && publicationError != null &&
+                    publicationError !is BackupPublicationUncertain) throw publicationError
+            } catch (error: BackupCopyRecoveryFailed) {
+                recoveryBlocked = true
+                throw error
+            } finally {
+                withContext(NonCancellable + Dispatchers.IO) { candidate.close() }
             }
         }
     }
@@ -229,7 +394,7 @@ internal class PortableBackupUiState(
     }
 
     fun dismiss(): Boolean {
-        if (busy || pickerOpen || savingTrashChoice) return false
+        if (busy || pickerOpen || savingTrashChoice || copyChecking || copyPreview != null) return false
         releasePrivateStage()
         notice = null
         chooser = null
@@ -268,6 +433,7 @@ internal class PortableBackupUiState(
                     is BackupSourceNeedsReview -> R.string.backup_pending_photos
                     is BackupTrashSelectionConflict -> R.string.backup_trash_conflict
                     is BackupPublicationUncertain -> R.string.backup_restore_uncertain
+                    is BackupCopyAttemptNeedsReview, is BackupCopyRecoveryFailed -> R.string.backup_import_copy_needs_review
                     is BackupArchiveTooLarge -> R.string.backup_archive_too_large
                     is InvalidPortableBackup, is ImportValidationFailure -> R.string.backup_archive_invalid
                     is BackupHandoffUnverified -> R.string.backup_copy_unverified
@@ -303,6 +469,9 @@ internal fun PortableBackupDialog(state: PortableBackupUiState, onDismiss: () ->
         state.pickerEnded()
         candidate = uri
     }
+    val copyOpen = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument(),
+        onResult = state::prepareCopySelected)
+    LaunchedEffect(state) { state.checkPreviousCopy() }
     LaunchedEffect(state.chooser) {
         val intent = state.consumeChooser() ?: return@LaunchedEffect
         try {
@@ -323,7 +492,8 @@ internal fun PortableBackupDialog(state: PortableBackupUiState, onDismiss: () ->
             R.string.backup_restore_verifying else R.string.backup_restore_receiving
         else -> state.notice
     }
-    val interactive = !state.busy && !state.pickerOpen && !state.savingTrashChoice && candidate == null
+    val interactive = !state.busy && !state.pickerOpen && !state.savingTrashChoice &&
+        !state.copyChecking && candidate == null && state.copyPreview == null
     val chooserTitle = stringResource(R.string.backup_share)
     AlertDialog(
         onDismissRequest = ::dismiss,
@@ -377,6 +547,31 @@ internal fun PortableBackupDialog(state: PortableBackupUiState, onDismiss: () ->
                         } catch (_: Exception) { state.reportPickerError() }
                     }
                 }, enabled = interactive) { Text(stringResource(R.string.backup_restore)) }
+                if (state.hasCopyOption) {
+                    val previous = state.copyResult
+                    if (previous != null) {
+                        val receipt = previous.receipt
+                        Text(if (receipt == null) stringResource(R.string.backup_import_copy_not_done)
+                            else stringResource(R.string.backup_import_copy_done,
+                                receipt.photoCount, receipt.organizationNodeCount))
+                        TextButton(onClick = state::acknowledgePreviousCopy, enabled = interactive) {
+                            Text(stringResource(R.string.backup_import_copy_acknowledge))
+                        }
+                    } else if (state.copyChecked) {
+                        TextButton(onClick = {
+                            if (state.openPicker()) {
+                                try {
+                                    copyOpen.launch(arrayOf(PortableBackupAndroidDocuments.ZIP_MIME_TYPE,
+                                        "application/x-zip-compressed"))
+                                } catch (_: Exception) { state.reportPickerError() }
+                            }
+                        }, enabled = interactive) { Text(stringResource(R.string.backup_import_copy)) }
+                    } else if (!state.copyChecking) {
+                        TextButton(onClick = state::checkPreviousCopy, enabled = interactive) {
+                            Text(stringResource(R.string.backup_import_copy_check))
+                        }
+                    }
+                }
                 currentNotice?.let { Text(stringResource(it)) }
                 if (phase == PortableBackupRestoreControl.Phase.PREPARING && progress?.validating == false &&
                     progress.receivedMiB > 0) {
@@ -393,6 +588,29 @@ internal fun PortableBackupDialog(state: PortableBackupUiState, onDismiss: () ->
             }
         },
     )
+    state.copyPreview?.let { preview ->
+        AlertDialog(
+            onDismissRequest = state::discardCopyPreview,
+            title = { Text(stringResource(R.string.backup_import_copy)) },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(stringResource(R.string.backup_import_copy_summary, preview.customers,
+                        preview.jobs, preview.folders, preview.photos, preview.revisions))
+                    Text(stringResource(R.string.backup_import_copy_space,
+                        Formatter.formatFileSize(context, preview.mediaBytes + preview.revisionBytes)))
+                    Text(if (preview.includesTrash) stringResource(R.string.backup_import_copy_trash, preview.photosInTrash)
+                        else stringResource(R.string.backup_trash_omitted))
+                    Text(stringResource(R.string.backup_import_copy_explanation))
+                }
+            },
+            confirmButton = {
+                Button(onClick = state::confirmCopy) { Text(stringResource(R.string.backup_import_copy_confirm)) }
+            },
+            dismissButton = {
+                TextButton(onClick = state::discardCopyPreview) { Text(stringResource(android.R.string.cancel)) }
+            },
+        )
+    }
     candidate?.let { uri ->
         AlertDialog(
             onDismissRequest = { candidate = null },

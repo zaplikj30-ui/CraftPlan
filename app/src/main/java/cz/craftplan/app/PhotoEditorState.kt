@@ -82,6 +82,7 @@ internal class PhotoEditorState(
     val portableBackup = PortableBackupUiState(
         application, viewModelScope, { checkNotNull(storage.backup) },
         wideCandidate = application.wideBackupEnabled(),
+        hasCopyOption = application.wideBackupEnabled(),
         startupGate = { storage.backupStartup },
         mayStart = {
             !importBusy && !organizationBusy && !openingPhoto && photo == null &&
@@ -98,6 +99,11 @@ internal class PhotoEditorState(
             refreshImports()
         },
     )
+
+    override fun onCleared() {
+        portableBackup.discardCopyPreview()
+        super.onCleared()
+    }
 
     private val syntheticRepository get() = syntheticRepositoryOverride ?: storage.synthetic
     var lastOrganizationAction by mutableStateOf<OrganizationAction?>(null)

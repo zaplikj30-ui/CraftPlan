@@ -56,6 +56,19 @@ internal class PortableBackupAndroidDocuments(private val context: Context) {
         return readSelectedDocument(selectedDocument) { store.restoreZip64CandidateFromDocument(control, it) }
     }
 
+    /** Returns the private staged handle on the caller's IO dispatcher, so
+     * the caller can adopt or close it before crossing a cancellation boundary. */
+    internal suspend fun prepareZip64CopyFromDocument(
+        store: PortableBackupStore, selectedDocument: Uri, control: PortableBackupRestoreControl,
+    ): PortableBackupPreparedCopy {
+        check(context.wideBackupEnabled())
+        requireSafDocument(selectedDocument)
+        return store.prepareZip64CopyCandidate(control) {
+            resolver.openInputStream(selectedDocument)
+                ?: throw IOException("The selected document is not readable")
+        }
+    }
+
     private suspend fun readSelectedDocument(
         selectedDocument: Uri, restore: suspend (() -> java.io.InputStream) -> BackupCut,
     ): BackupCut = withContext(Dispatchers.IO) {

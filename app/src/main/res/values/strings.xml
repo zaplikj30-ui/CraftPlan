@@ -456,4 +456,16 @@
     <string name="backup_copy_unverified">Uloženou kopii se nepodařilo ověřit. Připravená záloha zůstala v aplikaci k opakování.</string>
     <string name="backup_no_space">Pro zálohu nebo obnovu není dost volného místa.</string>
     <string name="backup_operation_failed">Operaci se nepodařilo dokončit.</string>
+    <string name="backup_import_copy">Importovat jako kopii</string>
+    <string name="backup_import_copy_preparing">Připravuji kopii ze zálohy…</string>
+    <string name="backup_import_copy_summary">Přibude: zákazníci %1$d, zakázky %2$d, složky %3$d, fotografie %4$d, revize %5$d.</string>
+    <string name="backup_import_copy_space">Odhad velikosti dat kopie: %1$s. Před zápisem se znovu zkontroluje volné místo.</string>
+    <string name="backup_import_copy_trash">Záloha zahrnuje Koš. Přibude v něm %1$d fotek.</string>
+    <string name="backup_import_copy_explanation">Stávající zakázky a fotografie se nepřepíšou ani nesloučí. Přidají se samostatné kopie.</string>
+    <string name="backup_import_copy_confirm">Přidat kopii</string>
+    <string name="backup_import_copy_not_done">Předchozí kopie se neuložila. Nic se znovu nespustilo.</string>
+    <string name="backup_import_copy_done">Kopie byla uložena: fotografie %1$d, položky uspořádání %2$d.</string>
+    <string name="backup_import_copy_acknowledge">Rozumím</string>
+    <string name="backup_import_copy_check">Ověřit předchozí import</string>
+    <string name="backup_import_copy_needs_review">Výsledek předchozího importu nelze ověřit. Další kopii zatím nelze přidat.</string>
 </resources>

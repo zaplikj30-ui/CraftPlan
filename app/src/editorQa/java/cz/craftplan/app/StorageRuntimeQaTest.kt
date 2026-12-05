@@ -13,6 +13,12 @@ import java.io.File
 import java.io.IOException
 import java.nio.file.Files
 import java.util.UUID
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -964,6 +970,75 @@ class StorageRuntimeQaTest {
             check(archive.delete())
         }
     }
+
+    @Test
+    fun copyConfirmationStateReadsSystemSelectionAndReportsLostAcknowledgement() =
+        isolated(allowIsolatedM2Tablet = true, timeoutMs = 90_000) {
+            val context = InstrumentationRegistry.getInstrumentation().targetContext
+            val existing = PhotoId(UUID.randomUUID().toString())
+            val original = seedV2Photo(existing)
+            withDatabase { db ->
+                val (_, imports) = organizedImports(db)
+                val source = backupStore(db, imports)
+                var commitCalls = 0
+                val fault = backupStore(db, imports, publication = {
+                    if (it == PortableBackupStore.CandidatePublicationPoint.AFTER_DATABASE_COMMIT) {
+                        ++commitCalls
+                        throw IOException("test lost user-facing acknowledgement")
+                    }
+                })
+                val startup = PortableBackupStartup { source.reconcileZip64CandidatePublication() }
+                val directory = Files.createTempDirectory(dbFile.parentFile!!.toPath(), "copy-ui-receipt").toFile()
+                fun checkpoint() = PortableBackupCopyAttempt(directory, ::syncPrivateDirectory)
+                fun state(scope: CoroutineScope) = PortableBackupUiState(context, scope, { fault }, { true },
+                    pausePhotoRefresh = {}, operationEnded = {}, wideCandidate = true, startupGate = { startup },
+                    hasCopyOption = true, copyCheckpointOverride = checkpoint())
+                suspend fun waitFor(predicate: () -> Boolean) = withContext(Dispatchers.Main) {
+                    withTimeout(10_000) { while (!predicate()) delay(20) }
+                }
+                val archive = source.exportZip64CandidateToPrivateStage()
+                val firstScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+                val recreatedScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+                val first = state(firstScope)
+                try {
+                    withContext(Dispatchers.Main) { first.checkPreviousCopy() }
+                    waitFor { first.copyChecked }
+                    withWideBackupFromSystemPicker(context, archive) { chosen ->
+                        withContext(Dispatchers.Main) { first.prepareCopySelected(chosen) }
+                        waitFor { first.copyPreview != null && !first.busy }
+                        assertEquals(listOf(existing), imports.list().confirmed)
+                        assertNull(checkpoint().read())
+                        withContext(Dispatchers.Main) {
+                            assertEquals(1, first.copyPreview?.photos)
+                            first.confirmCopy()
+                            first.confirmCopy()
+                        }
+                        waitFor { first.copyResult != null && !first.busy }
+                    }
+                    val result = checkNotNull(withContext(Dispatchers.Main) { first.copyResult })
+                    val copy = (imports.list().confirmed.toSet() - existing).single()
+                    assertEquals(1, result.receipt?.photoCount)
+                    assertEquals(original.snapshot.dimensions.single().measurement,
+                        imports.open(copy).snapshot.dimensions.single().measurement)
+                    firstScope.cancel()
+                    val recreated = state(recreatedScope)
+                    withContext(Dispatchers.Main) { recreated.checkPreviousCopy() }
+                    waitFor { recreated.copyChecked }
+                    assertEquals(result, withContext(Dispatchers.Main) { recreated.copyResult })
+                    assertEquals(setOf(existing, copy), imports.list().confirmed.toSet())
+                    withContext(Dispatchers.Main) { recreated.acknowledgePreviousCopy() }
+                    waitFor { recreated.copyResult == null && !recreated.copyChecking }
+                    assertNull(checkpoint().read())
+                    assertEquals(1, commitCalls)
+                    assertEquals(original.version, imports.open(existing).version)
+                } finally {
+                    withContext(Dispatchers.Main) { first.discardCopyPreview() }
+                    firstScope.cancel()
+                    recreatedScope.cancel()
+                    check(archive.delete())
+                }
+            }
+        }
 
     @Test
     fun candidateExportKeepsOneRoomCutDuringMoveAndRevision() = isolated(allowIsolatedM2Tablet = true) {
