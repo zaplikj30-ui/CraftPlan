@@ -100,6 +100,20 @@ internal object PortableBackupArchive {
     ): BackupCut = readWithDirectoryPolicy(file, PortableBackupArchivePolicy.ZIP64_CANDIDATE,
         stageMedia, allowOrganizationTrash = true)
 
+    internal fun writeOrganizationTrashCandidateForExport(
+        output: File, cut: BackupCut, beforeWrite: (Long) -> Unit, checkpoint: () -> Unit,
+        beforeMedia: (Long) -> Unit, media: (StoredPhoto) -> ByteArray,
+    ) = writeWithPolicy(output, cut, PortableBackupArchivePolicy.ZIP64_CANDIDATE,
+        media = media, beforeWrite = beforeWrite, checkpoint = checkpoint, beforeMedia = beforeMedia,
+        allowOrganizationTrash = true)
+
+    internal fun readOrganizationTrashCandidateForRestore(
+        file: File,
+        beforeStagingMedia: (Long) -> Unit,
+        stageMedia: (StoredPhoto, ByteArray) -> Unit,
+    ): BackupCut = readWithDirectoryPolicy(file, PortableBackupArchivePolicy.ZIP64_CANDIDATE, stageMedia,
+        beforeStagingMedia, allowOrganizationTrash = true)
+
     /** Check the conservative write budget before writing even the header. */
     internal fun writeForExport(
         output: File, cut: BackupCut, beforeWrite: (Long) -> Unit, checkpoint: () -> Unit,

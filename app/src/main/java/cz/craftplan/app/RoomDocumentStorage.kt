@@ -58,7 +58,8 @@ private fun openDocumentStorage(context: Context): DocumentStorage {
     val backupScratch by lazy { PortableBackupScratch.acquire(privateDirectory) }
     val backup = PortableBackupStore(privateDirectory, sync, rename, transactions,
         database.organization(), database.photoImports(), database.backupCatalog(), database.photoCopies(),
-        database.photoTrash(), database.backupCopyReceipts(), { !imports.hasBackupDrafts() },
+        database.photoTrash(), database.backupCopyReceipts(), database.organizationTreeTrash(),
+        { !imports.hasBackupDrafts() },
         scratchDirectory = { backupScratch.directory },
     ) { photo, bytes ->
         val candidate = ImportCandidate(photo.id, photo.sha256)

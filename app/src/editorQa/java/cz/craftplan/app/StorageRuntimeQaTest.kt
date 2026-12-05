@@ -1175,6 +1175,128 @@ class StorageRuntimeQaTest {
         }
 
     @Test
+    fun organizationTreeTrashTravelsThroughRoomBackupWithRollbackAndOptionalOmission() =
+        isolated(allowIsolatedM2Tablet = true, timeoutMs = 120_000) {
+            val hiddenPhoto = PhotoId(UUID.randomUUID().toString())
+            val original = seedV2Photo(hiddenPhoto)
+            lateinit var activePhoto: PhotoId
+            lateinit var job: OrganizationNode
+            lateinit var nested: OrganizationNode
+            lateinit var expected: List<OrganizationTrashMarker>
+            lateinit var full: File
+            lateinit var without: File
+            withDatabase { db ->
+                val (organization, imports) = organizedImports(db)
+                val (_, savedJob) = organization.createJobWithCustomer(
+                    UUID.randomUUID().toString(), listOf("Cvičný", "", ""),
+                    UUID.randomUUID().toString(), "Cvičná zakázka", "", "")
+                job = savedJob
+                nested = organization.create(UUID.randomUUID().toString(), OrganizationKind.FOLDER,
+                    job.id, "Cvičná podsložka", "", "")
+                organization.moveConfirmedPhotos(mapOf(hiddenPhoto to null), nested.id)
+                val staged = imports.receiveInto(photoBytes.inputStream(), null, PhotoQuality.FULL, null)
+                activePhoto = staged.photoId
+                imports.confirm(staged, StoredPhoto.synthetic.copy(id = activePhoto, mediaId = UUID.randomUUID()))
+                val tree = OrganizationTreeTrashStore(RoomDocumentTransactions(db), db.organization(),
+                    db.organizationTreeTrash(), db.photoCopies(), db.photoTrash(),
+                    { !imports.hasBackupDrafts() }, { syncPrivateDirectory(dbFile.parentFile!!) })
+                val nestedMarker = tree.put(nested, UUID.randomUUID(), 1)
+                val jobMarker = tree.put(job, UUID.randomUUID(), 2)
+                expected = listOf(nestedMarker, jobMarker)
+                val backup = backupStore(db, imports)
+                full = backup.exportOrganizationTrashCandidateToPrivateStage()
+                without = backup.exportOrganizationTrashCandidateToPrivateStage(includeTrash = false)
+                assertEquals(expected, tree.entries())
+                assertEquals(nested.id, organization.placement(hiddenPhoto))
+            }
+            try {
+                val target = newBackupTarget()
+                target.withDatabase { db ->
+                    val (_, imports) = target.organizedImports(db)
+                    val backup = target.backupStore(db, imports)
+                    assertTrue(full.inputStream().use { runCatching { backup.restoreZip64CleanCandidate(it) } }
+                        .exceptionOrNull() is InvalidPortableBackup)
+                    assertFalse(db.backupCatalog().hasNonSyntheticWork())
+                    assertFalse(target.hasRestoredMedia())
+                    db.command("""
+                        CREATE TRIGGER reject_second_tree_marker BEFORE INSERT ON organization_tree_trash
+                        WHEN NEW.rootId = '${job.id}'
+                        BEGIN SELECT RAISE(ABORT, 'qa rejects second tree marker'); END
+                    """.trimIndent())
+                    val failure = full.inputStream().use {
+                        runCatching { backup.restoreOrganizationTrashCleanCandidate(it) }.exceptionOrNull()
+                    }
+                    assertTrue(generateSequence(failure) { it.cause }
+                        .any { it.message.orEmpty().contains("qa rejects second tree marker") })
+                    assertFalse(db.backupCatalog().hasNonSyntheticWork())
+                    assertTrue(db.organizationTreeTrash().all().isEmpty())
+                    assertTrue(db.organization().nodes().isEmpty())
+                    assertTrue(imports.list().confirmed.isEmpty())
+                    backup.reconcileZip64CandidatePublication()
+                    assertFalse(target.hasRestoredMedia())
+                    assertNull(target.restoreJournal().read())
+                    db.command("DROP TRIGGER reject_second_tree_marker")
+                    val restored = full.inputStream().use { backup.restoreOrganizationTrashCleanCandidate(it) }
+                    assertEquals(expected, restored.organizationTrash)
+                }
+                target.withDatabase { db ->
+                    val (organization, imports) = target.organizedImports(db)
+                    assertEquals(expected, db.organizationTreeTrash().all())
+                    assertEquals(setOf(job.id, nested.id),
+                        OrganizationTrashTree.build(organization.nodes(), expected).hiddenIds)
+                    val actual = imports.open(hiddenPhoto)
+                    assertEquals(original.version, actual.version)
+                    assertEquals(original.snapshot, actual.snapshot)
+                    assertArrayEquals(photoBytes, actual.photoBytes)
+                    assertEquals(nested.id, organization.placement(hiddenPhoto))
+                    assertEquals(setOf(activePhoto, hiddenPhoto), imports.list().confirmed.toSet())
+                }
+
+                val lostAckTarget = newBackupTarget()
+                lostAckTarget.withDatabase { db ->
+                    val (_, imports) = lostAckTarget.organizedImports(db)
+                    val interrupt = lostAckTarget.backupStore(db, imports, publication = {
+                        if (it == PortableBackupStore.CandidatePublicationPoint.AFTER_DATABASE_COMMIT) {
+                            throw IOException("test loses V4 publication acknowledgement")
+                        }
+                    })
+                    val thrown = full.inputStream().use {
+                        runCatching { interrupt.restoreOrganizationTrashCleanCandidate(it) }.exceptionOrNull()
+                    }
+                    assertTrue(thrown is BackupPublicationUncertain)
+                    assertNotNull(lostAckTarget.restoreJournal().read())
+                    assertEquals(expected, db.organizationTreeTrash().all())
+                }
+                lostAckTarget.withDatabase { db ->
+                    val (_, imports) = lostAckTarget.organizedImports(db)
+                    val backup = lostAckTarget.backupStore(db, imports)
+                    backup.reconcileZip64CandidatePublication()
+                    assertNull(lostAckTarget.restoreJournal().read())
+                    assertEquals(expected, db.organizationTreeTrash().all())
+                    assertEquals(setOf(activePhoto, hiddenPhoto), imports.list().confirmed.toSet())
+                    assertArrayEquals(photoBytes, imports.open(hiddenPhoto).photoBytes)
+                }
+
+                val projected = newBackupTarget()
+                projected.withDatabase { db ->
+                    val (_, imports) = projected.organizedImports(db)
+                    val restored = without.inputStream().use {
+                        projected.backupStore(db, imports).restoreClean(it)
+                    }
+                    assertFalse(restored.includesTrash)
+                    assertTrue(restored.organizationTrash.isEmpty())
+                    assertTrue(db.organizationTreeTrash().all().isEmpty())
+                    assertEquals(listOf(activePhoto), imports.list().confirmed)
+                    assertTrue(restored.nodes.none { it.id == job.id || it.id == nested.id })
+                    assertArrayEquals(photoBytes, imports.open(activePhoto).photoBytes)
+                }
+            } finally {
+                check(full.delete())
+                check(without.delete())
+            }
+        }
+
+    @Test
     fun candidateExportKeepsOneRoomCutDuringMoveAndRevision() = isolated(allowIsolatedM2Tablet = true) {
         val id = PhotoId(UUID.randomUUID().toString())
         val old = seedV2Photo(id)
@@ -2246,7 +2368,7 @@ class StorageRuntimeQaTest {
                 Os.rename(stage.path, final.path)
             },
                 RoomDocumentTransactions(db), db.organization(), db.photoImports(), db.backupCatalog(), db.photoCopies(), db.photoTrash(),
-                db.backupCopyReceipts(), { !imports.hasBackupDrafts() },
+                db.backupCopyReceipts(), db.organizationTreeTrash(), { !imports.hasBackupDrafts() },
                 availableBytes = available,
                 candidateCheckpoint = publication,
                 verifyPhoto = verify)

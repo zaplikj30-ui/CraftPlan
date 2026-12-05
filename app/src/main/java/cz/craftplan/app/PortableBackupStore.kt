@@ -33,6 +33,7 @@ internal class PortableBackupStore(
     private val copyDao: PhotoCopyDao,
     private val trashDao: PhotoTrashDao,
     private val copyReceiptDao: BackupCopyReceiptDao,
+    private val organizationTrashDao: OrganizationTreeTrashDao,
     private val noRecoverableDrafts: suspend () -> Boolean,
     private val availableBytes: (() -> Long)? = null,
     private val scratchDirectory: () -> File = { directory },
@@ -115,8 +116,9 @@ internal class PortableBackupStore(
     /** Make a single Room read snapshot. Existing confirmed media/revisions are
      * immutable; reversible trash only changes placement and its journal. Future purge must
      * coordinate an explicit pin before this reader transaction is released. */
-    private suspend fun confirmedCut(): BackupCut = transactions.read {
-        if (backupDao.hasOrganizationTrash()) throw BackupOrganizationTrashNeedsSupport()
+    private suspend fun confirmedCut(allowOrganizationTrash: Boolean): BackupCut = transactions.read {
+        if (!allowOrganizationTrash && backupDao.hasOrganizationTrash()) throw BackupOrganizationTrashNeedsSupport()
+        val organizationTrash = if (allowOrganizationTrash) organizationTrashDao.all() else emptyList()
         if (!noRecoverableDrafts() || copyDao.hasPending()) throw BackupSourceNeedsReview()
         val nodes = organizationDao.nodes()
         val placements = organizationDao.publishedPlacements().associate { it.photoId to it.nodeId }
@@ -157,7 +159,8 @@ internal class PortableBackupStore(
             BackupCopyOperation(intent, PhotoCopyReceipt(intent.operationId, checkNotNull(row.fingerprint),
                 intent.destination, mapping))
         }
-        BackupCut(UUID.randomUUID().toString(), UUID.randomUUID().toString(), nodes, documents, operations, trashDao.all())
+        BackupCut(UUID.randomUUID().toString(), UUID.randomUUID().toString(), nodes, documents, operations, trashDao.all(),
+            organizationTrash = organizationTrash)
     }
 
     /** Caller owns this private temporary file and must later copy or discard it.
@@ -167,8 +170,14 @@ internal class PortableBackupStore(
     internal suspend fun exportZip64CandidateToPrivateStage(includeTrash: Boolean = true): File =
         exportToPrivateStage(wide = true, includeTrash = includeTrash)
 
-    private suspend fun exportToPrivateStage(wide: Boolean, includeTrash: Boolean = true): File {
-        val cut = selectPortableBackupTrash(confirmedCut(), includeTrash)
+    // Distinct isolated Room V4 path. Existing backup UI never calls this.
+    internal suspend fun exportOrganizationTrashCandidateToPrivateStage(includeTrash: Boolean = true): File =
+        exportToPrivateStage(wide = true, includeTrash = includeTrash, allowOrganizationTrash = true)
+
+    private suspend fun exportToPrivateStage(
+        wide: Boolean, includeTrash: Boolean = true, allowOrganizationTrash: Boolean = false,
+    ): File {
+        val cut = selectPortableBackupTrash(confirmedCut(allowOrganizationTrash), includeTrash)
         val context = currentCoroutineContext()
         val stage = Files.createTempFile(scratchDirectory().toPath(), ".craftplan-backup-", ".zip").toFile()
         var completed = false
@@ -181,9 +190,12 @@ internal class PortableBackupStore(
             }
             if (wide) {
                 val reserve = 16L * 1024 * 1024
-                PortableBackupArchive.writeZip64CandidateForExport(stage, cut,
-                    beforeWrite = { requireBackupSpace(it + reserve) }, checkpoint = { context.ensureActive() },
-                    beforeMedia = { requireBackupSpace(it + reserve) }, media = readMedia)
+                val before: (Long) -> Unit = { requireBackupSpace(it + reserve) }
+                val checkpoint: () -> Unit = { context.ensureActive() }
+                if (allowOrganizationTrash) PortableBackupArchive.writeOrganizationTrashCandidateForExport(
+                    stage, cut, before, checkpoint, before, readMedia)
+                else PortableBackupArchive.writeZip64CandidateForExport(stage, cut,
+                    beforeWrite = before, checkpoint = checkpoint, beforeMedia = before, media = readMedia)
             } else PortableBackupArchive.writeForExport(stage, cut, beforeWrite = ::requireBackupSpace,
                 checkpoint = { context.ensureActive() }, media = readMedia)
             context.ensureActive()
@@ -357,9 +369,17 @@ internal class PortableBackupStore(
 
     }
 
+    /** Clean candidate only. Do not feed this into a publisher without a
+     * Room destination able to represent both graphs in a single transaction. */
+    internal suspend fun restoreOrganizationTrashCleanCandidate(source: InputStream): BackupCut =
+        restoreClean(PortableBackupArchivePolicy.ZIP64_CANDIDATE, control = null, allowOrganizationTrash = true) {
+            receive -> receive(source)
+        }
+
     private suspend fun restoreClean(
         policy: PortableBackupArchivePolicy,
         control: PortableBackupRestoreControl?,
+        allowOrganizationTrash: Boolean = false,
         withSource: ((InputStream) -> Unit) -> Unit,
     ): BackupCut {
         control?.checkpoint()
@@ -414,8 +434,9 @@ internal class PortableBackupStore(
             val cut = when (policy) {
                 PortableBackupArchivePolicy.CLASSIC ->
                     PortableBackupArchive.readForRestore(file, beforeStagingMedia, stageMedia)
-                PortableBackupArchivePolicy.ZIP64_CANDIDATE ->
-                    PortableBackupArchive.readZip64CandidateForRestore(file, beforeStagingMedia, stageMedia)
+                PortableBackupArchivePolicy.ZIP64_CANDIDATE -> if (allowOrganizationTrash)
+                    PortableBackupArchive.readOrganizationTrashCandidateForRestore(file, beforeStagingMedia, stageMedia)
+                else PortableBackupArchive.readZip64CandidateForRestore(file, beforeStagingMedia, stageMedia)
             }
             // The archive is closed and every byte required for publication
             // was independently validated and synced in this private stage.
@@ -504,6 +525,10 @@ internal class PortableBackupStore(
                     for (entry in cut.trashEntries) {
                         context.ensureActive()
                         trashDao.save(entry)
+                    }
+                    for (marker in cut.organizationTrash) {
+                        context.ensureActive()
+                        organizationTrashDao.insert(marker)
                     }
                     if (journal != null) syncDirectory(stage)
                     context.ensureActive()
