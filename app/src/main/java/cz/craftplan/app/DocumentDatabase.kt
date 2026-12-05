@@ -229,6 +229,16 @@ internal interface BackupCopyReceiptDao {
 ])
 internal data class BackupImportHistoryRow(@PrimaryKey val operationId: String, val evidence: ByteArray)
 
+// Recovered archive evidence is deliberately not a receipt for a local copy attempt.
+@Entity(tableName = "backup_archived_history")
+internal data class BackupArchivedHistoryRow(
+    @PrimaryKey val operationId: String,
+    val archiveSha256: String,
+    val evidence: ByteArray,
+)
+
+internal data class BackupHistoryBundleBinding(val operationId: String, val archiveSha256: String)
+
 @Dao
 internal interface BackupImportHistoryDao {
     @Query("SELECT EXISTS(SELECT 1 FROM backup_import_history)")
@@ -239,6 +249,34 @@ internal interface BackupImportHistoryDao {
 
     @Insert
     suspend fun insert(row: BackupImportHistoryRow)
+
+    @Query("SELECT EXISTS(SELECT 1 FROM backup_archived_history)")
+    suspend fun hasArchived(): Boolean
+
+    @Query("SELECT COUNT(*) FROM backup_import_history")
+    suspend fun importedCount(): Long
+
+    @Query("SELECT COUNT(*) FROM backup_archived_history")
+    suspend fun archivedCount(): Long
+
+    @Query("SELECT COALESCE(SUM(length(evidence)), 0) FROM backup_import_history")
+    suspend fun importedBytes(): Long
+
+    @Query("SELECT COALESCE(SUM(length(evidence)), 0) FROM backup_archived_history")
+    suspend fun archivedBytes(): Long
+
+    @Query("""SELECT h.operationId, r.archiveSha256 FROM backup_import_history h
+        INNER JOIN backup_copy_receipt r ON r.operationId = h.operationId ORDER BY h.operationId""")
+    suspend fun importedBindings(): List<BackupHistoryBundleBinding>
+
+    @Query("SELECT operationId, archiveSha256 FROM backup_archived_history ORDER BY operationId")
+    suspend fun archivedBindings(): List<BackupHistoryBundleBinding>
+
+    @Query("SELECT evidence FROM backup_archived_history WHERE operationId = :operationId")
+    suspend fun archivedEvidence(operationId: String): ByteArray?
+
+    @Insert
+    suspend fun insertArchived(row: BackupArchivedHistoryRow)
 }
 
 internal val BACKUP_COPY_RECEIPT_MIGRATION = object : Migration(5, 6) {
@@ -353,13 +391,20 @@ internal val BACKUP_IMPORT_HISTORY_MIGRATION = object : Migration(13, 14) {
     }
 }
 
+internal val BACKUP_ARCHIVED_HISTORY_MIGRATION = object : Migration(14, 15) {
+    override suspend fun migrate(connection: SQLiteConnection) {
+        connection.executeSQL("""CREATE TABLE backup_archived_history (
+            operationId TEXT NOT NULL PRIMARY KEY, archiveSha256 TEXT NOT NULL, evidence BLOB NOT NULL)""")
+    }
+}
+
 @Database(
     entities = [DocumentHead::class, DocumentRevision::class, PhotoImportRow::class,
         OrganizationNode::class, PhotoPlacement::class, PhotoCopyOperationRow::class, PhotoCopyOriginRow::class, PhotoCopyRetiredTarget::class,
         PhotoTrashEntry::class, BackupCopyReceipt::class, OrganizationTrashMarker::class, OrganizationTrashRestoreReceipt::class,
         TrashRetirementWorkspace::class, TrashPhotoRetirementReceipt::class, TrashGroupRetirementReceipt::class,
-        TrashNodeRetirement::class, BackupImportHistoryRow::class],
-    version = 14,
+        TrashNodeRetirement::class, BackupImportHistoryRow::class, BackupArchivedHistoryRow::class],
+    version = 15,
 )
 internal abstract class DocumentDatabase : RoomDatabase() {
     abstract fun documents(): DocumentDao

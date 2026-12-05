@@ -4,6 +4,12 @@
 
 **[Mapa závazků a dalších kroků M2–M5](docs/CRAFTPLAN_MAPA_ZAVAZKU.md)** propojuje hlavní plán, katalog požadavků, schválené UX a skutečné ověření. Je to rozcestník, nikoli nový rozsah vývoje.
 
+### M2: další záloha a čistá obnova zachovaly oddělenou historii (tablet)
+
+**PASS 5. 12. 2026: 90/90 striktních offline JVM, striktní QA APK a runner, 3/3 tablet SM-X936B (2,018 s).** Po importu kopie do obsazené syntetické Room vznikla nová záloha V6. Čistá testovací databáze zachovala tři fotky, přesné kóty, revize, umístění i původní přenesený doklad. Záměrná chyba zápisu posledního dokladu zrušila celou obnovu a po rekonciliaci po ní nezůstaly ani nové soubory. Opakování do už obsazeného prostoru se správně odmítlo. Po znovuotevření databáze prošel i další export; přenesený doklad nikdy nevytvořil živou položku Galerie, oprávnění Koše ani místní potvrzení dřívějšího importu. Migrace 14→15 přidává jednu oddělenou tabulku, všech 17 dosavadních schémat tabulek je shodných. Na tabletu prošly také starší migrační scénáře pro V5 a vnořený Koš.
+
+Běžná verze beze změny. Testovací APK `434636cef4d70d5f16a91cfc6cfdade8f28ef16bb9a50162740faa8afc21b3a8`, runner `39719089f0051b3c3d18db64863c3eb639de3dfbe2d41cb41ea88c41e26f1beb`. V6 je stále jen instrumentační cesta a úplná záloha. **NOT RUN:** V6 import jako kopie do obsazeného prostoru, běžná uživatelská cesta, skutečný pád procesu během V6 obnovy. Navazuje převod dříve přenesených vazeb při obsazeném importu a souhra s výslovným vynecháním Koše nebo již trvale vyřazenou položkou; nesmí vzniknout autoritativní právo ani další kopie při opakování téhož pokusu.
+
 ### M2: přenos oddělené historie v záložním archivu, prototyp V6
 
 **PASS 5. 12. 2026: 90/90 striktních offline JVM;** tři nové testy ověřily přesné zachování odděleného dokladu, hodnot kót a obou druhů vyřazení bez opětovného vytvoření fotky. Opt-in bez evidence zachovává bajty manifestu V1–V5 proti dosavadní zapisovací cestě. Běžná čtečka i dosavadní vstup pro import odmítnou V6 před předáním fotek. Neúplná, příliš velká nebo nesouhlasící evidence neprojde. Obsah V6 má vlastní rozpočet 4 MiB a 256 záznamů, vztahuje se pouze na úplnou zálohu. Evidence má samostatný návratový typ a nemůže se vydávat za oprávnění Galerie či Koše; kontrolní součet není podpis.

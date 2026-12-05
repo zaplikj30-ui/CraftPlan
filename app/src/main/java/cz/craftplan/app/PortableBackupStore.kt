@@ -136,9 +136,41 @@ internal class PortableBackupStore(
     /** Make a single Room read snapshot. Existing confirmed media/revisions are
      * immutable; reversible trash only changes placement and its journal. Future purge must
      * coordinate an explicit pin before this reader transaction is released. */
-    private suspend fun confirmedCut(allowOrganizationTrash: Boolean): BackupCut = transactions.read {
-        if (importedHistory?.hasHistory() == true) throw BackupImportedHistoryExportUnsupported()
-        readConfirmedCut(allowOrganizationTrash)
+    private suspend fun hasDetachedHistory() =
+        importedHistory?.let { it.hasHistory() || it.hasArchived() } == true
+
+    private suspend fun capturedBackup(
+        allowOrganizationTrash: Boolean, includeTrash: Boolean, allowDetachedHistory: Boolean,
+    ): BackupWithImportedHistory = transactions.read {
+        val history = if (hasDetachedHistory()) {
+            if (!allowDetachedHistory || !includeTrash) throw BackupImportedHistoryExportUnsupported()
+            readDetachedHistory(checkNotNull(importedHistory))
+        } else emptyList()
+        BackupWithImportedHistory(selectPortableBackupTrash(readConfirmedCut(allowOrganizationTrash), includeTrash), history)
+    }
+
+    private suspend fun readDetachedHistory(dao: BackupImportHistoryDao): List<ImportedCopyHistoryEvidence> {
+        val imported = dao.importedCount()
+        val archived = dao.archivedCount()
+        val bytes = dao.importedBytes() + dao.archivedBytes()
+        if (imported + archived > PortableBackupArchive.MAX_HISTORY_BUNDLES ||
+            bytes !in 0L..PortableBackupArchive.MAX_HISTORY_BYTES.toLong()) {
+            throw InvalidPortableBackup("Detached history exceeds backup budget")
+        }
+        val importedBindings = dao.importedBindings()
+        val archivedBindings = dao.archivedBindings()
+        if (importedBindings.size.toLong() != imported || archivedBindings.size.toLong() != archived) {
+            throw InvalidPortableBackup("Detached history binding is missing")
+        }
+        val result = ArrayList<ImportedCopyHistoryEvidence>(importedBindings.size + archivedBindings.size)
+        suspend fun append(binding: BackupHistoryBundleBinding, raw: ByteArray?) {
+            currentCoroutineContext().ensureActive()
+            if (raw == null) throw InvalidPortableBackup("Detached history row is missing")
+            result += ImportedCopyHistoryCodec.decode(raw, UUID.fromString(binding.operationId), binding.archiveSha256)
+        }
+        for (binding in importedBindings) append(binding, dao.evidence(binding.operationId))
+        for (binding in archivedBindings) append(binding, dao.archivedEvidence(binding.operationId))
+        return result.sortedBy { it.importOperation }
     }
 
     private suspend fun DocumentDao.readConfirmedCut(
@@ -1013,14 +1045,23 @@ internal class PortableBackupStore(
     internal suspend fun exportOrganizationTrashCandidateToPrivateStage(includeTrash: Boolean = true): File =
         exportToPrivateStage(wide = true, includeTrash = includeTrash, allowOrganizationTrash = true)
 
+    internal suspend fun exportImportedHistoryFixture(): File {
+        check(allowCopyHistoryForFixture)
+        return exportToPrivateStage(wide = true, allowOrganizationTrash = true, allowDetachedHistory = true)
+    }
+
     private suspend fun exportToPrivateStage(
         wide: Boolean, includeTrash: Boolean = true, allowOrganizationTrash: Boolean = false,
-    ): File = archiveAccess.archive { exportToPrivateStageLocked(wide, includeTrash, allowOrganizationTrash) }
+        allowDetachedHistory: Boolean = false,
+    ): File = archiveAccess.archive {
+        exportToPrivateStageLocked(wide, includeTrash, allowOrganizationTrash, allowDetachedHistory)
+    }
 
     private suspend fun exportToPrivateStageLocked(
-        wide: Boolean, includeTrash: Boolean, allowOrganizationTrash: Boolean,
+        wide: Boolean, includeTrash: Boolean, allowOrganizationTrash: Boolean, allowDetachedHistory: Boolean,
     ): File {
-        val cut = selectPortableBackupTrash(confirmedCut(allowOrganizationTrash), includeTrash)
+        val backup = capturedBackup(allowOrganizationTrash, includeTrash, allowDetachedHistory)
+        val cut = backup.cut
         val context = currentCoroutineContext()
         val stage = Files.createTempFile(scratchDirectory().toPath(), ".craftplan-backup-", ".zip").toFile()
         var completed = false
@@ -1035,7 +1076,9 @@ internal class PortableBackupStore(
                 val reserve = 16L * 1024 * 1024
                 val before: (Long) -> Unit = { requireBackupSpace(it + reserve) }
                 val checkpoint: () -> Unit = { context.ensureActive() }
-                if (allowOrganizationTrash) PortableBackupArchive.writeOrganizationTrashCandidateForExport(
+                if (allowDetachedHistory) PortableBackupArchive.writeImportedHistoryCandidate(
+                    stage, backup, before, checkpoint, before, readMedia)
+                else if (allowOrganizationTrash) PortableBackupArchive.writeOrganizationTrashCandidateForExport(
                     stage, cut, before, checkpoint, before, readMedia, allowRetiredCopyTargets = canConfirmFixtureTrashPurge)
                 else PortableBackupArchive.writeZip64CandidateForExport(stage, cut,
                     beforeWrite = before, checkpoint = checkpoint, beforeMedia = before, media = readMedia)
@@ -1276,22 +1319,32 @@ internal class PortableBackupStore(
         receive -> openSource().use(receive)
     }
 
+    internal suspend fun restoreImportedHistoryFixture(source: InputStream): BackupCut {
+        check(allowCopyHistoryForFixture)
+        return restoreClean(PortableBackupArchivePolicy.ZIP64_CANDIDATE, control = null,
+            allowOrganizationTrash = true, allowDetachedHistory = true) { receive -> receive(source) }
+    }
+
     private suspend fun restoreClean(
         policy: PortableBackupArchivePolicy,
         control: PortableBackupRestoreControl?,
         allowOrganizationTrash: Boolean = false,
+        allowDetachedHistory: Boolean = false,
         withSource: ((InputStream) -> Unit) -> Unit,
-    ): BackupCut = archiveAccess.archive { restoreCleanLocked(policy, control, allowOrganizationTrash, withSource) }
+    ): BackupCut = archiveAccess.archive {
+        restoreCleanLocked(policy, control, allowOrganizationTrash, allowDetachedHistory, withSource)
+    }
 
     private suspend fun restoreCleanLocked(
         policy: PortableBackupArchivePolicy,
         control: PortableBackupRestoreControl?,
         allowOrganizationTrash: Boolean,
+        allowDetachedHistory: Boolean,
         withSource: ((InputStream) -> Unit) -> Unit,
     ): BackupCut {
         control?.checkpoint()
         if (policy == PortableBackupArchivePolicy.ZIP64_CANDIDATE) reconcileZip64CandidatePublicationLocked()
-        if (transactions.read { backupDao.hasNonSyntheticWork() } || !noRecoverableDrafts()) {
+        if (transactions.read { backupDao.hasNonSyntheticWork() || hasDetachedHistory() } || !noRecoverableDrafts()) {
             throw BackupTargetNotEmpty()
         }
         val context = currentCoroutineContext()
@@ -1338,7 +1391,14 @@ internal class PortableBackupStore(
                     output.fd.sync()
                 }
             }
-            val cut = when (policy) {
+            val detached = if (allowDetachedHistory) {
+                PortableBackupArchive.readImportedHistoryCandidate(file, beforeStagingMedia, stageMedia)
+            } else null
+            val historyRows = detached?.history.orEmpty().map {
+                context.ensureActive()
+                BackupArchivedHistoryRow(it.importOperation.toString(), it.archiveSha256, ImportedCopyHistoryCodec.encode(it))
+            }
+            val cut = detached?.cut ?: when (policy) {
                 PortableBackupArchivePolicy.CLASSIC ->
                     PortableBackupArchive.readForRestore(file, beforeStagingMedia, stageMedia)
                 PortableBackupArchivePolicy.ZIP64_CANDIDATE -> if (allowOrganizationTrash)
@@ -1358,14 +1418,15 @@ internal class PortableBackupStore(
             // Actual writes and rollback still cover quota and concurrent allocations.
             val remaining = media.keys.sumOf { it.size.toLong() } +
                 cut.documents.sumOf { document -> document.revisions.sumOf { it.snapshot.size.toLong() } } +
-                cut.copyOperations.sumOf { OrganizationPhotoCopyIntentCodec.encode(it.intent).size.toLong() }
+                cut.copyOperations.sumOf { OrganizationPhotoCopyIntentCodec.encode(it.intent).size.toLong() } +
+                historyRows.sumOf { it.evidence.size.toLong() }
             requireBackupSpace(remaining)
             context.ensureActive()
             control?.beginPublication()
 
             try {
                 transactions.write {
-                    if (backupDao.hasNonSyntheticWork() || importedHistory?.hasHistory() == true ||
+                    if (backupDao.hasNonSyntheticWork() || hasDetachedHistory() ||
                         !noRecoverableDrafts()) throw BackupTargetNotEmpty()
                     if (journal != null) {
                         val reserved = media.keys.mapNotNull { photo ->
@@ -1444,6 +1505,10 @@ internal class PortableBackupStore(
                     for (marker in cut.organizationTrash) {
                         context.ensureActive()
                         organizationTrashDao.insert(marker)
+                    }
+                    for (history in historyRows) {
+                        context.ensureActive()
+                        checkNotNull(importedHistory).insertArchived(history)
                     }
                     if (journal != null) syncDirectory(stage)
                     context.ensureActive()

@@ -86,8 +86,8 @@ internal object PortableBackupArchive {
     private const val ORGANIZATION_TRASH_FORMAT = 4
     private const val RETIRED_COPY_TARGET_FORMAT = 5
     private const val IMPORTED_HISTORY_FORMAT = 6
-    private const val MAX_HISTORY_BUNDLES = 256
-    private const val MAX_HISTORY_BYTES = 4 * 1024 * 1024
+    internal const val MAX_HISTORY_BUNDLES = 256
+    internal const val MAX_HISTORY_BYTES = 4 * 1024 * 1024
     private const val SCOPE_FULL = 0
     private const val SCOPE_WITHOUT_TRASH = 1
     private const val MAX_COPY_INTENT_BYTES = 512 * 1024
@@ -126,18 +126,21 @@ internal object PortableBackupArchive {
 
     /** Codec-only full backup. Existing workspace publishers are not enabled for V6. */
     internal fun writeImportedHistoryCandidate(
-        output: File, backup: BackupWithImportedHistory, media: (StoredPhoto) -> ByteArray,
+        output: File, backup: BackupWithImportedHistory,
+        beforeWrite: (Long) -> Unit = {}, checkpoint: () -> Unit = {}, beforeMedia: (Long) -> Unit = {},
+        media: (StoredPhoto) -> ByteArray,
     ) = writeWithPolicy(output, backup.cut, PortableBackupArchivePolicy.ZIP64_CANDIDATE,
         media = media, allowOrganizationTrash = true, allowRetiredCopyTargets = true,
-        importedHistory = backup.history)
+        importedHistory = backup.history, beforeWrite = beforeWrite, checkpoint = checkpoint, beforeMedia = beforeMedia)
 
     internal fun readImportedHistoryCandidate(
         file: File,
+        beforeStagingMedia: (Long) -> Unit = {},
         stageMedia: (StoredPhoto, ByteArray) -> Unit = { _, _ -> },
     ): BackupWithImportedHistory {
         var history = emptyList<ImportedCopyHistoryEvidence>()
         val cut = readWithDirectoryPolicy(file, PortableBackupArchivePolicy.ZIP64_CANDIDATE,
-            stageMedia, allowOrganizationTrash = true, allowRetiredCopyTargets = true,
+            stageMedia, beforeStagingMedia, allowOrganizationTrash = true, allowRetiredCopyTargets = true,
             onImportedHistory = { history = it })
         return BackupWithImportedHistory(cut, history)
     }

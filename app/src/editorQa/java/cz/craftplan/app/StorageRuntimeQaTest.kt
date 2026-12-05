@@ -234,7 +234,7 @@ class StorageRuntimeQaTest {
             db.useWriterConnection { writer ->
                 writer.usePrepared("PRAGMA user_version") {
                     assertTrue(it.step())
-                    assertEquals(14L, it.getLong(0))
+                    assertEquals(15L, it.getLong(0))
                 }
             }
         }
@@ -782,7 +782,7 @@ class StorageRuntimeQaTest {
             db.useWriterConnection { writer ->
                 writer.usePrepared("PRAGMA user_version") {
                     assertTrue(it.step())
-                    assertEquals(14L, it.getLong(0))
+                    assertEquals(15L, it.getLong(0))
                 }
                 writer.usePrepared("PRAGMA foreign_key_check") { assertFalse(it.step()) }
             }
@@ -1255,6 +1255,66 @@ class StorageRuntimeQaTest {
                         .exceptionOrNull() is BackupImportedHistoryExportUnsupported)
                     assertFalse(hasPrivateBackupStage())
                     assertEquals(digest, sha256(archive.readBytes()))
+
+                    val portable = store.exportImportedHistoryFixture()
+                    val recovered = newBackupTarget()
+                    try {
+                        val validated = PortableBackupArchive.readImportedHistoryCandidate(portable)
+                        assertEquals(listOf(evidence), validated.history)
+                        assertTrue(validated.cut.copyOperations.isEmpty())
+                        recovered.withDatabase { destinationDb ->
+                            val (_, targetImports) = recovered.organizedImports(destinationDb)
+                            val targetStore = recovered.backupStore(destinationDb, targetImports, copyHistoryFixture = true)
+                            assertTrue(runCatching {
+                                portable.inputStream().use { targetStore.restoreZip64CleanCandidate(it) }
+                            }.exceptionOrNull() is InvalidPortableBackup)
+                            assertTrue(targetImports.list().confirmed.isEmpty())
+                            destinationDb.command("""
+                                CREATE TRIGGER reject_archived_copy_history BEFORE INSERT ON backup_archived_history
+                                BEGIN SELECT RAISE(ABORT, 'qa rejects archived history'); END
+                            """.trimIndent())
+                            val failure = runCatching {
+                                portable.inputStream().use { targetStore.restoreImportedHistoryFixture(it) }
+                            }.exceptionOrNull()
+                            assertTrue(generateSequence(failure) { it.cause }
+                                .any { it.message.orEmpty().contains("qa rejects archived history") })
+                            targetStore.reconcileZip64CandidatePublication()
+                            assertTrue(targetImports.list().confirmed.isEmpty())
+                            assertFalse(destinationDb.backupImportHistory().hasArchived())
+                            assertTrue(destinationDb.organization().nodes().isEmpty())
+                            assertEquals(0, recovered.backupDirectoryForTest().list().orEmpty().count { it.startsWith("photo-") })
+                            destinationDb.command("DROP TRIGGER reject_archived_copy_history")
+                            portable.inputStream().use { targetStore.restoreImportedHistoryFixture(it) }
+                        }
+                        recovered.withDatabase { destinationDb ->
+                            val (targetOrganization, targetImports) = recovered.organizedImports(destinationDb)
+                            val targetStore = recovered.backupStore(destinationDb, targetImports, copyHistoryFixture = true)
+                            assertEquals(setOf(existing, copied, mappedSource), targetImports.list().confirmed.toSet())
+                            assertEquals(audit.localDestinationId, targetOrganization.placement(copied))
+                            for (id in listOf(existing, copied, mappedSource)) {
+                                val expected = imports.open(id)
+                                val actual = targetImports.open(id)
+                                assertArrayEquals(expected.photoBytes, actual.photoBytes)
+                                assertEquals(expected.version, actual.version)
+                                assertEquals(expected.snapshot.dimensions.single().measurement,
+                                    actual.snapshot.dimensions.single().measurement)
+                            }
+                            assertEquals(evidence, ImportedCopyHistoryCodec.decode(
+                                checkNotNull(destinationDb.backupImportHistory().archivedEvidence(operation.toString())),
+                                operation, digest))
+                            assertFalse(destinationDb.backupImportHistory().hasHistory())
+                            assertNull(targetStore.findZip64CopyReceipt(operation))
+                            assertTrue(destinationDb.photoCopies().completed().isEmpty())
+                            assertFalse(destinationDb.trashPhotoRetirement().hasAnyRetirement())
+                            assertTrue(runCatching {
+                                portable.inputStream().use { targetStore.restoreImportedHistoryFixture(it) }
+                            }.exceptionOrNull() is BackupTargetNotEmpty)
+                            val second = targetStore.exportImportedHistoryFixture()
+                            try {
+                                assertEquals(listOf(evidence), PortableBackupArchive.readImportedHistoryCandidate(second).history)
+                            } finally { check(second.delete()) }
+                        }
+                    } finally { check(portable.delete()) }
                 }
             } finally { check(archive.delete()) }
         }
@@ -1471,7 +1531,7 @@ class StorageRuntimeQaTest {
             db.useWriterConnection { writer ->
                 writer.usePrepared("PRAGMA user_version") {
                     assertTrue(it.step())
-                    assertEquals(14L, it.getLong(0))
+                    assertEquals(15L, it.getLong(0))
                 }
                 writer.usePrepared("PRAGMA foreign_key_check") { assertFalse(it.step()) }
             }
@@ -1736,7 +1796,7 @@ class StorageRuntimeQaTest {
                 db.useWriterConnection { writer ->
                     writer.usePrepared("PRAGMA user_version") {
                         assertTrue(it.step())
-                        assertEquals(14L, it.getLong(0))
+                        assertEquals(15L, it.getLong(0))
                     }
                     writer.usePrepared("PRAGMA foreign_key_check") { assertFalse(it.step()) }
                 }
