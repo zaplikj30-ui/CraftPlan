@@ -44,3 +44,11 @@
 - **Vratný Koš zakázek:** vytvořen čistě zkušební zákazník TEST-M2-1269 a prázdná zakázka TEST-KOS-1269, přesunuta do Koše, po návratu obnovena zpět pod stejného zákazníka a otevřena. Žádný trvalý výmaz a šest ostatních fotek zůstalo. Zkušební položky jsou v aplikaci záměrně ponechané.
 - **Sdílení ZIP:** vytvořena zkušební záloha, otevřena skutečná systémová nabídka Androidu a zrušena bez výběru příjemce. Přenos do konkrétní služby ani sdílení velkého archivu v této verzi netestováno.
 - Pouze tablet, telefon a veřejné vydání mimo rozsah. Zkouška nezavírá nepokryté prohlížení bez nechtěných úprav, scénáře chybějících médií/plného disku ve finálním toku a další skutečně otevřené položky plánu.
+
+
+## Běžný CraftPlan 1270 na fyzickém tabletu
+
+**PASS, 6. 12. 2026, pouze SM-X936B, profil 0.** [Jediný schválený podpis 47582613579](https://github.com/zaplikj30-ui/CraftPlan/actions/runs/47582613579), zdroj `768051bfb8e9d070e704de075b627d8024f81eb5`. Strict sestavení, lintVital, kontrola podpisu a identity proti M1 1266 a výslovná kontrola verze 1270 prošly. Přenesl se jediný šifrovaný artefakt, SHA-256 archivu `dcebeca665fb0e3e8edf82ad772eea1d6c363db37251f2661db2c56704355f1f`. APK po rozšifrování a přímo v tabletu mělo shodný SHA-256 `3faddec2109175bdb8d3b0a24b2171d52350bfab66a3c050527fa353717686a0`.
+- Aktualizace původní aplikace `cz.craftplan.app` z 1269 na 1270 bez odinstalace a mazání dat. Datum první instalace `2026-12-04 13:49:32` zůstalo stejné.
+- V přehledu před i po aktualizaci šest původních zkušebních fotek. Podržení jedné fotky a ⋮ → **Prohlédnout fotografii** načetlo náhled bez úprav; krátké klepnutí otevřelo editor se stavem **ULOŽENO**. Po návratu bylo stále všech šest položek. Výstup `TABLET_1270_PREVIEW_AND_EDITOR_VERIFIED_PHOTOS_6_BEFORE_AFTER`.
+- Zkoušky chyb včetně dočasně chybějícího vlastního média a simulovaného nedostatku místa proběhly předem v oddělené testovací aplikaci, [ověření 5/5](https://github.com/zaplikj30-ui/CraftPlan/commit/2e1e2c6eb85e68ce6195aff5b7b4c2ddee0e7359). V běžném APK se tyto chyby záměrně nevyvolávaly. Telefon, veřejné vydání a změny hlavní větve nebyly provedeny.

@@ -2,6 +2,8 @@
 
 ## Aktuální stav a další krok
 
+**Tablet 1270: interní aktualizace prošla.** [Podepsaná instalace, šest původních fotografií a ověření obou způsobů otevření](docs/QA_M2_TABLET_UPGRADE_1267.md#běžný-craftplan-1270-na-fyzickém-tabletu). Podržení jedné fotografie → ⋮ → Prohlédnout fotografii; klepnutí stále otevře editor. Telefon a veřejné vydání mimo rozsah.
+
 ### M2: náhled fotografie bez úprav a chybějící médium
 
 Krátký dotyk stále otevírá editor. Pro samotnou fotku bez kót a bez úprav podrž jednu fotografii a zvol ⋮ → **Prohlédnout fotografii**. Náhled čte ověřené médium z interního úložiště, nepoužívá zmenšeninu z cache a neotevírá editor, nepotvrzuje import ani nezapisuje revizi. Obrázek pro toto zobrazení má maximální delší stranu 1600 px. Chybějící, nečitelný nebo neodpovídající soubor zobrazí hlášku, neodstraní položku ani kóty.
