@@ -22,9 +22,14 @@ internal fun Context.standardBackupTrialEnabled(): Boolean =
     BuildConfig.DEBUG && BuildConfig.ENABLE_STANDARD_BACKUP_QA && !BuildConfig.ENABLE_STRESS_TOOLS &&
         packageName == "cz.craftplan.app.m2standardqa"
 
+internal fun Context.isolatedM1M2UpgradeRehearsalEnabled(): Boolean =
+    BuildConfig.DEBUG && BuildConfig.ENABLE_M1_M2_UPGRADE_QA && !BuildConfig.ENABLE_STRESS_TOOLS &&
+        packageName == "cz.craftplan.app.m1m2upgradeqa"
+
 internal fun Context.isolatedM2StartupQaEnabled(): Boolean =
     BuildConfig.DEBUG && BuildConfig.ENABLE_M2_STARTUP_QA && !BuildConfig.ENABLE_STRESS_TOOLS &&
-        packageName == "cz.craftplan.app.m2startupqa"
+        (packageName == "cz.craftplan.app.m2startupqa" ||
+            isolatedM1M2UpgradeRehearsalEnabled())
 
 internal fun Context.isolatedM2BackupCandidateQaEnabled(): Boolean =
     isolatedM2StartupQaEnabled() && BuildConfig.ENABLE_M2_BACKUP_CANDIDATE_QA
