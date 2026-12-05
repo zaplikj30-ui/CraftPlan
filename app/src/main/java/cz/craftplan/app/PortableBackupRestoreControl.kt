@@ -1,5 +1,6 @@
 package cz.craftplan.app
 
+import java.io.FilterInputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
@@ -8,7 +9,10 @@ import kotlinx.coroutines.flow.asStateFlow
 
 internal class BackupArchiveTooLarge : IOException("Archive exceeds the configured byte limit")
 
-/** Observe available space at most once per 8 MiB received. The safety margin
+/** Optional descriptor size. Unknown or changing streams still use rolling checks. */
+internal class PortableBackupSizedSource(source: InputStream, val knownBytes: Long?) : FilterInputStream(source)
+
+/** After the initial known-size check, observe available space once per receiving window. The safety margin
  * is not a reservation: the local write can still fail if space changes. */
 internal fun receivePortableBackup(
     source: InputStream,
@@ -16,10 +20,17 @@ internal fun receivePortableBackup(
     maxBytes: Long,
     availableBytes: () -> Long,
     checkpoint: () -> Unit = {},
+    knownBytes: Long? = (source as? PortableBackupSizedSource)?.knownBytes,
     received: (Long) -> Unit = {},
 ) {
     val window = 8L * 1024 * 1024
     val reserve = 16L * 1024 * 1024
+    checkpoint()
+    if (knownBytes != null) {
+        if (knownBytes > maxBytes) throw BackupArchiveTooLarge()
+        val available = availableBytes()
+        if (available < reserve || knownBytes > available - reserve) throw PhotoSpaceUnavailable()
+    }
     val buffer = ByteArray(64 * 1024)
     var total = 0L
     var through = 0L

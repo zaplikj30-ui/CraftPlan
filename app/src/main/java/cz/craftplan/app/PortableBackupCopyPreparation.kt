@@ -138,10 +138,12 @@ internal class PortableBackupPreparedCopy private constructor(
             val archiveHash = MessageDigest.getInstance("SHA-256")
             var retained = false
             try {
-                DigestInputStream(openSource(), archiveHash).use { source ->
+                openSource().use { input ->
+                    val source = DigestInputStream(input, archiveHash)
                     FileOutputStream(zip).use { output ->
                         receivePortableBackup(source, output, PortableBackupArchivePolicy.ZIP64_CANDIDATE.maxBytes,
-                            availableBytes, ::checkActive) { control?.reportReceived(it) }
+                            availableBytes, ::checkActive, knownBytes = (input as? PortableBackupSizedSource)?.knownBytes
+                        ) { control?.reportReceived(it) }
                     }
                 }
                 control?.beginValidation()

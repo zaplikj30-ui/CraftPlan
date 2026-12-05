@@ -4,6 +4,16 @@
 
 **[Mapa závazků a dalších kroků M2–M5](docs/CRAFTPLAN_MAPA_ZAVAZKU.md)** propojuje hlavní plán, katalog požadavků, schválené UX a skutečné ověření. Je to rozcestník, nikoli nový rozsah vývoje.
 
+### M2: známá velikost ZIP se ověřuje před čtením
+
+Čistá obnova i příprava importu jako kopie z výběru Androidu teď používají délku ze stejného otevřeného deskriptoru, nikoli údaj z dalšího dotazu na poskytovatele. Známý příliš velký archiv nebo nedostatek místa odmítnou před čtením prvního bajtu. Neznámá délka je přípustná. Android zachová hranice výřezu souboru; skutečné bajty dál podléhají limitům, průběžné kontrole místa i původní validaci archivu. Nejde o rezervaci místa. Krok nemění formát ani hranici nevratného zápisu.
+
+**PASS 5. 12. 2026: 80/80 cílených strict offline JVM testů bez přeskočení**, z toho 7 testů příjmu. Nové scénáře: limit a nedostatek místa odmítnuty ještě před prvním čtením, nesprávná známá velikost neobchází skutečný limit, již zrušená operace nečte.
+
+**PASS na SM-X936B:** 1/1 test Androidu v oddělené `m2standardqa` (0,004 s). `PortableBackupReceiveAndroidQaTest#boundedFileSliceAndUnknownLengthPipeKeepTheirAndroidSemantics` ověřil skutečný soubor, přesný výřez, odmítnutí nedostatku místa bez posunutí zdroje a přesné bajty z roury s neznámou délkou. Test nepoužíval systémový výběr souboru, skutečný plný disk ani trvale zaseklý zdroj. Otisk APK `b6d73b4d0da4f212a38afc472549bdc2bfc99a818b5d78da80fe886b9112ea85`; běžný CraftPlan a samostatný zátěžový balíček mají nezměněné otisky.
+
+**Stále otevřeno:** toto samo nepřeruší volání poskytovatele, který nikdy nevrátí řízení z otevření nebo čtení. Android [CancellationSignal při otevření](https://developer.android.com/reference/android/content/ContentResolver#openAssetFileDescriptor(android.net.Uri,%20java.lang.String,%20android.os.CancellationSignal)) není zárukou pro neodpovídajícího poskytovatele ani pro následné blokující čtení. Další krok je oddělit zrušitelný příjem od zápisu pracovního prostoru s omezením počtu nedokončených příjmů a ověřit, že zpožděný zdroj po zrušení nemůže nic zapsat do pracovního prostoru. Běžnou verzi nezapínat.
+
 ### M2: Koš neuklidí fotku, kterou má otevřenou jiné okno
 
 **PASS 5. 12. 2026: 5/5 cílených JVM testů, potvrzená regrese před opravou a 1/1 Android test po opravě na SM-X936B (0,278 s).** Obě verze testoval stejný runner nad novou syntetickou databází a dvěma skutečnými ViewModely se sdíleným úložištěm a vypnutým Košem zakázek. Na zdroji `38ea046` Koš přijal přesun, i když byl editor aktivní (0,121 s, očekávaný FAIL). S opravou přesun odmítl bez změny uložené fotky. Po zavření editoru šla fotka přesunout a vrátit s původní revizí, bajty i přesnou kótou. První běh staršího runneru skončil při čekání na změnu stavu bez vykreslené obrazovky; důkaz tvoří až srovnání stejného upraveného testu na obou APK, ne tento timeout.

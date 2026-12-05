@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
+import android.content.res.AssetFileDescriptor
 import android.net.Uri
 import android.os.StatFs
 import android.provider.DocumentsContract
@@ -72,8 +73,7 @@ internal class PortableBackupAndroidDocuments(private val context: Context) {
         check(context.portableBackupTrialEnabled())
         requireSafDocument(selectedDocument)
         return store.prepareZip64CopyCandidate(control) {
-            resolver.openInputStream(selectedDocument)
-                ?: throw IOException("The selected document is not readable")
+            openSelectedArchive(selectedDocument)
         }
     }
 
@@ -82,9 +82,14 @@ internal class PortableBackupAndroidDocuments(private val context: Context) {
     ): BackupCut = withContext(Dispatchers.IO) {
         requireSafDocument(selectedDocument)
         restore {
-            resolver.openInputStream(selectedDocument)
-                ?: throw IOException("The selected document is not readable")
+            openSelectedArchive(selectedDocument)
         }
+    }
+
+    private fun openSelectedArchive(document: Uri): PortableBackupSizedSource {
+        val asset = resolver.openAssetFileDescriptor(document, "r")
+            ?: throw IOException("The selected document is not readable")
+        return asset.openPortableBackupSource()
     }
 
     /** Caller shows the returned chooser only after the user chose Share.
@@ -110,5 +115,18 @@ internal class PortableBackupAndroidDocuments(private val context: Context) {
 
     companion object {
         const val ZIP_MIME_TYPE = "application/zip"
+    }
+}
+
+/** Android owns the stream's slice boundaries and the stream owns the descriptor. */
+internal fun AssetFileDescriptor.openPortableBackupSource(): PortableBackupSizedSource {
+    try {
+        // Slice length or stat size of a whole file, not a separate provider
+        // metadata query. Pipes and sources without a size retain rolling checks.
+        val size = length.takeIf { it >= 0L }
+        return PortableBackupSizedSource(createInputStream(), size)
+    } catch (failure: Throwable) {
+        try { close() } catch (closeFailure: IOException) { failure.addSuppressed(closeFailure) }
+        throw failure
     }
 }

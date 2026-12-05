@@ -51,4 +51,55 @@ class PortableBackupReceiveTest {
         assertTrue(failure is java.io.IOException)
         assertEquals(0, received.size())
     }
+
+    @Test
+    fun rejectsKnownOversizeBeforeReadingWritingOrCheckingFreeSpace() {
+        val target = ByteArrayOutputStream()
+        val failure = runCatching {
+            receivePortableBackup(PortableBackupSizedSource(unreadable(), 65L), target, 64L,
+                { error("Size violation takes priority") })
+        }.exceptionOrNull()
+        assertTrue(failure is BackupArchiveTooLarge)
+        assertEquals(0, target.size())
+    }
+
+    @Test
+    fun rejectsKnownInsufficientCapacityBeforeReadingOrWriting() {
+        val target = ByteArrayOutputStream()
+        val failure = runCatching {
+            receivePortableBackup(PortableBackupSizedSource(unreadable(), 64L), target, 64L,
+                { 16L * 1024 * 1024 + 63L })
+        }.exceptionOrNull()
+        assertTrue(failure is PhotoSpaceUnavailable)
+        assertEquals(0, target.size())
+    }
+
+    @Test
+    fun declaredLengthDoesNotReplaceRealByteAccounting() {
+        val target = ByteArrayOutputStream()
+        val source = PortableBackupSizedSource(byteArrayOf(1, 2, 3).inputStream(), 2L)
+        val failure = runCatching {
+            receivePortableBackup(source, target, 2L, { Long.MAX_VALUE })
+        }.exceptionOrNull()
+        assertTrue(failure is BackupArchiveTooLarge)
+        assertEquals(0, target.size())
+    }
+
+    @Test
+    fun cancelledSourceDoesNotStartReadingOrCheckingCapacity() {
+        val control = PortableBackupRestoreControl()
+        assertTrue(control.requestCancellation())
+        val target = ByteArrayOutputStream()
+        val failure = runCatching {
+            receivePortableBackup(PortableBackupSizedSource(unreadable(), 64L), target, 64L,
+                { error("Already cancelled") }, control::checkpoint)
+        }.exceptionOrNull()
+        assertTrue(failure is BackupRestoreCancelled)
+        assertEquals(0, target.size())
+    }
+
+    private fun unreadable() = object : InputStream() {
+        override fun read(): Int = error("Unexpected single-byte read")
+        override fun read(b: ByteArray, off: Int, len: Int): Int = error("Unexpected provider read")
+    }
 }
