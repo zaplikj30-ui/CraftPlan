@@ -903,9 +903,12 @@ class StorageRuntimeQaTest {
     @Test
     fun restoresJustBelowClassicLimitOnTablet() = wideTabletRestore(viaPicker = false, nearClassicLimit = true)
 
+    @Test
+    fun rejectsJustAboveClassicLimitOnTablet() = wideTabletRestore(viaPicker = false, aboveClassicLimit = true)
+
     private fun wideTabletRestore(
         viaPicker: Boolean, saveViaPicker: Boolean = false, twentyGb: Boolean = false,
-        nearClassicLimit: Boolean = false,
+        nearClassicLimit: Boolean = false, aboveClassicLimit: Boolean = false,
     ) = isolated(allowIsolatedM2Tablet = true, timeoutMs = 900_000) {
         val args = InstrumentationRegistry.getArguments()
         check(args.getString("craftplanWideDiskQa") == "true" && context.packageName == "cz.craftplan.app.m2qa"
@@ -932,11 +935,13 @@ class StorageRuntimeQaTest {
         val hash = sha256(media)
         val gib = 1024L * 1024 * 1024
         val lower = when {
+            aboveClassicLimit -> MAX_BACKUP_FILE_BYTES
             nearClassicLimit -> MAX_BACKUP_FILE_BYTES - 32L * 1024 * 1024
             twentyGb -> 20_000_000_000L
             else -> 4 * gib
         }
         val upper = when {
+            aboveClassicLimit -> MAX_BACKUP_FILE_BYTES + 32L * 1024 * 1024
             nearClassicLimit -> MAX_BACKUP_FILE_BYTES
             twentyGb -> PortableBackupArchivePolicy.ZIP64_CANDIDATE.maxBytes
             else -> 5 * gib
@@ -964,7 +969,7 @@ class StorageRuntimeQaTest {
         else PortableBackupArchive.writeZip64Candidate(archive, cut) { media }
         val size = archive.length()
         assertTrue(size > lower && size < upper)
-        if (!nearClassicLimit) java.io.RandomAccessFile(archive, "r").use {
+        if (!nearClassicLimit && !aboveClassicLimit) java.io.RandomAccessFile(archive, "r").use {
             it.seek(size - 42)
             assertEquals(0x504b0607, it.readInt())
         }
@@ -975,6 +980,22 @@ class StorageRuntimeQaTest {
             return@isolated
         }
         val target = newBackupTarget()
+        if (aboveClassicLimit) {
+            target.withDatabase { db ->
+                val (_, imports) = target.organizedImports(db)
+                val control = PortableBackupRestoreControl()
+                val error = runCatching {
+                    target.backupStore(db, imports).restoreFromDocument(control) { archive.inputStream() }
+                }.exceptionOrNull()
+                assertTrue(error.toString(), error is BackupArchiveTooLarge)
+                assertFalse(control.progress.value.validating)
+                assertFalse(db.backupCatalog().hasNonSyntheticWork())
+                assertFalse(target.hasRestoredMedia())
+                assertTrue(target.restoreStageNames().isEmpty())
+            }
+            println("CRAFTPLAN_CLASSIC_LIMIT_REJECTED bytes=$size photos=$count")
+            return@isolated
+        }
         suspend fun restoreVia(document: android.net.Uri?): BackupCut = target.withDatabase { db ->
             val (_, imports) = target.organizedImports(db)
             assertFalse(db.backupCatalog().hasNonSyntheticWork())

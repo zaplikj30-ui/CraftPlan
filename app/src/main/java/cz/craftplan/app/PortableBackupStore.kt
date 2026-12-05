@@ -146,21 +146,16 @@ internal class PortableBackupStore(
         try {
             withSource { source ->
                 FileOutputStream(file).use { output ->
-                    val buffer = ByteArray(64 * 1024)
-                    var total = 0L
-                    while (true) {
+                    receivePortableBackup(source, output, policy.maxBytes, {
+                        StatFs(stage.absolutePath).availableBytes
+                    }, {
                         context.ensureActive()
                         control?.checkpoint()
-                        val n = source.read(buffer)
-                        control?.checkpoint()
-                        if (n < 0) break
-                        if (n.toLong() > policy.maxBytes - total) throw InvalidPortableBackup("Archive size limit")
-                        total += n
-                        output.write(buffer, 0, n)
-                    }
+                    }) { control?.reportReceived(it) }
                     output.fd.sync()
                 }
             }
+            control?.beginValidation()
             val beforeStagingMedia: (Long) -> Unit = {
                 context.ensureActive()
                 control?.checkpoint()

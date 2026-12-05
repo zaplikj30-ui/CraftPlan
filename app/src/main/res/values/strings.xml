@@ -427,6 +427,10 @@
     <string name="backup_workspace_busy">Dokonči práci s právě otevřenou fotografií.</string>
     <string name="backup_working_prepare">Vytvářím a ověřuji zálohu…</string>
     <string name="backup_working_save">Předávám a ověřuji ZIP…</string>
+    <string name="backup_restore_receiving">Načítám soubor zálohy…</string>
+    <string name="backup_restore_received">Načteno %1$d MiB</string>
+    <string name="backup_restore_verifying">Ověřuji zálohu a připravuji fotografie…</string>
+    <string name="backup_archive_too_large">Soubor zálohy překračuje limit této verze CraftPlanu.</string>
     <string name="backup_working_restore">Připravuji a ověřuji zálohu…</string>
     <string name="backup_cancel_restore">Zrušit obnovu</string>
     <string name="backup_restore_stopping">Zastavuji obnovu…</string>

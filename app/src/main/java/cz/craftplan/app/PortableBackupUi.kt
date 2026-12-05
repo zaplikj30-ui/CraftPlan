@@ -163,11 +163,16 @@ internal class PortableBackupUiState(
                     is BackupTargetNotEmpty -> R.string.backup_target_not_empty
                     is BackupSourceNeedsReview -> R.string.backup_pending_photos
                     is BackupPublicationUncertain -> R.string.backup_restore_uncertain
+                    is BackupArchiveTooLarge -> R.string.backup_archive_too_large
                     is InvalidPortableBackup, is ImportValidationFailure -> R.string.backup_archive_invalid
                     is BackupHandoffUnverified -> R.string.backup_copy_unverified
                     is PhotoSpaceUnavailable -> R.string.backup_no_space
-                    else -> if (working == R.string.backup_working_save) R.string.backup_copy_unverified
-                        else R.string.backup_operation_failed
+                    else -> when {
+                        storageFailureCode(error, StoragePhase.IMPORT_STAGE).endsWith(" / NO_SPACE") ->
+                            R.string.backup_no_space
+                        working == R.string.backup_working_save -> R.string.backup_copy_unverified
+                        else -> R.string.backup_operation_failed
+                    }
                 }
             } finally {
                 restoreControl = null
@@ -202,9 +207,12 @@ internal fun PortableBackupDialog(state: PortableBackupUiState, onDismiss: () ->
         if (state.dismiss()) onDismiss()
     }
     val phase = state.restoreControl?.phase?.collectAsState()?.value
+    val progress = state.restoreControl?.progress?.collectAsState()?.value
     val currentNotice = when (phase) {
         PortableBackupRestoreControl.Phase.FINALIZING -> R.string.backup_restore_finalizing
         PortableBackupRestoreControl.Phase.STOPPING -> R.string.backup_restore_stopping
+        PortableBackupRestoreControl.Phase.PREPARING -> if (progress?.validating == true)
+            R.string.backup_restore_verifying else R.string.backup_restore_receiving
         else -> state.notice
     }
     val interactive = !state.busy && !state.pickerOpen && candidate == null
@@ -239,6 +247,10 @@ internal fun PortableBackupDialog(state: PortableBackupUiState, onDismiss: () ->
                     }
                 }, enabled = interactive) { Text(stringResource(R.string.backup_restore)) }
                 currentNotice?.let { Text(stringResource(it)) }
+                if (phase == PortableBackupRestoreControl.Phase.PREPARING && progress?.validating == false &&
+                    progress.receivedMiB > 0) {
+                    Text(stringResource(R.string.backup_restore_received, progress.receivedMiB))
+                }
                 if (phase == PortableBackupRestoreControl.Phase.PREPARING) {
                     TextButton(onClick = state::cancelRestore) { Text(stringResource(R.string.backup_cancel_restore)) }
                 }

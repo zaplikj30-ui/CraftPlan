@@ -25,7 +25,10 @@ class PortableBackupCancelUiQaTest {
     @Test
     fun publicationShowsFinalizingAndHidesCancel() = verify(finalizing = true)
 
-    private fun verify(finalizing: Boolean) {
+    @Test
+    fun restoreProgressAndLowSpaceAreVisible() = verify(finalizing = false, lowSpace = true)
+
+    private fun verify(finalizing: Boolean, lowSpace: Boolean = false) {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val app = instrumentation.targetContext
         val args = InstrumentationRegistry.getArguments()
@@ -42,6 +45,7 @@ class PortableBackupCancelUiQaTest {
             main {
                 state = PortableBackupUiState(app, scope, backupStore = {
                     storageCalls.incrementAndGet()
+                    if (lowSpace) throw PhotoSpaceUnavailable()
                     error("This UI fixture must never reach storage")
                 }, mayStart = { true }, pausePhotoRefresh = { release.await() }, operationEnded = {})
                 activity.setContent {
@@ -49,9 +53,9 @@ class PortableBackupCancelUiQaTest {
                 }
                 state.restoreSelected(Uri.EMPTY)
             }
-            fun find(id: Int): AccessibilityNodeInfo? {
+            fun find(id: Int, vararg format: Any): AccessibilityNodeInfo? {
                 val root = instrumentation.uiAutomation.rootInActiveWindow ?: return null
-                val label = app.getString(id)
+                val label = app.getString(id, *format)
                 val queue = ArrayDeque<AccessibilityNodeInfo>().apply { add(root) }
                 while (queue.isNotEmpty()) {
                     val node = queue.removeFirst()
@@ -71,7 +75,19 @@ class PortableBackupCancelUiQaTest {
             }
             val cancel = R.string.backup_cancel_restore
             wait("visible cancel") { find(cancel) != null }
-            if (finalizing) {
+            if (lowSpace) {
+                wait("receiving") { find(R.string.backup_restore_receiving) != null }
+                main { checkNotNull(state.restoreControl).reportReceived(12) }
+                wait("received 12 MiB") { find(R.string.backup_restore_received, 12L) != null }
+                main { checkNotNull(state.restoreControl).beginValidation() }
+                wait("validating") {
+                    find(R.string.backup_restore_verifying) != null &&
+                        find(R.string.backup_restore_received, 12L) == null
+                }
+                release.complete(Unit)
+                wait("no-space receipt") { find(R.string.backup_no_space) != null && find(cancel) == null }
+                main { assertFalse(state.busy) }
+            } else if (finalizing) {
                 main { checkNotNull(state.restoreControl).beginPublication() }
                 wait("finalizing without cancel") { find(R.string.backup_restore_finalizing) != null && find(cancel) == null }
                 main {
@@ -90,7 +106,7 @@ class PortableBackupCancelUiQaTest {
                 main { assertFalse(state.busy) }
                 assertNull(find(cancel))
             }
-            assertEquals(0, storageCalls.get())
+            assertEquals(if (lowSpace) 1 else 0, storageCalls.get())
         } finally {
             scope.cancel()
             instrumentation.runOnMainSync { activity.finish() }
