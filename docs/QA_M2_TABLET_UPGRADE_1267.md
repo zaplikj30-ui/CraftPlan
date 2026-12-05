@@ -25,3 +25,10 @@
 ### Doplňková zkouška importu přesně stejného ZIPu
 
 **PASS v oddělené `cz.craftplan.app.m2standardroundqa`, SM-X936B.** Vytvořený ZIP běžné verze 1268 (SHA výše) byl nalezen podle přesného názvu v systémovém výběru. Náhled uvedl 6 fotek, 43 revizí a žádné organizační položky ze zdroje. Po výslovném potvrzení se v testovací aplikaci, která již měla jednu vlastní fotku, objevilo 7 fotek. Po novém procesu zůstalo 7 fotek. SHA zdrojového ZIPu zůstal shodný. Ověřen je počet a výsledek importu, nikoli nová byte-for-byte kontrola všech 43 revizí; organizační vazby z tohoto ZIPu nelze vyvozovat. Starší oddělená `m2qa` s prázdným seznamem odmítla čistou obnovu jako obsazený prostor. Její data nebyla smazána, pro čistou zkoušku je potřeba nová prázdná identita.
+
+### Čistá obnova skutečné zálohy 1268 a přesné porovnání
+
+**PASS na fyzickém SM-X936B (5. 12. 2026 přibližně 22:59–23:00 UTC).** Oddělená nová instalace `cz.craftplan.app.m2clean1269qa` s prázdným prostorem. Pouze dočasná změna názvu balíčku standardní QA na dvou místech (Gradle + runtime), žádná změna skladby dat; offline strict `:app:assembleDebug` prošlo, APK SHA-256 `21152201de6276a5b1df34cbf9cd4138f54c71341dbd8786ed3d32fdc145650c`.
+- Skutečné Nastavení → Zálohování a obnova → výběr stejného ZIPu v Androidu → Obnovit zobrazilo „Záloha byla obnovena.“ Po potvrzení dokladu jsme v nové instalaci vytvořili nový ověřený ZIP se 6 fotkami.
+- Souhlasí všech 6 názvů/ID médií a jejich SHA-256; shodný je také celý binární manifest po vynechání dvou podle návrhu nových UUID archivu a snímku. Tím souhlasí i bajty všech 43 revizí, kót a jejich vazeb v tomto vzorku. Normalizovaný obsah manifestu SHA-256 `5a1381459fabbb31326d2db2cca4d288b0d09f64750108fa4fb4fbd6b7adef45`. Zkouška nezahrnovala zakázky nebo složky ve zdrojovém ZIPu, podrobnější křížový test zakázek je v mapě závazků.
+- Původní aplikace se nemazala a telefon se nepoužil. Běžný kandidát s importem kopie a vratným Košem má oddělené zapojení ve zdroji [b3c0a7b](https://github.com/zaplikj30-ui/CraftPlan/commit/b3c0a7b6732c119bfe6f1c257c84b262ee5e53ad), dosud nepodepsán a neinstalován.
