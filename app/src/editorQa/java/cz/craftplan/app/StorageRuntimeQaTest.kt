@@ -1988,6 +1988,166 @@ class StorageRuntimeQaTest {
             assertEquals(placement, organization.placement(placed))
         }
 
+    /** Run only in the isolated standard package after the three standard
+     * UI checks. Use its real filesDir/database; no application test hook. */
+    @Test
+    fun killStandardCopyAtPublicationBoundary(): Unit = runBlocking {
+        val (context, root, phase) = standardCopyRestartRoot(create = true)
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val source = Fixture(context, inst.context, File(root, "source").apply { check(mkdir()) })
+        val originalId = PhotoId(UUID.randomUUID().toString())
+        source.seedV2Photo(originalId)
+        val zip = source.withDatabase { db ->
+            val (_, imports) = source.organizedImports(db)
+            source.backupStore(db, imports).exportZip64CandidateToPrivateStage()
+        }
+        // Only the two synthetic photos seeded by the previous tablet tests may
+        // be present. Abort rather than changing a different workspace.
+        val storage = AppDocumentStorage.get(context)
+        val existing = storage.imports.list().confirmed.sortedBy { it.name }
+        check(existing.size == 2 && !storage.imports.hasBackupDrafts())
+        val originals = existing.map { id ->
+            val opened = storage.imports.open(id)
+            check(opened.photoBytes.contentEquals(source.photoBytes))
+            check(opened.snapshot.dimensions.single().measurement ==
+                snapshot("1/3 in").dimensions.single().measurement)
+            "${id.name} ${opened.version.revisionId} ${sha256(SnapshotCodec.encode(opened.snapshot))}"
+        }
+        val scratch = PortableBackupScratch.acquire(context.filesDir)
+        val journal = PortableBackupRestoreJournal(scratch.directory, ::syncPrivateDirectory,
+            PortableBackupRestoreJournal.Mode.COPY)
+        val checkpoint = PortableBackupCopyAttempt(context.filesDir, ::syncPrivateDirectory)
+        check(journal.read() == null && checkpoint.read() == null)
+        val op = UUID.randomUUID()
+        val digest = sha256(zip.readBytes())
+        val expected = if (phase == "before") PortableBackupStore.CandidatePublicationPoint.AFTER_MEDIA_RENAME
+            else PortableBackupStore.CandidatePublicationPoint.AFTER_DATABASE_COMMIT
+        val db = openDocumentDatabase(context, File(context.filesDir, "m1-documents.db"))
+        val store = PortableBackupStore(context.filesDir, ::syncPrivateDirectory,
+            { staged, final -> Os.rename(staged.absolutePath, final.absolutePath) }, RoomDocumentTransactions(db),
+            db.organization(), db.photoImports(), db.backupCatalog(), db.photoCopies(), db.photoTrash(),
+            db.backupCopyReceipts(), db.organizationTreeTrash(), { !storage.imports.hasBackupDrafts() },
+            scratchDirectory = { scratch.directory }, publicationJournalDirectory = scratch.directory,
+            allowOrganizationTrashCopy = true, allowCopyHistoryForFixture = true,
+            candidateCheckpoint = { point ->
+                if (point == expected) {
+                    val record = checkNotNull(journal.read()).media.single()
+                    check(checkpoint.read() == BackupCopyAttempt(op, digest))
+                    File(root, "expected").outputStream().use { out ->
+                        out.write((listOf(phase, android.os.Process.myPid().toString(), op.toString(),
+                            record.canonicalName) + originals).joinToString("\n").toByteArray())
+                        out.fd.sync()
+                    }
+                    syncPrivateDirectory(root)
+                    println("CRAFTPLAN_STANDARD_COPY_KILL phase=$phase pid=${android.os.Process.myPid()}")
+                    System.out.flush()
+                    android.os.Process.killProcess(android.os.Process.myPid())
+                    Thread.sleep(2_000)
+                    error("QA process did not stop at publication boundary")
+                }
+            },
+        ) { photo, bytes ->
+            previewJpeg(ImportCandidate(photo.id, photo.sha256), bytes, photo).bitmap.recycle()
+        }
+        val prepared = store.prepareZip64CopyCandidate { zip.inputStream() }
+        checkpoint.persist(BackupCopyAttempt(op, digest))
+        store.publishZip64CopyCandidate(op, prepared)
+        error("Expected process termination did not occur")
+    }
+
+    @Test
+    fun standardMainActivityRecoversCopyAfterProcessDeath(): Unit = runBlocking {
+        val (context, root, phase) = standardCopyRestartRoot(create = false)
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val lines = File(root, "expected").readLines()
+        check(lines.size == 6 && lines[0] == phase)
+        check(lines[1].toInt() != android.os.Process.myPid()) { "Verifier must be a new process" }
+        val op = UUID.fromString(lines[2])
+        val journal = PortableBackupRestoreJournal(File(context.filesDir, PortableBackupScratch.DIRECTORY_NAME),
+            ::syncPrivateDirectory, PortableBackupRestoreJournal.Mode.COPY)
+        val pending = checkNotNull(journal.read())
+        val record = pending.media.single()
+        assertEquals(lines[3], record.canonicalName)
+        val media = File(context.filesDir, record.canonicalName)
+        assertTrue(media.isFile)
+        val confirmation = PortableBackupCopyAttempt(context.filesDir, ::syncPrivateDirectory)
+        assertEquals(op, confirmation.read()?.id)
+        val committed = phase == "after"
+        // Only MainActivity is allowed to perform recovery. Hold the real
+        // scratch lease until the closed gate has been observed on screen.
+        val blocker = PortableBackupScratch.acquire(context.filesDir)
+        var leaseHeld = true
+        var activity: MainActivity? = null
+        try {
+            activity = inst.startActivitySync(android.content.Intent(context, MainActivity::class.java)
+                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+            val ui = StandardBackupRestartUi(inst.uiAutomation, context)
+            ui.await(R.string.backup_startup_failed)
+            ui.assertAbsent(R.string.organization_menu, R.string.organization_add)
+            assertEquals(pending, journal.read())
+            assertTrue(media.isFile)
+            blocker.close()
+            leaseHeld = false
+            ui.click(R.string.backup_startup_retry)
+            ui.await(R.string.organization_menu)
+            // MainActivity returned to Home before the test asks any backup
+            // API for a receipt; receipt reads can independently recover.
+            assertNull(journal.read())
+            assertEquals(committed, media.isFile)
+            val storage = AppDocumentStorage.get(context)
+            val originals = lines.drop(4).map { line ->
+                val (name, revision, digest) = line.split(' ')
+                PhotoId(name).also { id ->
+                    val reopened = storage.imports.open(id)
+                    assertEquals(revision, reopened.version.revisionId)
+                    assertEquals(digest, sha256(SnapshotCodec.encode(reopened.snapshot)))
+                }
+            }.toSet()
+            val active = storage.imports.list().confirmed.toSet()
+            assertTrue(active.containsAll(originals))
+            assertEquals(if (committed) 3 else 2, active.size)
+            val receipt = checkNotNull(storage.backup).findZip64CopyReceipt(op)
+            assertEquals(committed, receipt != null)
+            if (committed) {
+                val reopened = storage.imports.open((active - originals).single())
+                assertEquals(record.documentId, reopened.snapshot.photo.id.documentId)
+                assertEquals(record.sha256, sha256(reopened.photoBytes))
+                assertEquals(snapshot("1/3 in").dimensions.single().measurement,
+                    reopened.snapshot.dimensions.single().measurement)
+            }
+            ui.click(R.string.organization_menu)
+            ui.click(R.string.editor_settings)
+            ui.click(R.string.backup_settings)
+            if (committed) ui.await(context.getString(R.string.backup_import_copy_done, 1, 0))
+            else ui.await(R.string.backup_import_copy_not_done)
+            ui.click(R.string.backup_import_copy_acknowledge)
+            ui.await(R.string.backup_import_copy)
+            assertNull(confirmation.read())
+            assertEquals(active, storage.imports.list().confirmed.toSet())
+            println("CRAFTPLAN_STANDARD_COPY_RECOVERED phase=$phase oldPid=${lines[1]} newPid=${android.os.Process.myPid()}")
+            check(root.deleteRecursively())
+        } finally {
+            if (leaseHeld) blocker.close()
+            inst.runOnMainSync { activity?.finish() }
+        }
+    }
+
+    private fun standardCopyRestartRoot(create: Boolean): Triple<Context, File, String> {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val args = InstrumentationRegistry.getArguments()
+        check(context.portableBackupTrialEnabled() && !context.wideBackupEnabled() &&
+            !BuildConfig.ENABLE_STRESS_TOOLS && Build.MODEL == "SM-X936B" &&
+            args.getString("craftplanStandardTabletQa") == "true")
+        val phase = checkNotNull(args.getString("craftplanStandardRestartPhase"))
+        check(phase in setOf("before", "after"))
+        val nonce = checkNotNull(args.getString("craftplanStandardRestartNonce"))
+        check(nonce.matches(Regex("[a-f0-9]{32}")))
+        val root = File(context.cacheDir, "standard-copy-restart-$nonce")
+        check(if (create) root.mkdir() else root.isDirectory)
+        syncPrivateDirectory(context.cacheDir)
+        return Triple(context, root, phase)
+    }
+
     @Test
     fun v6CopyWithoutTrashFromHomeThroughSettingsAndSystemPicker() = v6BackupThroughMenu(save = false)
 
