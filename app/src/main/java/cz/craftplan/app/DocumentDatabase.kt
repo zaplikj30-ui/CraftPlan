@@ -188,7 +188,8 @@ internal interface BackupCatalogDao {
         UNION ALL SELECT 1 FROM document_revision WHERE documentId != '$SYNTHETIC_DOCUMENT_ID'
         UNION ALL SELECT 1 FROM photo_import UNION ALL SELECT 1 FROM organization_node
         UNION ALL SELECT 1 FROM photo_placement UNION ALL SELECT 1 FROM photo_copy_operation
-        UNION ALL SELECT 1 FROM photo_trash UNION ALL SELECT 1 FROM organization_tree_trash)""")
+        UNION ALL SELECT 1 FROM photo_trash UNION ALL SELECT 1 FROM organization_tree_trash
+        UNION ALL SELECT 1 FROM organization_tree_trash_restore_receipt)""")
     suspend fun hasNonSyntheticWork(): Boolean
 
     @Query("SELECT EXISTS(SELECT 1 FROM organization_tree_trash)")
@@ -249,11 +250,25 @@ internal val ORGANIZATION_TREE_TRASH_MIGRATION = object : Migration(6, 7) {
     }
 }
 
+internal val ORGANIZATION_TREE_TRASH_RECEIPT_MIGRATION = object : Migration(7, 8) {
+    override suspend fun migrate(connection: SQLiteConnection) {
+        storagePhase(StoragePhase.DB_JOURNAL_MODE) {
+            check(connection.prepare("PRAGMA journal_mode").use { it.step() && it.getText(0) == "truncate" })
+        }
+        storagePhase(StoragePhase.DB_SYNC_MODE) {
+            check(connection.prepare("PRAGMA synchronous").use { it.step() && it.getLong(0) == 2L })
+        }
+        connection.executeSQL("""CREATE TABLE `organization_tree_trash_restore_receipt` (
+            `token` TEXT NOT NULL, `rootId` TEXT NOT NULL, `originalParentId` TEXT NOT NULL,
+            `trashedAt` INTEGER NOT NULL, PRIMARY KEY(`token`))""")
+    }
+}
+
 @Database(
     entities = [DocumentHead::class, DocumentRevision::class, PhotoImportRow::class,
         OrganizationNode::class, PhotoPlacement::class, PhotoCopyOperationRow::class, PhotoCopyOriginRow::class,
-        PhotoTrashEntry::class, BackupCopyReceipt::class, OrganizationTrashMarker::class],
-    version = 7,
+        PhotoTrashEntry::class, BackupCopyReceipt::class, OrganizationTrashMarker::class, OrganizationTrashRestoreReceipt::class],
+    version = 8,
 )
 internal abstract class DocumentDatabase : RoomDatabase() {
     abstract fun documents(): DocumentDao

@@ -1,10 +1,24 @@
 package cz.craftplan.app
 
 import androidx.room3.Dao
+import androidx.room3.Entity
+import androidx.room3.PrimaryKey
 import androidx.room3.Insert
 import androidx.room3.Query
 import java.io.IOException
 import java.util.UUID
+
+/** Local confirmation of a completed restore. Portable backups carry current state, not UI receipts. */
+@Entity(tableName = "organization_tree_trash_restore_receipt")
+internal data class OrganizationTrashRestoreReceipt(
+    @PrimaryKey val token: String,
+    val rootId: String,
+    val originalParentId: String,
+    val trashedAt: Long,
+)
+
+private fun OrganizationTrashMarker.restoreReceipt() =
+    OrganizationTrashRestoreReceipt(token, rootId, originalParentId, trashedAt)
 
 @Dao
 internal interface OrganizationTreeTrashDao {
@@ -14,11 +28,18 @@ internal interface OrganizationTreeTrashDao {
     @Query("SELECT * FROM organization_tree_trash WHERE rootId = :id")
     suspend fun marker(id: String): OrganizationTrashMarker?
 
-    @Query("SELECT EXISTS(SELECT 1 FROM organization_tree_trash WHERE token = :token)")
+    @Query("""SELECT EXISTS(SELECT 1 FROM organization_tree_trash WHERE token = :token
+        UNION ALL SELECT 1 FROM organization_tree_trash_restore_receipt WHERE token = :token)""")
     suspend fun hasToken(token: String): Boolean
 
     @Insert
     suspend fun insert(marker: OrganizationTrashMarker)
+
+    @Query("SELECT * FROM organization_tree_trash_restore_receipt WHERE token = :token")
+    suspend fun restored(token: String): OrganizationTrashRestoreReceipt?
+
+    @Insert
+    suspend fun recordRestore(receipt: OrganizationTrashRestoreReceipt)
 
     @Query("DELETE FROM organization_tree_trash WHERE rootId = :id AND token = :token")
     suspend fun clear(id: String, token: String): Int
@@ -67,7 +88,7 @@ internal class OrganizationTreeTrashStore(
             val before = OrganizationTrashTree.build(nodes, existing)
             if (current == marker) return@write // Repeat after an uncertain ACK.
             if (current != null || before.closestTrashedRoot(marker.rootId) != null ||
-                existing.any { it.token == marker.token } || photoTrash.all().any { it.token == marker.token }) {
+                markers.hasToken(marker.token) || photoTrash.all().any { it.token == marker.token }) {
                 throw OrganizationTreeTrashConflict()
             }
             if (copies.hasPending() || !noRecoverableDrafts()) throw OrganizationTreeTrashConflict()
@@ -82,8 +103,18 @@ internal class OrganizationTreeTrashStore(
         return marker
     }
 
+    /** Repeating a confirmed token only acknowledges the earlier operation.
+     * Always refresh the current view separately: the root may have gone to Trash again. */
     suspend fun restore(expected: OrganizationTrashMarker) {
+        val receipt = expected.restoreReceipt()
         transactions.write {
+            val prior = markers.restored(receipt.token)
+            if (prior != null) {
+                if (prior != receipt || markers.marker(expected.rootId)?.token == receipt.token) {
+                    throw OrganizationTreeTrashConflict()
+                }
+                return@write
+            }
             if (copies.hasPending() || !noRecoverableDrafts() || markers.marker(expected.rootId) != expected) {
                 throw OrganizationTreeTrashConflict()
             }
@@ -99,10 +130,13 @@ internal class OrganizationTreeTrashStore(
             val reactivated = formerlyHidden - stillHidden
             if (organization.pendingPlacements().any { it.nodeId in reactivated }) throw OrganizationTreeTrashConflict()
             if (markers.clear(expected.rootId, expected.token) != 1) throw OrganizationTreeTrashConflict()
+            markers.recordRestore(receipt)
         }
         syncDatabaseDirectory()
         transactions.read {
-            if (markers.marker(expected.rootId) != null) throw OrganizationTreeTrashConflict()
+            if (markers.restored(receipt.token) != receipt || markers.marker(expected.rootId)?.token == receipt.token) {
+                throw OrganizationTreeTrashConflict()
+            }
         }
     }
 }

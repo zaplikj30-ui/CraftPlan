@@ -289,6 +289,10 @@ internal class PortableBackupStore(
                     if (organizationDao.nodes().any { it.id in newNodes || it.id in newTrashNodes } ||
                         trash.any { it.originalNodeId in newNodes || it.originalNodeId in newTrashNodes ||
                             it.token in newTrashTokens }) throw BackupCopyTargetChanged()
+                    for (token in newTrashTokens) {
+                        context.ensureActive()
+                        if (organizationTrashDao.hasToken(token)) throw BackupCopyTargetChanged()
+                    }
                     for (doc in cut.documents) {
                         context.ensureActive()
                         if (isCopyDocumentClaimed(doc.head.documentId)) throw BackupCopyTargetChanged()

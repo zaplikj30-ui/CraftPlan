@@ -228,7 +228,7 @@ class StorageRuntimeQaTest {
             db.useWriterConnection { writer ->
                 writer.usePrepared("PRAGMA user_version") {
                     assertTrue(it.step())
-                    assertEquals(7L, it.getLong(0))
+                    assertEquals(8L, it.getLong(0))
                 }
             }
         }
@@ -446,7 +446,7 @@ class StorageRuntimeQaTest {
             db.useWriterConnection { writer ->
                 writer.usePrepared("PRAGMA user_version") {
                     assertTrue(it.step())
-                    assertEquals(7L, it.getLong(0))
+                    assertEquals(8L, it.getLong(0))
                 }
                 writer.usePrepared("PRAGMA foreign_key_check") { assertFalse(it.step()) }
             }
@@ -909,7 +909,7 @@ class StorageRuntimeQaTest {
             db.useWriterConnection { writer ->
                 writer.usePrepared("PRAGMA user_version") {
                     assertTrue(it.step())
-                    assertEquals(7L, it.getLong(0))
+                    assertEquals(8L, it.getLong(0))
                 }
                 writer.usePrepared("PRAGMA foreign_key_check") { assertFalse(it.step()) }
             }
@@ -1098,7 +1098,7 @@ class StorageRuntimeQaTest {
                 db.useWriterConnection { writer ->
                     writer.usePrepared("PRAGMA user_version") {
                         assertTrue(it.step())
-                        assertEquals(7L, it.getLong(0))
+                        assertEquals(8L, it.getLong(0))
                     }
                     writer.usePrepared("PRAGMA foreign_key_check") { assertFalse(it.step()) }
                 }
@@ -1175,6 +1175,48 @@ class StorageRuntimeQaTest {
                 } finally { check(exported.delete()) }
             }
         }
+
+    @Test
+    fun organizationTreeTrashRestoreKeepsExactReceiptAcrossRestart() = isolated(allowIsolatedM2Tablet = true) {
+        val marker = withDatabase { db ->
+            val tx = RoomDocumentTransactions(db)
+            val (organization, imports) = organizedImports(db, guardTreeTrash = true)
+            val (_, job) = organization.createJobWithCustomer(UUID.randomUUID().toString(),
+                listOf("Cvičný", "", ""), UUID.randomUUID().toString(), "Cvičná zakázka", "", "")
+            val tree = OrganizationTreeTrashStore(tx, db.organization(), db.organizationTreeTrash(),
+                db.photoCopies(), db.photoTrash(), { !imports.hasBackupDrafts() }, { syncPrivateDirectory(dbFile.parentFile!!) })
+            val row = tree.put(job, UUID.randomUUID(), 1)
+            db.command("""
+                CREATE TRIGGER reject_qa_tree_restore BEFORE INSERT ON organization_tree_trash_restore_receipt
+                BEGIN SELECT RAISE(ABORT, 'qa rejects restore receipt'); END
+            """.trimIndent())
+            assertTrue(runCatching { tree.restore(row) }.isFailure)
+            assertEquals(row, tx.read { db.organizationTreeTrash().marker(job.id) })
+            assertNull(tx.read { db.organizationTreeTrash().restored(row.token) })
+            db.command("DROP TRIGGER reject_qa_tree_restore")
+            val lost = OrganizationTreeTrashStore(tx, db.organization(), db.organizationTreeTrash(),
+                db.photoCopies(), db.photoTrash(), { !imports.hasBackupDrafts() }, { throw IOException("qa lost restore acknowledgement") })
+            assertEquals("qa lost restore acknowledgement", runCatching { lost.restore(row) }.exceptionOrNull()?.message)
+            assertNull(tx.read { db.organizationTreeTrash().marker(job.id) })
+            row
+        }
+        withDatabase { db ->
+            val tx = RoomDocumentTransactions(db)
+            val (organization, imports) = organizedImports(db, guardTreeTrash = true)
+            val tree = OrganizationTreeTrashStore(tx, db.organization(), db.organizationTreeTrash(),
+                db.photoCopies(), db.photoTrash(), { !imports.hasBackupDrafts() }, { syncPrivateDirectory(dbFile.parentFile!!) })
+            tree.restore(marker)
+            assertTrue(runCatching { tree.restore(marker.copy(trashedAt = 3)) }.exceptionOrNull() is OrganizationTreeTrashConflict)
+            val root = organization.nodes().single { it.id == marker.rootId }
+            assertTrue(runCatching { tree.put(root, UUID.fromString(marker.token), marker.trashedAt) }
+                .exceptionOrNull() is OrganizationTreeTrashConflict)
+            val later = tree.put(root, UUID.randomUUID(), 2)
+            tree.restore(marker)
+            assertEquals(listOf(later), tree.entries())
+            tree.restore(later)
+            assertTrue(tree.entries().isEmpty())
+        }
+    }
 
     @Test
     fun organizationTreeTrashGuardsDirectReadsAndStaleWrites() = isolated(allowIsolatedM2Tablet = true) {
