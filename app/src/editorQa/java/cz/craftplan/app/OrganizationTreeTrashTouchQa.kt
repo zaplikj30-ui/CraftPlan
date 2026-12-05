@@ -14,7 +14,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 
 internal fun exerciseTreeTrashUserControls(
     context: Context, storage: DocumentStorage, customer: OrganizationNode,
-    first: OrganizationNode, second: OrganizationNode, protectedPhoto: PhotoId,
+    first: OrganizationNode, second: OrganizationNode, protectedPhoto: PhotoId, previewMixed: Boolean = false,
 ) {
     val inst = InstrumentationRegistry.getInstrumentation()
     val app = context.applicationContext as Application
@@ -139,6 +139,24 @@ internal fun exerciseTreeTrashUserControls(
         wait("named first branch in the common Trash") { find(label) != null }
         wait("original location shown") {
             find(app.getString(R.string.organization_trash_original_path, checkNotNull(customer.name))) != null
+        }
+        if (previewMixed) {
+            click(app.getString(R.string.organization_trash_choose_named, label))
+            click(app.getString(R.string.organization_trash_photo, 1))
+            clickLabel(R.string.organization_trash_open_purge_preview)
+            wait("read-only warning and exact mixed selection") {
+                find(app.getString(R.string.organization_trash_purge_preview_warning)) != null &&
+                    find(app.getString(R.string.organization_trash_purge_preview_counts, 1, 2)) != null
+            }
+            clickLabel(R.string.organization_trash_purge_back)
+            wait("original branch remains in Trash after preview") {
+                find(label) != null && find("✓  " + app.getString(R.string.organization_trash_photo, 1)) != null
+            }
+            clickLabel(R.string.organization_trash_restore_selected_photos)
+            wait("bulk photo undo leaves the selected job in Trash") {
+                find(label) != null && find("✓  " + app.getString(R.string.organization_trash_photo, 1)) == null &&
+                    find(app.getString(R.string.organization_trash_restored)) != null
+            }
         }
         // Find the semantic action attached to this exact branch, not the
         // bulk photo button or the adjacent branch's identical visible text.

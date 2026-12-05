@@ -2,12 +2,14 @@ package cz.craftplan.app
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -17,6 +19,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -36,6 +39,7 @@ internal fun OrganizationTrashDialog(
     onClose: () -> Unit,
     treeItems: List<OrganizationTreeTrashItem> = emptyList(),
     onRestoreTree: (OrganizationTrashMarker) -> Unit = {},
+    onPurgePreview: ((TrashPurgeSelection, (TrashPurgeConfirmationPreview) -> Unit) -> Unit)? = null,
 ) {
     val entries = remember(snapshot.trashEntries) { snapshot.trashEntries.filterNot { it.restoredToRecovery } }
     // Store the exact trash records, not just photo IDs: an old selection
@@ -43,6 +47,19 @@ internal fun OrganizationTrashDialog(
     var selected by remember { mutableStateOf(emptySet<PhotoTrashEntry>()) }
     val valid = remember(entries, selected) { entries.filter { it in selected } }
     LaunchedEffect(entries) { selected = selected.intersect(entries.toSet()) }
+    val branchMarkers = remember(treeItems) { treeItems.map { it.marker } }
+    var selectedBranches by remember { mutableStateOf(emptySet<OrganizationTrashMarker>()) }
+    val validBranches = remember(branchMarkers, selectedBranches) { branchMarkers.filter { it in selectedBranches } }
+    LaunchedEffect(branchMarkers) { selectedBranches = selectedBranches.intersect(branchMarkers.toSet()) }
+    val selection = TrashPurgeSelection(valid, validBranches)
+    // On any rotation or changed marker rebuild the preview, never retain an
+    // old confirmation through state restoration or selection changes.
+    var preview by remember(selection, entries, treeItems) { mutableStateOf<TrashPurgeConfirmationPreview?>(null) }
+    preview?.let { result ->
+        OrganizationTrashPurgePreviewDialog(result, thumbnails,
+            entries.mapIndexed { index, photo -> photo.photoId to index + 1 }.toMap()) { preview = null }
+        return
+    }
     AlertDialog(
         onDismissRequest = { if (!busy) onClose() },
         title = { Text(stringResource(R.string.organization_trash)) },
@@ -57,8 +74,14 @@ internal fun OrganizationTrashDialog(
                 }
                 if (entries.isEmpty() && treeItems.isEmpty()) Text(stringResource(R.string.organization_trash_empty))
                 else {
-                    if (entries.isNotEmpty()) TextButton(
-                        onClick = { selected = entries.toSet() }, enabled = !busy && valid.size < entries.size) {
+                    if (entries.isNotEmpty() || (onPurgePreview != null && branchMarkers.isNotEmpty())) TextButton(
+                        onClick = {
+                            selected = entries.toSet()
+                            if (onPurgePreview != null) selectedBranches = branchMarkers.toSet()
+                        },
+                        enabled = !busy && (valid.size < entries.size ||
+                            onPurgePreview != null && validBranches.size < branchMarkers.size),
+                    ) {
                         Text(stringResource(R.string.organization_select_all))
                     }
                     LazyColumn(Modifier.heightIn(max = 300.dp)) {
@@ -67,7 +90,17 @@ internal fun OrganizationTrashDialog(
                                 val type = stringResource(if (item.root.kind == OrganizationKind.JOB)
                                     R.string.organization_trash_type_job else R.string.organization_trash_type_folder)
                                 val label = stringResource(R.string.organization_trash_branch_label, type, nodeLabel(item.root))
-                                Text(label)
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    if (onPurgePreview != null) {
+                                        val selectLabel = stringResource(R.string.organization_trash_choose_named, label)
+                                        Checkbox(checked = item.marker in validBranches, enabled = !busy,
+                                            onCheckedChange = { checked ->
+                                                selectedBranches = if (checked) selectedBranches + item.marker
+                                                    else selectedBranches - item.marker
+                                            }, modifier = Modifier.semantics { contentDescription = selectLabel })
+                                    }
+                                    Text(label)
+                                }
                                 val path = item.originalParents.map { nodeLabel(it) }.joinToString(" / ")
                                 Text(stringResource(R.string.organization_trash_original_path,
                                     if (item.pathTruncated) "… / $path" else path))
@@ -91,11 +124,18 @@ internal fun OrganizationTrashDialog(
                         }
                     }
                 }
+                if (validBranches.isNotEmpty()) Text(stringResource(R.string.organization_trash_branch_restore_hint))
+                if (onPurgePreview != null && (valid.isNotEmpty() || validBranches.isNotEmpty())) {
+                    TextButton(onClick = { onPurgePreview(selection) { preview = it } }, enabled = !busy) {
+                        Text(stringResource(R.string.organization_trash_open_purge_preview))
+                    }
+                }
             }
         },
         confirmButton = {
             Button(onClick = { onRestore(valid) }, enabled = !busy && mayRestore && valid.isNotEmpty()) {
-                Text(stringResource(R.string.organization_trash_restore))
+                Text(stringResource(if (onPurgePreview == null) R.string.organization_trash_restore
+                    else R.string.organization_trash_restore_selected_photos))
             }
         },
         dismissButton = {

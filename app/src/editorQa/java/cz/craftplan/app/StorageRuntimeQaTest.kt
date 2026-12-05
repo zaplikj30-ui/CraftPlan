@@ -1197,10 +1197,19 @@ class StorageRuntimeQaTest {
                 override fun write(id: UUID?) { token = id }
             }) { error("Tree Trash touch QA never copies photos") }
             val backup = backupStore(db, imports)
+            val standalone = imports.receiveInto(photoBytes.inputStream(), null, PhotoQuality.FULL, null).also { stage ->
+                imports.confirm(stage, StoredPhoto.synthetic.copy(id = stage.photoId, mediaId = UUID.randomUUID()))
+            }.photoId
+            trashStore(db, guardTreeTrash = true).trash(
+                mapOf(standalone to PhotoTrashLocation(null)), UUID.randomUUID(), 1)
             val storage = DocumentStorage(repository(db), imports, organization, backup, session,
                 trashStore(db, guardTreeTrash = true),
                 PortableBackupStartup { backup.reconcileZip64CandidatePublication() }, tree)
-            exerciseTreeTrashUserControls(context, storage, customer, first, second, protectedPhoto)
+            exerciseTreeTrashUserControls(context, storage, customer, first, second, protectedPhoto, previewMixed = true)
+            assertNull(db.photoTrash().find(standalone.name))
+            assertArrayEquals(photoBytes, mediaFile(checkNotNull(db.photoImports().find(standalone.name)).let {
+                SnapshotCodec.decode(it.metadata).photo
+            }).readBytes())
             assertEquals(listOf(second.id), tree.entries().map { it.rootId })
             assertEquals(first.id, organization.placement(protectedPhoto))
             val restored = imports.open(protectedPhoto)

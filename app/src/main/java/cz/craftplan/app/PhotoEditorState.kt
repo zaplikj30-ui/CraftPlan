@@ -470,6 +470,38 @@ internal class PhotoEditorState(
         }
     }
 
+    fun previewOrganizationTrashPurge(
+        selection: TrashPurgeSelection, completed: (TrashPurgeConfirmationPreview) -> Unit,
+    ) {
+        fun unavailable() = TrashPurgeConfirmationPreview.Refused(TrashPurgeRefusal.WORKSPACE_BUSY)
+        if (!treeTrashEnabled || !canInteractWithOrganizationCopies() || photoListStatus != PhotoListStatus.READY) {
+            completed(unavailable())
+            return
+        }
+        organizationBusy = true
+        viewModelScope.launch {
+            val result = try {
+                withContext(Dispatchers.IO) {
+                    val permit = storage.trashEditorAccess.tryTrash() ?: return@withContext unavailable()
+                    permit.use {
+                        val backup = storage.backup ?: return@withContext unavailable()
+                        // The store checks drafts, archives and publication
+                        // journals without acquiring or changing scratch.
+                        backup.prepareTrashPurgeConfirmation(selection,
+                            TrashPurgeProtection(false, false, emptySet(), emptySet(), emptySet()))
+                    }
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                unavailable()
+            } finally {
+                organizationBusy = false
+            }
+            completed(result)
+        }
+    }
+
     fun restoreOrganizationPhotos(entries: List<PhotoTrashEntry>) {
         if (entries.isEmpty()) return
         runOrganizationTrashAction {
@@ -1463,6 +1495,9 @@ internal class PhotoEditorState(
     val organizationViewMode get() = editorPreferences.organizationViewMode
     fun chooseOrganizationViewMode(mode: OrganizationViewMode) = editorPreferences.chooseOrganizationViewMode(mode)
     val organizationThumbnails = OrganizationThumbnails { id -> storage.imports.loadOrganizationThumbnail(id) }
+    val organizationTrashThumbnails = OrganizationThumbnails { id ->
+        if (treeTrashEnabled) storage.imports.loadOrganizationTrashThumbnail(id) else null
+    }
 
     val photoQualityPreferences get() = editorPreferences.photoQualityPreferences
     var oneShotCameraQuality by mutableStateOf<PhotoQuality?>(null)

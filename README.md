@@ -4,6 +4,14 @@
 
 **[Mapa závazků a dalších kroků M2–M5](docs/CRAFTPLAN_MAPA_ZAVAZKU.md)** propojuje hlavní plán, katalog požadavků, schválené UX a skutečné ověření. Je to rozcestník, nikoli nový rozsah vývoje.
 
+### M2: smíšený výběr a náhled výmazu ve společném Koši (jen izolované QA)
+
+**PASS 5. 12. 2026: 64 cílených JVM testů bez chyb, selhání nebo přeskočení; 3/3 fyzické zkoušky na SM-X936B (7,409 s).** V dotykovém scénáři uživatel označil cvičnou zakázku a samostatnou fotografii; QA náhled správně ukázal jednu zakázku a dvě fotografie včetně obsahu zakázky. Po návratu obě označení zůstala. Hromadná obnova fotografií vrátila samostatnou fotku, zatímco označená zakázka zůstala v Koši. Samostatnou volbou se následně bezpečně vrátila i první zakázka, s původní fotkou a kótou `597 mm`; druhá zakázka zůstala v Koši. Testy pokryly také souběh otevřeného editoru, uzamčení při záloze a obnovu s Košem i jeho výslovným vynecháním.
+
+Fotografie si drží původní viditelné číslo z Koše, položky uvnitř zakázky zobrazují původní cestu. QA má vlastní čtecí náhledy pro potvrzené skryté fotografie, oddělené od galerie. Náhled se při změně sledovaného seznamu zneplatní a nepřenáší se přes otočení; není oprávněním k zápisu. Statická kontrola ověřila oddělení od běžného rozhraní, zachování akcí Obnovit a opravu kontroly označeného popisku. Uživatel v této sestavě může zkontrolovat rozsah, **nemůže zatím trvale mazat**. **NOT RUN:** další kombinace velikostí oken a nasazení do běžné verze.
+
+QA APK `816cee8b1ded79a5541e5e5f6fb79af458221bbb885831d838320e899bccdc2b`, testovací runner `eda9e9d693d4840e911b26087675a303e2030807e74108b834ca94fe8323d96c`. Běžný CraftPlan na tabletu byl ověřen beze změny. Další brána je atomické vyřazení smíšené skupiny se samostatným dokladem v téže databázové transakci, bez fyzického mazání v tomto kroku.
+
 ### M2: ochrana vyřazené fotografie při navazujícím zápisu (jen ověřená izolovaná QA)
 
 **PASS 5. 12. 2026: 105 cílených JVM testů bez chyb, selhání nebo přeskočení; 6/6 testů na fyzickém SM-X936B (3,056 s).** Test v živé Room odmítl opakovanou identitu dokumentu i samého média u otevření editoru, plného a zpracovaného importu. Galerie odmítla deterministický vyřazený cíl před uložením nové rezervace; přidaná stará rezervace nepublikovala a při stornu neotevřela ani neodstranila vyřazený soubor. Při nejasném žurnálu kopie s vyřazeným ID soubor i žurnál zůstaly. Původní záloha nešla přímo obnovit ani do prostoru, kde ze všech nesyntetických dat zůstal jen doklad o vyřazení a jeho čekající původní soubor. Aktivní cvičná fotografie se znovu otevřela s původními bajty a revizí.

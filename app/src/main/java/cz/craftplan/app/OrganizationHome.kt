@@ -252,7 +252,8 @@ internal fun OrganizationHome(
     }
 
     if (trashDialog) {
-        OrganizationTrashDialog(photos, state.organizationThumbnails,
+        OrganizationTrashDialog(photos,
+            if (state.treeTrashEnabled) state.organizationTrashThumbnails else state.organizationThumbnails,
             busy = !canNavigate || state.photoListStatus == PhotoListStatus.LOADING,
             mayRestore = trashCanMutate,
             failed = state.organizationTrashFailed,
@@ -261,6 +262,7 @@ internal fun OrganizationHome(
             onRestore = state::restoreOrganizationPhotos,
             treeItems = state.treeTrashItems,
             onRestoreTree = state::restoreOrganizationBranch,
+            onPurgePreview = if (state.treeTrashEnabled) state::previewOrganizationTrashPurge else null,
             onClose = { trashDialog = false; state.clearOrganizationTrashMessage() },
         )
     }

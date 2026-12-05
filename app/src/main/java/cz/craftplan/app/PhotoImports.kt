@@ -790,9 +790,18 @@ internal class PhotoImports(
     }
 
     /** Display derivative only. Never performs editor open/recovery or any write. */
-    suspend fun loadOrganizationThumbnail(id: PhotoId): Bitmap? {
+    suspend fun loadOrganizationThumbnail(id: PhotoId): Bitmap? =
+        loadOrganizationThumbnail(id, fromTrash = false)
+
+    /** Isolated QA presentation, never an editor open or an authority for
+     * purge. Keep its cache separate from the active-gallery derivative. */
+    suspend fun loadOrganizationTrashThumbnail(id: PhotoId): Bitmap? =
+        loadOrganizationThumbnail(id, fromTrash = true)
+
+    private suspend fun loadOrganizationThumbnail(id: PhotoId, fromTrash: Boolean): Bitmap? {
         val photo = transactions.read {
-            if (isHiddenInTransaction(id)) null else catalogPhoto(id)
+            if (isHiddenInTransaction(id) != fromTrash ||
+                fromTrash && head(id.documentId)?.revisionId == null) null else catalogPhoto(id)
         } ?: return null
         val file = File(directory, photo.mediaFileName())
         if (!Files.isRegularFile(file.toPath(), NOFOLLOW_LINKS) ||
