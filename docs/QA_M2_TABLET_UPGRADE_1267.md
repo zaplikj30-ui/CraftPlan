@@ -36,3 +36,11 @@
 ### Cílené JVM kontroly kandidáta 1269
 
 **PASS 99/99 (14 sad, 0 chyb, 0 selhání, 0 přeskočených).** Přísný offline běh `:app:testDebugUnitTest` nad aplikačním kódem kandidáta [b3c0a7b](https://github.com/zaplikj30-ui/CraftPlan/commit/b3c0a7b6732c119bfe6f1c257c84b262ee5e53ad), filtry `*PortableBackup*Test`, `*VerifiedBackupSummaryTest`, `*BackupWorkspaceWindowAdmissionTest`. Sečteno z JUnit XML jednotlivých sad. Samostatný nepodepsaný nedebugový build 1269 s oběma aktivačními volbami a lintVital také PASS, SHA-256 `3dc57871bbcc0a2371a8f245a96945765a51653a95a6e6390b2101bcfb52373e`. Unit testy ani nepodepsaný build nenahrazují instalaci a kontrolu na tabletu.
+
+## Integrované interní M2 1269 na fyzickém tabletu
+
+**PASS v rozsahu tabletové přejímky, 5.–6. 12. 2026.** [Podpis 47580243107](https://github.com/zaplikj30-ui/CraftPlan/actions/runs/47580243107), zdroj `2dd2600b7d4a30e3ad38c663063da46b6a9c31f1`. Zpětně porovnány otisky převzatého a nainstalovaného APK `c1e9819cb552ec3e385a06bab766b7bfbdb4091fc4e7e14e2872405170bb1628`. Původní `cz.craftplan.app` na SM-X936B aktualizován z 1268 na `1269 / 0.2.0-test-internal-m2` bez odinstalace a vymazání dat. Datum první instalace v uživateli 0 zůstalo stejné; šest zkušebních fotek zůstalo v přehledu.
+- **Import jako kopie:** skutečný systémový výběr stejného ověřeného cvičného ZIP zobrazil přesně 6 fotek, 43 revizí, 0 nových organizačních položek. Náhled byl zrušen bez zápisu; šest původních fotek zůstalo. Dokončený zápis stejného archivu a jeho restart už prošel odděleně výše.
+- **Vratný Koš zakázek:** vytvořen čistě zkušební zákazník TEST-M2-1269 a prázdná zakázka TEST-KOS-1269, přesunuta do Koše, po návratu obnovena zpět pod stejného zákazníka a otevřena. Žádný trvalý výmaz a šest ostatních fotek zůstalo. Zkušební položky jsou v aplikaci záměrně ponechané.
+- **Sdílení ZIP:** vytvořena zkušební záloha, otevřena skutečná systémová nabídka Androidu a zrušena bez výběru příjemce. Přenos do konkrétní služby ani sdílení velkého archivu v této verzi netestováno.
+- Pouze tablet, telefon a veřejné vydání mimo rozsah. Zkouška nezavírá nepokryté prohlížení bez nechtěných úprav, scénáře chybějících médií/plného disku ve finálním toku a další skutečně otevřené položky plánu.
