@@ -1499,6 +1499,53 @@ class StorageRuntimeQaTest {
         }
 
     @Test
+    fun isolatedTrashGroupCleanupRefusesMissingOrReplacedMemberBeforeAnyUnlink() =
+        isolated(allowIsolatedM2Tablet = true) {
+            val first = PhotoId(UUID.randomUUID().toString())
+            val stored = seedV2Photo(first).snapshot.photo
+            withDatabase { db ->
+                val (_, imports) = organizedImports(db, guardTreeTrash = true)
+                val stage = imports.receiveInto(photoBytes.inputStream(), null, PhotoQuality.FULL, null)
+                val second = StoredPhoto.synthetic.copy(id = stage.photoId, mediaId = UUID.randomUUID())
+                imports.confirm(stage, second)
+                val trash = trashStore(db, guardTreeTrash = true)
+                trash.trash(mapOf(first to PhotoTrashLocation(null), second.id to PhotoTrashLocation(null)),
+                    UUID.randomUUID(), 1)
+                val selected = TrashPurgeSelection(db.photoTrash().all(), emptyList())
+                val editors = TrashEditorAccess()
+                val store = backupStore(db, imports,
+                    retirementQa = TrashPhotoRetirementQa.forFixture(context, editors))
+                val prepared = store.prepareQaTrashGroupRetirement(selected, UUID.randomUUID())
+                val committed = store.commitQaTrashGroupRetirement(prepared)
+                val originals = listOf(mediaFile(stored), mediaFile(second)).sortedBy { it.name }
+                val untrusted = originals.last()
+                val saved = File(backupDirectoryForTest(), "original-for-replacement-test")
+                Files.move(untrusted.toPath(), saved.toPath())
+                assertTrue(runCatching { store.cleanupQaRetiredTrashGroup(prepared) }
+                    .exceptionOrNull() is TrashPhotoRetirementConflict)
+                assertArrayEquals(photoBytes, originals.first().readBytes())
+                untrusted.writeBytes(photoBytes)
+                assertTrue(runCatching { store.cleanupQaRetiredTrashGroup(prepared) }
+                    .exceptionOrNull() is TrashPhotoRetirementConflict)
+                assertEquals(listOf(TRASH_MEDIA_BATCH_DEFERRED, TRASH_MEDIA_BATCH_DEFERRED),
+                    db.trashPhotoRetirement().groupPhotos(prepared.operationId.toString()).map { it.cleanupPhase })
+                originals.forEach { assertArrayEquals(photoBytes, it.readBytes()) }
+                check(untrusted.delete())
+                Files.move(saved.toPath(), untrusted.toPath())
+                editors.openEditor().use {
+                    assertTrue(runCatching { store.cleanupQaRetiredTrashGroup(prepared) }
+                        .exceptionOrNull() is TrashPhotoRetirementConflict)
+                }
+                assertEquals(committed, store.cleanupQaRetiredTrashGroup(prepared))
+                assertEquals(committed, store.commitQaTrashGroupRetirement(prepared))
+                assertEquals(committed, store.cleanupQaRetiredTrashGroup(prepared))
+                assertTrue(originals.none { it.exists() })
+                assertEquals(listOf(TRASH_MEDIA_COMPLETE, TRASH_MEDIA_COMPLETE),
+                    db.trashPhotoRetirement().groupPhotos(prepared.operationId.toString()).map { it.cleanupPhase })
+            }
+        }
+
+    @Test
     fun isolatedRetiredIdentityBlocksEditorImportCopyAndBackupWithoutTouchingMedia() =
         isolated(allowIsolatedM2Tablet = true) {
             val live = PhotoId(UUID.randomUUID().toString())
@@ -3017,17 +3064,116 @@ class StorageRuntimeQaTest {
         }
     }
 
-    private fun trashMediaKillFixture(create: Boolean): Pair<Fixture, String> {
+    @Test
+    fun killIsolatedTrashGroupProducer(): Unit = runBlocking {
+        val (fixture, label) = trashMediaKillFixture(create = true, group = true)
+        val root = fixture.backupDirectoryForTest()
+        val first = PhotoId(UUID.randomUUID().toString())
+        fixture.seedV2Photo(first)
+        fixture.withDatabase { db ->
+            val (organization, imports) = fixture.organizedImports(db, guardTreeTrash = true)
+            val (_, job) = organization.createJobWithCustomer(UUID.randomUUID().toString(),
+                listOf("Cvičný", "", ""), UUID.randomUUID().toString(), "Cvičná zakázka", "", "")
+            organization.moveConfirmedPhotos(mapOf(first to null), job.id)
+            suspend fun testPhoto(): PhotoId {
+                val staged = imports.receiveInto(fixture.photoBytes.inputStream(), null, PhotoQuality.FULL, null)
+                imports.confirm(staged, StoredPhoto.synthetic.copy(id = staged.photoId, mediaId = UUID.randomUUID()))
+                return staged.photoId
+            }
+            val second = testPhoto()
+            val live = testPhoto()
+            val trash = fixture.trashStore(db, guardTreeTrash = true)
+            trash.trash(mapOf(second to PhotoTrashLocation(null)), UUID.randomUUID(), 1)
+            val selected = checkNotNull(db.photoTrash().find(second.name))
+            val tree = OrganizationTreeTrashStore(RoomDocumentTransactions(db), db.organization(),
+                db.organizationTreeTrash(), db.photoCopies(), db.photoTrash(),
+                { !imports.hasBackupDrafts() }, { syncPrivateDirectory(root) })
+            val branch = tree.put(job, UUID.randomUUID(), 2)
+            val checkpoint = File(root, "group-kill-checkpoint")
+            check(checkpoint.createNewFile())
+            fun stop(phase: String) {
+                if (phase != label) return
+                checkpoint.outputStream().use {
+                    it.write("$phase ${android.os.Process.myPid()}".toByteArray())
+                    it.fd.sync()
+                }
+                android.os.Process.killProcess(android.os.Process.myPid())
+                Thread.sleep(2_000)
+                error("Isolated group producer did not terminate")
+            }
+            val qa = TrashPhotoRetirementQa.forFixture(fixture.context, TrashEditorAccess(),
+                afterDurableCommit = { stop("before") }, afterMediaUnlink = { stop("after") })
+            val store = fixture.backupStore(db, imports, retirementQa = qa)
+            val prepared = store.prepareQaTrashGroupRetirement(
+                TrashPurgeSelection(listOf(selected), listOf(branch)), UUID.randomUUID())
+            File(root, "expected-trash-group-test").outputStream().use {
+                it.write(listOf(prepared.workspaceId, prepared.operationId.toString(), prepared.scopeSha256,
+                    selected.photoId, selected.token, selected.trashedAt.toString(), branch.rootId,
+                    checkNotNull(branch.originalParentId), branch.token, branch.trashedAt.toString(), live.name,
+                    first.name).joinToString("\n").toByteArray())
+                it.fd.sync()
+            }
+            syncPrivateDirectory(root)
+            store.commitQaTrashGroupRetirement(prepared)
+            store.cleanupQaRetiredTrashGroup(prepared)
+        }
+        error("Group producer did not reach crash checkpoint")
+    }
+
+    @Test
+    fun verifyIsolatedTrashGroupAfterKill(): Unit = runBlocking {
+        val (fixture, label) = trashMediaKillFixture(create = false, group = true)
+        val root = fixture.backupDirectoryForTest()
+        try {
+            val (written, producerPid) = File(root, "group-kill-checkpoint").readText().split(" ")
+            assertEquals(label, written)
+            val verifierPid = android.os.Process.myPid()
+            assertNotEquals(producerPid.toInt(), verifierPid)
+            val row = File(root, "expected-trash-group-test").readLines()
+            require(row.size == 12)
+            val prepared = PreparedTrashGroupRetirement(row[0], UUID.fromString(row[1]),
+                TrashPurgeSelection(listOf(PhotoTrashEntry(row[3], null, row[4], row[5].toLong(), false)),
+                    listOf(OrganizationTrashMarker(row[6], row[7], row[8], row[9].toLong()))), row[2])
+            val live = PhotoId(row[10])
+            fixture.withDatabase { db ->
+                val (_, imports) = fixture.organizedImports(db, guardTreeTrash = true)
+                val store = fixture.backupStore(db, imports,
+                    retirementQa = TrashPhotoRetirementQa.forFixture(fixture.context, TrashEditorAccess()))
+                val previous = db.trashPhotoRetirement().groupPhotos(row[1])
+                assertEquals(setOf(row[3], row[11]), previous.map { it.documentId }.toSet())
+                val priorPhase = if (label == "before") TRASH_MEDIA_BATCH_DEFERRED else TRASH_MEDIA_ARMED
+                assertTrue(previous.all { it.cleanupPhase == priorPhase })
+                val files = previous.map { File(root, it.mediaProof().canonicalName) }
+                assertEquals(if (label == "before") 2 else 1, files.count { it.isFile })
+                assertArrayEquals(fixture.photoBytes, imports.open(live).photoBytes)
+                val confirmed = store.cleanupQaRetiredTrashGroup(prepared)
+                assertEquals(confirmed, store.cleanupQaRetiredTrashGroup(prepared))
+                assertEquals(confirmed, store.commitQaTrashGroupRetirement(prepared))
+                assertTrue(db.trashPhotoRetirement().groupPhotos(row[1]).all { it.cleanupPhase == TRASH_MEDIA_COMPLETE })
+                assertTrue(files.all { Files.notExists(it.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS) })
+                assertEquals(setOf(live), imports.list().confirmed.toSet())
+                assertArrayEquals(fixture.photoBytes, imports.open(live).photoBytes)
+            }
+            InstrumentationRegistry.getInstrumentation().sendStatus(0, android.os.Bundle().apply {
+                putString("stream", "CRAFTPLAN_TRASH_GROUP_KILL_OK phase=$label producer=$producerPid verifier=$verifierPid\n")
+            })
+        } finally {
+            check(root.deleteRecursively())
+        }
+    }
+
+    private fun trashMediaKillFixture(create: Boolean, group: Boolean = false): Pair<Fixture, String> {
         val inst = InstrumentationRegistry.getInstrumentation()
         val args = InstrumentationRegistry.getArguments()
         val context = inst.targetContext
         check(BuildConfig.DEBUG && BuildConfig.ENABLE_STRESS_TOOLS && Build.MODEL == "SM-X936B" &&
             context.wideBackupEnabled() && args.getString("craftplanIsolatedTabletQa") == "true" &&
-            args.getString("craftplanTrashMediaKillQa") == "true")
+            args.getString(if (group) "craftplanTrashGroupKillQa" else "craftplanTrashMediaKillQa") == "true")
         val label = checkNotNull(args.getString("craftplanTrashPhase"))
         val nonce = checkNotNull(args.getString("craftplanTrashNonce"))
         check(label in setOf("before", "after") && nonce.matches(Regex("[0-9a-f]{32}")))
-        val root = File(context.cacheDir, "storage-qa-trash-restart-$label-$nonce")
+        val prefix = if (group) "storage-qa-trash-group-restart" else "storage-qa-trash-restart"
+        val root = File(context.cacheDir, "$prefix-$label-$nonce")
         if (create) {
             check(root.mkdir())
             syncPrivateDirectory(context.cacheDir)

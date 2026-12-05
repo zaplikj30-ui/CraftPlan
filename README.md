@@ -4,6 +4,16 @@
 
 **[Mapa závazků a dalších kroků M2–M5](docs/CRAFTPLAN_MAPA_ZAVAZKU.md)** propojuje hlavní plán, katalog požadavků, schválené UX a skutečné ověření. Je to rozcestník, nikoli nový rozsah vývoje.
 
+### M2: hromadný úklid souborů z Koše po přerušení (jen izolované QA)
+
+**PASS 5. 12. 2026: 83 cílených JVM testů bez chyb, selhání či přeskočení; 4/4 běžné testy na fyzickém SM-X936B (2,154 s) a 2/2 obnovy po skutečném přerušení testovacího procesu.** Před prvním odstraněním chybějící nebo stejně vypadající soubor s jiným fileKey zablokoval celý úklid; oba zbývající originály zůstaly. Při otevřeném editoru úklid rovněž odmítl zásah. Stejná akce po úspěchu nezpůsobila druhý výmaz.
+
+V izolovaných scénářích s vyřazenou zakázkou a samostatnou fotkou byl testovací proces ukončen před prvním unlink (PID 24749 → 24797) a po prvním ze dvou unlink, před synchronizací složky a zápisem výsledku (24839 → 24877). Nový proces správně rozlišil počáteční a rozběhnutou dávku; v obou případech odstranil pouze zbývající cvičné soubory a aktivní fotografii ověřil bajt po bajtu. Nejde o výpadek napájení.
+
+Neměnné důkazy všech členů a stav dávky se znovu čtou před odstraněním. Po potvrzeném záměru je možné ověřit částečný úklid; zůstane-li na cestě cizí soubor, ověření zastaví další výmaz. Cílená nezávislá statická kontrola odhalila odlišný typ chyby u chybějícího souboru; opraveno a na tabletu pokryto. Tato cesta předpokládá výhradní kontrolu nad soubory uvnitř privátní QA fixture. Běžný CraftPlan a jeho APK beze změny. **NOT RUN:** produkční start a obnova přerušeného potvrzení z běžného UI, dotyková akce trvalého výmazu; uživatelský náhled nadále nic nemaže.
+
+QA APK `3323bd9887fd42478c46c687619e5fe7bbb6a5d1175c8147f6ae34e677cb5195`, runner `e7bba4da4ca5c2ff75888fc56c6bd454bac3e8101c0aacc3fc90070ad7abd1ca`. Další krok je napojení přesného explicitního potvrzení v izolovaném rozhraní a bezpečné obnovení již schválené akce bez opakovaného výběru. Automatické mazání podle stáří zůstává vypnuté.
+
 ### M2: atomické vyřazení smíšené dávky z katalogu Koše (jen izolované QA)
 
 **PASS 5. 12. 2026: 83 cílených JVM testů bez chyb, selhání či přeskočení; 5/5 zkoušek na fyzickém SM-X936B (7,48 s).** Po migraci Room 10→11 ověřena společná cvičná zakázka se složkou a fotografií spolu se samostatnou fotografií. Zastaralá značka i otevřený editor zablokovaly akci. Vynucená chyba při zápisu potvrzení vrátila celý výmaz katalogu včetně revizí, značek Koše i přidělení. Po simulované ztrátě potvrzení a znovuotevření Room vrátilo opakování stejný doklad. Zvlášť vyhozená fotografie zůstala v Koši a po obnovení byla dohledatelná v Obnovené z koše. Aktivní zakázka a všechny obrazové soubory zůstaly beze změny. Prošla i prázdná složka a odmítnutí dokladu s podvrženou identitou při nezměněném počtu členů.

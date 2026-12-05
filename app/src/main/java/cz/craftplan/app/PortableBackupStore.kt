@@ -418,6 +418,134 @@ internal class PortableBackupStore(
         }
     }
 
+    /** No user entry point. Commit file ownership before arming, then sync
+     * media removals before recording completion. A failed operation may
+     * leave armed files missing, but never assumes a missing unarmed file
+     * was removed by us. */
+    internal suspend fun cleanupQaRetiredTrashGroup(
+        prepared: PreparedTrashGroupRetirement,
+    ): TrashGroupRetirementReceipt {
+        val frozen = prepared.copy(selected = prepared.selected.canonicalGroupSelection())
+        val qa = checkNotNull(trashRetirementQa).also { it.checkFixtureDirectory(directory) }
+        val room = checkNotNull(transactions as? RoomDocumentTransactions)
+        val editorPermit = qa.editors.tryTrash() ?: throw TrashPhotoRetirementConflict()
+        return editorPermit.use {
+            archiveAccess.tryMaintenance {
+                val key = frozen.operationId.toString()
+                val request = frozen.requestFingerprint()
+                val (group, armed) = room.writeTrashRetirement(directory) { (records, cut) ->
+                    val (group, members) = requireQaGroupCleanupAuthorization(frozen, request, records, cut)
+                    val phase = members.firstOrNull()?.cleanupPhase
+                    if (members.any { it.cleanupPhase != phase }) throw TrashPhotoRetirementConflict()
+                    when (phase) {
+                        null -> if (members.isEmpty()) group to members else throw TrashPhotoRetirementConflict()
+                        TRASH_MEDIA_ARMED, TRASH_MEDIA_COMPLETE -> group to members
+                        TRASH_MEDIA_BATCH_DEFERRED -> {
+                            preflightQaGroupMedia(members)
+                            group to members.map {
+                                if (records.advanceCleanup(it.operationId, TRASH_MEDIA_BATCH_DEFERRED, TRASH_MEDIA_ARMED) != 1) {
+                                    throw TrashPhotoRetirementConflict()
+                                }
+                                it.copy(cleanupPhase = TRASH_MEDIA_ARMED)
+                            }
+                        }
+                        else -> throw TrashPhotoRetirementConflict()
+                    }
+                }
+                syncDirectory(directory)
+                room.readTrashRetirement {
+                    if (groupReceipt(key) != group || groupPhotos(key) != armed) throw TrashPhotoRetirementConflict()
+                }
+                val completed = room.writeTrashRetirement(directory) { (records, cut) ->
+                    val (visible, members) = requireQaGroupCleanupAuthorization(frozen, request, records, cut)
+                    if (visible != group || members != armed) throw TrashPhotoRetirementConflict()
+                    preflightQaGroupMedia(members)
+                    for (member in members) {
+                        currentCoroutineContext().ensureActive()
+                        if (member.cleanupPhase == TRASH_MEDIA_COMPLETE) continue
+                        if (member.cleanupPhase != TRASH_MEDIA_ARMED) throw TrashPhotoRetirementConflict()
+                        val proof = member.mediaProof()
+                        val file = File(directory, proof.canonicalName)
+                        if (!Files.notExists(file.toPath(), NOFOLLOW_LINKS)) {
+                            requireExactQaTrashMedia(file, proof)
+                            Files.delete(file.toPath())
+                            qa.afterMediaUnlink()
+                        }
+                    }
+                    syncDirectory(directory)
+                    members.map {
+                        val file = File(directory, it.mediaProof().canonicalName)
+                        if (!Files.notExists(file.toPath(), NOFOLLOW_LINKS)) throw TrashPhotoRetirementConflict()
+                        if (it.cleanupPhase == TRASH_MEDIA_COMPLETE) it else {
+                            if (records.advanceCleanup(it.operationId, TRASH_MEDIA_ARMED, TRASH_MEDIA_COMPLETE) != 1) {
+                                throw TrashPhotoRetirementConflict()
+                            }
+                            it.copy(cleanupPhase = TRASH_MEDIA_COMPLETE)
+                        }
+                    }
+                }
+                syncDirectory(directory)
+                room.readTrashRetirement {
+                    if (groupReceipt(key) != group || groupPhotos(key) != completed) throw TrashPhotoRetirementConflict()
+                }
+                group
+            } ?: throw TrashPhotoRetirementConflict()
+        }
+    }
+
+    private suspend fun preflightQaGroupMedia(members: List<TrashPhotoRetirementReceipt>) {
+        for (member in members) {
+            currentCoroutineContext().ensureActive()
+            val proof = member.mediaProof()
+            val file = File(directory, proof.canonicalName)
+            val missing = Files.notExists(file.toPath(), NOFOLLOW_LINKS)
+            when (member.cleanupPhase) {
+                TRASH_MEDIA_BATCH_DEFERRED -> {
+                    if (missing) throw TrashPhotoRetirementConflict()
+                    requireExactQaTrashMedia(file, proof)
+                }
+                TRASH_MEDIA_ARMED -> if (!missing) requireExactQaTrashMedia(file, proof)
+                TRASH_MEDIA_COMPLETE -> if (!missing) throw TrashPhotoRetirementConflict()
+                else -> throw TrashPhotoRetirementConflict()
+            }
+        }
+    }
+
+    private suspend fun DocumentDao.requireQaGroupCleanupAuthorization(
+        prepared: PreparedTrashGroupRetirement, request: String,
+        records: TrashPhotoRetirementDao, cut: BackupCutDaos,
+    ): Pair<TrashGroupRetirementReceipt, List<TrashPhotoRetirementReceipt>> {
+        requireQaGroupJournalsAbsent()
+        val group = records.groupReceipt(prepared.operationId.toString()) ?: throw TrashPhotoRetirementConflict()
+        if (group.workspaceId != prepared.workspaceId || group.scopeSha256 != prepared.scopeSha256 ||
+            group.requestSha256 != request || records.workspace()?.workspaceId != prepared.workspaceId
+        ) throw TrashPhotoRetirementConflict()
+        val photos = records.requireQaGroupMemberProofs(group)
+        val nodes = records.groupNodes(group.operationId)
+        if (nodes.any { cut.organization.node(it.nodeId) != null || cut.organizationTrash.marker(it.nodeId) != null }) {
+            throw TrashPhotoRetirementConflict()
+        }
+        for (photo in photos) {
+            val id = photo.documentId
+            if (head(id) != null || hasRevisions(id) || cut.photos.exists(id) || cut.organization.placement(id) != null ||
+                cut.photoTrash.find(id) != null || cut.copies.originExists(id) || cut.copies.refersToSourcePhoto(id)
+            ) throw TrashPhotoRetirementConflict()
+        }
+        val snapshot = readConfirmedCut(allowOrganizationTrash = true, daos = cut)
+        val memberIds = photos.mapTo(hashSetOf()) { it.documentId }
+        val mediaIds = photos.mapTo(hashSetOf()) { it.mediaId }
+        val mediaNames = photos.mapTo(hashSetOf()) { it.cleanupName }
+        val nodeIds = nodes.mapTo(hashSetOf()) { it.nodeId }
+        if (PortableBackupArchive.verifyManifest(snapshot).any {
+                it.mediaId.toString() in mediaIds || it.mediaFileName() in mediaNames
+            } || snapshot.copyOperations.any { operation ->
+                operation.intent.destination in nodeIds ||
+                    operation.intent.sources.any { it.head.documentId in memberIds || it.placement in nodeIds }
+            }
+        ) throw TrashPhotoRetirementConflict()
+        return group to photos
+    }
+
     private fun requireQaGroupJournalsAbsent() {
         if (!PortableBackupRestoreJournal.definitelyAbsentForTrashPreview(publicationJournalDirectory)) {
             throw TrashPhotoRetirementConflict()
@@ -439,16 +567,22 @@ internal class PortableBackupStore(
         return scope
     }
 
-    private suspend fun TrashPhotoRetirementDao.requireQaGroupMemberProofs(group: TrashGroupRetirementReceipt) {
+    private suspend fun TrashPhotoRetirementDao.requireQaGroupMemberProofs(
+        group: TrashGroupRetirementReceipt,
+    ): List<TrashPhotoRetirementReceipt> {
         val photos = groupPhotos(group.operationId)
         val nodes = groupNodes(group.operationId)
         if (nodes.size != group.nodeCount || photos.size != group.photoCount ||
+            photos.any { it.cleanupPhase != photos.firstOrNull()?.cleanupPhase } ||
             trashGroupMembersFingerprint(nodes, photos) != group.membersSha256 || photos.any {
                 it.workspaceId != group.workspaceId || it.scopeSha256 != group.scopeSha256 ||
-                    it.requestSha256 != group.requestSha256 || it.cleanupPhase != TRASH_MEDIA_BATCH_DEFERRED
+                    it.requestSha256 != group.requestSha256 ||
+                    (it.cleanupPhase != TRASH_MEDIA_BATCH_DEFERRED && it.cleanupPhase != TRASH_MEDIA_ARMED &&
+                        it.cleanupPhase != TRASH_MEDIA_COMPLETE)
             }
         ) throw TrashPhotoRetirementConflict()
         photos.forEach { it.mediaProof() }
+        return photos
     }
 
     /** QA fixture only. Persist permission to attempt unlink *after* verifying
