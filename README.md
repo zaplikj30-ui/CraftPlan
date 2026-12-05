@@ -4,6 +4,12 @@
 
 **[Mapa závazků a dalších kroků M2–M5](docs/CRAFTPLAN_MAPA_ZAVAZKU.md)** propojuje hlavní plán, katalog požadavků, schválené UX a skutečné ověření. Je to rozcestník, nikoli nový rozsah vývoje.
 
+### M2: skutečný restart procesu během úklidu z Koše (jen izolované QA)
+
+**PASS 5. 12. 2026: 2/2 oddělené obnovy na fyzickém SM-X936B.** Pouze proces `cz.craftplan.app.m2qa` s jedinečnou cvičnou složkou byl cíleně ukončen. Před odstraněním souboru (`PENDING`, PID 20197 → 20245) nový proces ověřil původní cvičný soubor a dokončil úklid. Po unlink, ještě před konečnou synchronizací složky a zápisem výsledku (`ARMED`, PID 20286 → 20325), nový proces ověřil, že soubor už chybí, a doplnil doklad. Opakování bylo beze změny a jiná cvičná fotografie se v obou případech znovu otevřela se shodnými bajty. Ověřovací běhy `verifyIsolatedTrashMediaAfterKill` skončily pokaždé `OK (1 test)` (0,124 / 0,120 s).
+
+Změna přidává jen Android QA scénáře, nikoli novou cestu úklidu. Stejné APK izolované aplikace `94961fe5d1855835281ab610dc490e1341ae82df5ee7db66ad227788e1ba2ff8`; nový runner `1951fdee34615ecb34d7a69d45849c520f07c26dd8b993d9633fbaf40d4d7448`. Kontrolní součty běžného i QA APK před a po zkoušce souhlasily. **NOT RUN:** výpadek napájení či restart celého tabletu, reálné zakázky, hromadný trvalý výmaz a produkční start. Další brána je zabezpečit proti opětovnému použití identit i v cestách vytváření, importu, kopie a obnovy. Pro smíšený výběr nejprve potvrdit přesný rozsah, bez zapnutí mazání v UI.
+
 ### M2: úklid jediného vyřazeného souboru z Koše (jen izolované QA)
 
 **PASS 5. 12. 2026: 78 cílených JVM testů bez selhání nebo přeskočení; na fyzickém Samsung SM-X936B 6/6 testů (7,044 s).** Nový scénář odmítl cizí databázi, neúplný doklad, otevřený editor, nezvěstný soubor před potvrzením úklidu i náhradu se stejnými bajty a jiným fileKey. Po úmyslném přerušení bezprostředně po unlink a před potvrzením dokončení se Room znovu otevřel, potvrdil nepřítomnost původního souboru a postup zůstal idempotentní. Nový soubor na původní cestě po dokončení se neodstranil; aktivní cvičná fotografie se otevřela s nezměněnými bajty. První běh 5/6 zastavilo systémové `AccessDeniedException` při vytváření hardlinku; upravená fixture přeskočí jen založení odkazu výslovně zakázaného Androidem, nikoli povinný test skutečné náhrady a přerušení. Samotná odmítací větev pro skutečný hardlink na tomto tabletu **NOT RUN**; ochrana Androidu se neměnila.
