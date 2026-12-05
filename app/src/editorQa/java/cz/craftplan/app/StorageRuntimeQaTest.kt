@@ -2129,6 +2129,101 @@ class StorageRuntimeQaTest {
         }
 
     @Test
+    fun standardBackupRejectsCorruptRestoreAndCopyJournalsWithoutChangingWork() =
+        isolated(allowStandardM2Tablet = true, timeoutMs = 65_000) {
+            val inst = InstrumentationRegistry.getInstrumentation()
+            val ui = StandardBackupRestartUi(inst.uiAutomation, context)
+            val root = context.filesDir
+            val database = File(root, "m1-documents.db")
+            val media = root.listFiles().orEmpty().filter {
+                it.isFile && it.name.startsWith("photo-") && it.name.endsWith(".jpg")
+            }
+            check(database.isFile && media.size == 3 && media.all {
+                it.length() == photoBytes.size.toLong() && sha256(it.readBytes()) == sha256(photoBytes)
+            }) { "Expected seeded isolated test photos" }
+            val witnesses = (media + database).associateWith { sha256(it.readBytes()) }
+            fun assertUnchanged() {
+                for ((file, expected) in witnesses) assertEquals(expected, sha256(file.readBytes()))
+            }
+
+            val owned = linkedMapOf<File, Pair<Any, ByteArray>>()
+            fun key(file: File): Any = checkNotNull(Files.readAttributes(file.toPath(),
+                java.nio.file.attribute.BasicFileAttributes::class.java, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                .also { check(it.isRegularFile) }.fileKey())
+            fun removeOnlyOwned(file: File) {
+                val (createdKey, contents) = checkNotNull(owned[file])
+                check(key(file) == createdKey && file.readBytes().contentEquals(contents))
+                Files.delete(file.toPath())
+                syncPrivateDirectory(checkNotNull(file.parentFile))
+                owned.remove(file)
+            }
+            var activity: MainActivity? = null
+            try {
+                // Both broken records are new; never replace any pending real journal.
+                // Keep the genuine file names and recognizable header but truncate the payload.
+                val files = PortableBackupScratch.acquire(root).use { lease ->
+                    PortableBackupRestoreJournal.Mode.entries.associateWith { mode ->
+                        val file = File(lease.directory, mode.fileName)
+                        val contents = java.nio.ByteBuffer.allocate(9).putInt(mode.magic)
+                            .putInt(0x5A5AA5A5).put(mode.ordinal.toByte()).array()
+                        java.nio.channels.FileChannel.open(file.toPath(), java.nio.file.StandardOpenOption.CREATE_NEW,
+                            java.nio.file.StandardOpenOption.WRITE, java.nio.file.LinkOption.NOFOLLOW_LINKS).use { out ->
+                            val buffer = java.nio.ByteBuffer.wrap(contents)
+                            while (buffer.hasRemaining()) check(out.write(buffer) > 0)
+                            out.force(true)
+                        }
+                        owned[file] = key(file) to contents
+                        syncPrivateDirectory(lease.directory)
+                        file
+                    }
+                }
+                fun assertBlocked() {
+                    ui.await(R.string.backup_startup_failed)
+                    ui.assertAbsent(R.string.organization_menu, R.string.organization_add, R.string.backup_settings)
+                    for ((file, state) in owned) {
+                        assertEquals(state.first, key(file))
+                        assertArrayEquals(state.second, file.readBytes())
+                    }
+                    assertUnchanged()
+                }
+                fun newWindow(): MainActivity = inst.startActivitySync(android.content.Intent(context, MainActivity::class.java)
+                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or
+                        android.content.Intent.FLAG_ACTIVITY_MULTIPLE_TASK)) as MainActivity
+                val first = newWindow()
+                activity = first
+                assertBlocked()
+
+                // Copy is checked first. Retire only our copy fixture and let
+                // a fresh Activity prove the direct journal independently.
+                removeOnlyOwned(files.getValue(PortableBackupRestoreJournal.Mode.COPY))
+                inst.runOnMainSync { first.finish() }
+                val deadline = android.os.SystemClock.uptimeMillis() + 8_000
+                var destroyed = false
+                while (!destroyed && android.os.SystemClock.uptimeMillis() < deadline) {
+                    inst.runOnMainSync { destroyed = first.isDestroyed }
+                    if (!destroyed) android.os.SystemClock.sleep(40)
+                }
+                check(destroyed)
+                val second = newWindow()
+                activity = second
+                assertNotSame(first, second)
+                assertBlocked()
+
+                removeOnlyOwned(files.getValue(PortableBackupRestoreJournal.Mode.RESTORE))
+                ui.click(R.string.backup_startup_retry)
+                ui.await(R.string.organization_menu)
+                val storage = AppDocumentStorage.get(context)
+                val photos = storage.imports.list().confirmed
+                assertEquals(3, photos.size)
+                for (id in photos) assertArrayEquals(photoBytes, storage.imports.open(id).photoBytes)
+                println("CRAFTPLAN_CORRUPT_JOURNALS_BLOCK_WRITES_OK")
+            } finally {
+                inst.runOnMainSync { activity?.finish() }
+                for (file in owned.keys.toList()) removeOnlyOwned(file)
+            }
+        }
+
+    @Test
     fun standardBackupStartupGateSurvivesRecreationAndCompetingTask() =
         isolated(allowStandardM2Tablet = true, timeoutMs = 65_000) {
             val inst = InstrumentationRegistry.getInstrumentation()
