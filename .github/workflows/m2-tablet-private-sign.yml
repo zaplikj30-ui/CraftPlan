@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   sign:
-    if: github.repository_id == '1466994998' && github.run_attempt == 1 && github.event.head_commit.message == '[sign m2 tablet 1267 encrypted]'
+    if: github.repository_id == '1466994998' && github.run_attempt == 1 && github.event.head_commit.message == '[sign m2 tablet 1267 protected Lenovo]'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -80,34 +80,34 @@ jobs:
             "$dir/m1.apk" "$dir/m2.apk" >> "$GITHUB_STEP_SUMMARY"
           cat > "$dir/recipient.pem" <<'PEM'
           -----BEGIN CERTIFICATE-----
-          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
+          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
+          mlJx
           -----END CERTIFICATE-----
           PEM
-          openssl cms -encrypt -binary -aes-256-gcm -outform DER -in "$dir/m2.apk" \
+          openssl cms -encrypt -binary -aes-256-cbc -outform DER -in "$dir/m2.apk" \
             -out "$dir/m2-tablet.apk.cms" "$dir/recipient.pem"
           test -s "$dir/m2-tablet.apk.cms"
+          (cd "$dir"; sha256sum m1.apk m2.apk)
           rm -- "$dir/m2.apk"
       - name: Transfer only encrypted APK
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
