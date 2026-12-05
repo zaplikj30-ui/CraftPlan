@@ -78,6 +78,12 @@ val m2InternalVersion = providers.gradleProperty("craftplanM2InternalVersionCode
     }
 }
 
+// Deliberate internal tablet activation; never implicit in an ordinary release.
+val m2InternalBackups = providers.gradleProperty("craftplanM2InternalBackups").orNull == "true"
+require(!m2InternalBackups || (m2InternalVersion ?: 0) >= 1268) {
+    "M2 internal backups require a distinct internal version newer than the recovery-only build 1267."
+}
+
 android {
     namespace = "cz.craftplan.app"
     compileSdk {
@@ -100,6 +106,7 @@ android {
         buildConfigField("boolean", "ENABLE_M2_BACKUP_RECOVERY_ONLY_QA", "false")
         buildConfigField("boolean", "ENABLE_M1_M2_UPGRADE_QA", "false")
         buildConfigField("boolean", "ENABLE_M2_INTERNAL_RECOVERY", "false")
+        buildConfigField("boolean", "ENABLE_M2_INTERNAL_BACKUPS", "false")
         if (isolatedM1M2UpgradeQa) versionCode = 1267
         buildConfigField("boolean", "USE_LEGACY_EDITOR_DEFAULTS", "false")
         buildConfigField("int", "M1_BUILD_NUMBER", "0")
@@ -108,8 +115,9 @@ android {
     if (m2InternalVersion != null) {
         buildTypes.getByName("release") {
             signingConfig = null
-            versionNameSuffix = "-internal-recovery"
+            versionNameSuffix = if (m2InternalBackups) "-internal-backup" else "-internal-recovery"
             buildConfigField("boolean", "ENABLE_M2_INTERNAL_RECOVERY", "true")
+            buildConfigField("boolean", "ENABLE_M2_INTERNAL_BACKUPS", m2InternalBackups.toString())
         }
     }
 

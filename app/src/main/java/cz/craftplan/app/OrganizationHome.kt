@@ -303,7 +303,8 @@ internal fun OrganizationHome(
         if (inBranchSelection) branchIds = emptySet()
         else if (inSelection) selectedIds = emptySet() else back()
     }
-    val backupAvailable = BuildConfig.ENABLE_STRESS_TOOLS || context.portableBackupTrialEnabled()
+    val backupAvailable = BuildConfig.ENABLE_STRESS_TOOLS || context.portableBackupTransferEnabled() ||
+        context.internalM2RecoveryEnabled()
     if (settings) EditorSettingsDialog(
         state, onOpenBackup = if (backupAvailable) {
             { settings = false; backupSettings = true }

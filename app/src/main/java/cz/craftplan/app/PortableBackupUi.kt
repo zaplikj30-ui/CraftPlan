@@ -64,6 +64,8 @@ internal class PortableBackupUiState(
     private val copyCheckpointOverride: PortableBackupCopyAttempt? = null,
     val newOperationsEnabled: Boolean = true,
     private val reviewOnly: Boolean = false,
+    private val builtInBackupReview: Boolean = false,
+    private val shareEnabled: Boolean = true,
 ) {
     private val documents = PortableBackupAndroidDocuments(context.applicationContext)
     private var archive: PreparedSettingsBackup? = null
@@ -80,7 +82,7 @@ internal class PortableBackupUiState(
     init {
         require(!reviewOnly || (!newOperationsEnabled && !hasCopyOption && !wideCandidate))
     }
-    val hasCopyReview: Boolean get() = hasCopyOption || (wideCandidate && !newOperationsEnabled) || reviewOnly
+    val hasCopyReview: Boolean get() = hasCopyOption || (wideCandidate && !newOperationsEnabled) || reviewOnly || builtInBackupReview
     val settingsLabel: Int get() = if (newOperationsEnabled) R.string.backup_settings else R.string.backup_recovery_results
     private val backupPreferences = if (wideCandidate)
         trashOptionsOverride ?: context.applicationContext.getSharedPreferences("portable_backup_options", Context.MODE_PRIVATE)
@@ -145,9 +147,9 @@ internal class PortableBackupUiState(
                     staged.file.length() <= MAX_BACKUP_FILE_BYTES
                 }
                 archive = generated
-                canSharePrepared = shareable
+                canSharePrepared = shareEnabled && shareable
                 prepared = true
-                notice = if (shareable) R.string.backup_prepared else R.string.backup_share_too_large
+                notice = if (!shareEnabled || shareable) R.string.backup_prepared else R.string.backup_share_too_large
             } finally {
                 val abandoned = generated?.takeIf { it != archive }
                 if (abandoned != null) withContext(NonCancellable + Dispatchers.IO) { abandoned.file.delete() }
@@ -288,7 +290,7 @@ internal class PortableBackupUiState(
     }
 
     private val copyCheckpoint by lazy {
-        check(hasCopyReview && (reviewOnly || context.portableBackupTrialEnabled()))
+        check(hasCopyReview && (reviewOnly || builtInBackupReview || context.portableBackupTrialEnabled()))
         copyCheckpointOverride ?: PortableBackupCopyAttempt(context.applicationContext.filesDir, ::syncPrivateDirectory)
     }
     private var copyCandidate: PortableBackupPreparedCopy? = null

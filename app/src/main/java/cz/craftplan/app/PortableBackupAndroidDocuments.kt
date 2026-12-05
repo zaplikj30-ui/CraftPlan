@@ -22,7 +22,7 @@ internal class BackupShareProvider : FileProvider()
  * arbitrary bridges to filesystem paths, or implicit external communication. */
 internal class PortableBackupAndroidDocuments(private val context: Context) {
     private val resolver: ContentResolver get() = context.contentResolver
-    internal val canUseOrganizationTrashCandidate: Boolean get() = context.portableBackupTrialEnabled()
+    internal val canUseOrganizationTrashCandidate: Boolean get() = context.portableBackupTransferEnabled()
     internal val canRecordDirectRestoreOutcome: Boolean get() = context.backupDirectRestoreEvidenceEnabled()
 
     /** [createdDocument] comes ONLY from the user's CreateDocument result. */

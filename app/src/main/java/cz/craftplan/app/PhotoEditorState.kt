@@ -93,12 +93,14 @@ internal class PhotoEditorState(
     private val storage get() = documentStorageOverride ?: AppDocumentStorage.get(getApplication())
     val portableBackup = PortableBackupUiState(
         application, viewModelScope, { checkNotNull(storage.backup) },
-        wideCandidate = !trashPractice && application.portableBackupTrialEnabled(),
+        wideCandidate = !trashPractice && application.portableBackupTransferEnabled(),
         hasCopyOption = !trashPractice && application.portableBackupTrialEnabled() &&
             !application.isolatedM2BackupRecoveryOnlyQaEnabled(),
         newOperationsEnabled = !application.isolatedM2BackupRecoveryOnlyQaEnabled() &&
-            !application.internalM2RecoveryEnabled(),
-        reviewOnly = !trashPractice && application.internalM2RecoveryEnabled(),
+            (!application.internalM2RecoveryEnabled() || application.internalM2BackupsEnabled()),
+        reviewOnly = !trashPractice && application.internalM2RecoveryEnabled() && !application.internalM2BackupsEnabled(),
+        builtInBackupReview = !trashPractice && application.internalM2RecoveryEnabled(),
+        shareEnabled = !application.internalM2BackupsEnabled(),
         copyCheckpointOverride = copyCheckpointOverride,
         startupGate = { storage.backupStartup },
         mayStart = {

@@ -14,7 +14,7 @@ internal fun Context.portableBackupTrialEnabled(): Boolean =
     wideBackupEnabled() || standardBackupTrialEnabled() || isolatedM2BackupCandidateQaEnabled()
 
 internal fun Context.backupDirectRestoreEvidenceEnabled(): Boolean =
-    standardBackupTrialEnabled() || isolatedM2BackupCandidateQaEnabled()
+    standardBackupTrialEnabled() || isolatedM2BackupCandidateQaEnabled() || internalM2BackupsEnabled()
 
 /** Standard QA only; a second window must not open the same writable
  * workspace while a different ViewModel owns an editor or backup. */
@@ -42,6 +42,13 @@ internal fun Context.isolatedM2BackupRecoveryOnlyQaEnabled(): Boolean =
 internal fun Context.internalM2RecoveryEnabled(): Boolean =
     BuildConfig.ENABLE_M2_INTERNAL_RECOVERY && !BuildConfig.DEBUG && !BuildConfig.ENABLE_STRESS_TOOLS &&
         packageName == "cz.craftplan.app"
+
+internal fun Context.internalM2BackupsEnabled(): Boolean =
+    internalM2RecoveryEnabled() && BuildConfig.ENABLE_M2_INTERNAL_BACKUPS
+
+/** Save and clean restore do not grant copy import, tree Trash, or stress tools. */
+internal fun Context.portableBackupTransferEnabled(): Boolean =
+    portableBackupTrialEnabled() || internalM2BackupsEnabled()
 
 // Reconciliation protects any writer that can see the same files, independently of
 // which backup features are visible in this build's menus.
