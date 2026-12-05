@@ -4,6 +4,18 @@
 
 **[Mapa závazků a dalších kroků M2–M5](docs/CRAFTPLAN_MAPA_ZAVAZKU.md)** propojuje hlavní plán, katalog požadavků, schválené UX a skutečné ověření. Je to rozcestník, nikoli nový rozsah vývoje.
 
+### M2: skutečná Galerie s 10, 100 a 1 000 položkami na tabletu
+
+**PASS 5. 12. 2026: 3/3 samostatné fyzické běhy na SM-X936B (5,610 s / 19,518 s / 166,432 s, včetně generování a ukládání testovacích fotek).** Test vytvořil 10/100/1 000 různých syntetických JPEG 96×72 přes skutečné importní úložiště v izolované Room. Skutečné UI ve všech třech případech přepnulo čtyři režimy beze změny zdroje, otevřelo správnou fotku s přesnou 1/3 palce a zachovalo kótu po návratu. Automatický posun ukázal 50/600 dalších dlaždic u 100/1 000 položek. U 10 se vše vešlo na obrazovku. První spojený pokus se zastavil při druhém spuštění Activity v jedné instrumentační relaci; samostatný proces pro každou velikost ověřil všechny tři bez změny kódu aplikace.
+
+| Počet | První položka po zahájení načtení Domů | První položka po otevření Galerie | Malé / seznam / názvy / velké | PSS před/po (MiB) | Posun velkých miniatur (p95; snímky) |
+| ---: | ---: | ---: | --- | --- | --- |
+| 10 | 210 ms | 104 ms | 396 / 391 / 326 / 422 ms | 160 / 187 | neměřeno |
+| 100 | 437 ms | 229 ms | 1 021 / 635 / 464 / 738 ms | 156 / 179 | 89,9 ms; 18 |
+| 1 000 | 552 ms | 372 ms | 1 048 / 647 / 456 / 632 ms | 168 / 208 | 57,0 ms; 582 |
+
+Časy z přístupnosti zahrnují obsluhu a animaci nabídky či ustavení řádku, ne dobu vykreslení všech miniatur. PSS je celý testovací proces včetně runneru, není to velikost obrázků ani důkaz úniku. Snímky jsou z automatického posunu, ne z dotykového benchmarku ani počet viditelných záseků; jsou signálem pro cílené měření plynulosti, ne důkazem plynulých 120 Hz. Malé JPEG testují počet skutečně uložených položek, ne masivní obrazová data. Zkoušky 6/20/50 realističtějších JPEG jsou doložené dříve; přesně oddělit zbývající kombinace režimů a dlouhý dotykový test. Runner `7ced6f1cc8f0e3c7d11c6f3b13567053f807d72446ca9f894d0b62c7383cf31a`; běžné a vývojové tabletové APK nezměněny. Dále ověřit běžný balíček pro zálohování, obnovu a Koš bez přenesení testovacích nástrojů.
+
 ### M2: skutečná aktualizace z M1 zachovala fotku a obě revize
 
 **PASS 5. 12. 2026: 1/1 zápis M1 (0,222 s), skutečná aktualizace Androidu bez odinstalace, 1/1 znovuotevření v M2 (0,080 s) na SM-X936B.** Oba APK a oba runnery sestaveny strict offline. Oddělená kopie přesného kódu tagu `m1-complete` (`1eff20874e7779e1f4e42c5d8c2c4f6b2b85cfe5`, verze 1266) skutečně importovala JPEG a uložila revize s 605 mm, přesným zlomkem 1/3 palce a nulou jako platnou kótou. Stejná izolovaná instalace byla aktualizována na M2 z `538f8e9b893b6de70982f0d603632244b07aa69a` (1267), pod stejným testovacím podpisem a bez odinstalace, obnovy ze ZIP nebo kopírování databáze. Produkční úložná cesta M2 znovu otevřela fotku bez záložního režimu; UID, ID fotky i obou revizí, bajty, obsah kót, jejich kotvy a historie souhlasí. Skutečná Room přešla ze schématu 2 na 15 a kontrola cizích klíčů prošla. Běžný CraftPlan a existující testovací APK pro zálohu zůstaly beze změny. Nejde o nové vydání ani o přepsání standardního APK.

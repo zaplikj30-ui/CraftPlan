@@ -36,6 +36,44 @@ class StorageRuntimeQaTest {
     fun isolatedM2MainTrashConfirmsOnlyNewSyntheticJob() = exerciseTrashPracticeFromNormalEntry(developmentMode = true)
 
     @Test
+    fun galleryOnTabletAtRequestedLoad() = isolated(allowIsolatedM2Tablet = true, timeoutMs = 300_000) {
+        val args = InstrumentationRegistry.getArguments()
+        check(args.getString("craftplanGalleryLoadQa") == "true")
+        val size = checkNotNull(args.getString("craftplanGalleryCount")?.toIntOrNull())
+        check(size in setOf(10, 100, 1000))
+        check(android.os.StatFs(context.cacheDir.path).availableBytes >= 1024L * 1024 * 1024)
+        withDatabase { db ->
+            val (organization, imports) = organizedImports(db)
+            val storage = DocumentStorage(repository(db), imports, organization)
+            val bitmap = android.graphics.Bitmap.createBitmap(96, 72, android.graphics.Bitmap.Config.ARGB_8888)
+            var added = 0
+            try {
+                while (added < size) {
+                    val bytes = java.io.ByteArrayOutputStream().use { out ->
+                        bitmap.eraseColor(0xff000000.toInt() or (added * 15737 and 0xffffff))
+                        check(bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, out))
+                        out.toByteArray().also { check(it.size < 4096) }
+                    }
+                    val candidate = imports.receive(bytes.inputStream())
+                    val preview = previewJpeg(candidate, bytes, null)
+                    preview.bitmap.recycle()
+                    imports.confirm(candidate, preview.photo)
+                    added++
+                }
+                val first = imports.list().confirmed.first()
+                val photo = imports.open(first)
+                val exact = PhotoDimension(UUID.randomUUID(), first,
+                    PhotoAnchor(0.1f, 0.2f), PhotoAnchor(0.8f, 0.7f)).withManualLength("1/3 in")
+                assertNotNull(exact.measurement)
+                val edit = DocumentSave(photo.version, size.toLong(), photo.snapshot.copy(dimensions = listOf(exact)))
+                assertEquals(edit.ack, imports.save(edit))
+                checkGalleryDeviceLoad(storage, size, first, listOf(exact))
+                assertEquals(edit.snapshot, imports.open(first).snapshot)
+            } finally { bitmap.recycle() }
+        }
+    }
+
+    @Test
     fun failedPublicationRollsBackAndReopenedDatabaseRetriesExactlyOnce() = isolated {
         val (confirmed, pending) = withDatabase { db ->
             val repo = repository(db)

@@ -1,0 +1,169 @@
+package cz.craftplan.app
+
+import android.app.Application
+import android.content.Intent
+import android.os.Build
+import android.os.Bundle
+import android.os.Debug
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.SystemClock
+import android.view.FrameMetrics
+import android.view.Window
+import android.view.accessibility.AccessibilityNodeInfo
+import androidx.activity.compose.setContent
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.Modifier
+import androidx.lifecycle.ViewModelStore
+import androidx.test.platform.app.InstrumentationRegistry
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.atomic.AtomicBoolean
+
+/** Exercises the actual lazy grid and real thumbnail loader against a private QA Room workspace. */
+internal fun checkGalleryDeviceLoad(storage: DocumentStorage, count: Int, first: PhotoId,
+    expected: List<PhotoDimension>) {
+    val inst = InstrumentationRegistry.getInstrumentation()
+    val app = inst.targetContext.applicationContext as Application
+    check(app.wideBackupEnabled() && Build.MODEL == "SM-X936B" &&
+        InstrumentationRegistry.getArguments().getString("craftplanGalleryLoadQa") == "true")
+    val owners = ViewModelStore()
+    val automation = inst.uiAutomation
+    val activity = inst.startActivitySync(Intent(app, MainActivity::class.java)
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+    lateinit var state: PhotoEditorState
+    val frames = ConcurrentLinkedQueue<Long>()
+    val measuring = AtomicBoolean(false)
+    val thread = HandlerThread("gallery-qa-frames").apply { start() }
+    val collect = Window.OnFrameMetricsAvailableListener { _, metrics, _ ->
+        val total = metrics.getMetric(FrameMetrics.TOTAL_DURATION)
+        if (measuring.get() && total >= 0L) frames.add(total)
+    }
+    fun <T> onMain(action: () -> T): T {
+        var result: T? = null
+        inst.runOnMainSync { result = action() }
+        @Suppress("UNCHECKED_CAST")
+        return result as T
+    }
+    try {
+        val start = SystemClock.elapsedRealtime()
+        val pssStart = Debug.getPss()
+        inst.runOnMainSync {
+            state = PhotoEditorState(app, storage.synthetic, storage)
+            owners.put("isolated-gallery-load", state)
+            state.chooseOrganizationViewMode(OrganizationViewMode.LARGE)
+            activity.window.addOnFrameMetricsAvailableListener(collect, Handler(thread.looper))
+            activity.setContent {
+                MaterialTheme {
+                    OrganizationHome(state, Modifier, onCapture = {}, onBuiltInCapture = {}, onCameraSeries = {},
+                        onStopCameraWait = {})
+                }
+            }
+            state.refreshImports()
+        }
+        fun nodes(): List<AccessibilityNodeInfo> {
+            if (Build.VERSION.SDK_INT >= 34) automation.clearCache()
+            val root = automation.rootInActiveWindow ?: return emptyList()
+            if (root.packageName?.toString() != app.packageName) return emptyList()
+            val pending = ArrayDeque<AccessibilityNodeInfo>().apply { add(root) }
+            val result = mutableListOf<AccessibilityNodeInfo>()
+            while (pending.isNotEmpty()) {
+                val node = pending.removeFirst()
+                if (node.isVisibleToUser && node.packageName?.toString() == app.packageName) result.add(node)
+                for (i in 0 until node.childCount) node.getChild(i)?.let(pending::add)
+            }
+            return result
+        }
+        fun waitNode(stage: String, find: () -> AccessibilityNodeInfo?): AccessibilityNodeInfo {
+            val until = SystemClock.uptimeMillis() + 12_000
+            while (SystemClock.uptimeMillis() < until) {
+                find()?.let { return it }
+                SystemClock.sleep(20)
+            }
+            error("Gallery QA $count: exact control not visible: $stage")
+        }
+        fun label(value: String) = waitNode(value) {
+            nodes().firstOrNull { it.text?.toString() == value || it.contentDescription?.toString() == value }
+        }
+        fun click(node: AccessibilityNodeInfo) {
+            var n: AccessibilityNodeInfo? = node
+            while (n != null && !n.isClickable && n.packageName?.toString() == app.packageName) n = n.parent
+            check(n != null && n.isVisibleToUser && n.isEnabled && n.packageName?.toString() == app.packageName &&
+                n.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+        }
+        val tile1 = app.getString(R.string.import_open_confirmed, 1)
+        label(tile1)
+        val homeMs = SystemClock.elapsedRealtime() - start
+        check(onMain { state.importedPhotos.confirmed.size } == count)
+        val openGallery = label(app.getString(R.string.organization_gallery))
+        val galleryStart = SystemClock.elapsedRealtime()
+        click(openGallery)
+        val source = app.getString(R.string.organization_gallery_show, app.getString(R.string.organization_all_photos))
+        label(source)
+        label(tile1)
+        val galleryMs = SystemClock.elapsedRealtime() - galleryStart
+        fun mode(id: Int) = app.getString(R.string.organization_view_mode, app.getString(id))
+        val transitions = linkedMapOf<String, Long>()
+        var modeId = R.string.organization_view_large
+        for ((key, to) in listOf(
+            "small" to R.string.organization_view_small, "list" to R.string.organization_view_list,
+            "names" to R.string.organization_view_names, "large" to R.string.organization_view_large,
+        )) {
+            click(label(mode(modeId)))
+            val choice = label(app.getString(to))
+            val begin = SystemClock.elapsedRealtime()
+            click(choice)
+            label(mode(to))
+            label(tile1)
+            label(source)
+            transitions[key] = SystemClock.elapsedRealtime() - begin
+            modeId = to
+        }
+        click(label(tile1))
+        val openDeadline = SystemClock.uptimeMillis() + 12_000
+        while (onMain { state.currentPhoto?.id } == null && SystemClock.uptimeMillis() < openDeadline) {
+            SystemClock.sleep(30)
+        }
+        check(onMain { state.currentPhoto?.id == first && state.scene.dimensions == expected }) {
+            "Gallery opened different photo or kóty at $count"
+        }
+        inst.runOnMainSync { state.closePhoto() }
+        label(tile1)
+        // Track the set of actually rendered photo labels, not merely a scroll request.
+        val tileTexts = (1..count).map { app.getString(R.string.import_open_confirmed, it) }.toHashSet()
+        fun visiblePhotos() = nodes().mapNotNull { it.text?.toString() }.filter { it in tileTexts }.toSet()
+        val before = visiblePhotos()
+        val forward = AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD.id
+        val observed = linkedSetOf<String>()
+        measuring.set(true)
+        try {
+            for (step in 0 until if (count < 100) 2 else 12) {
+                val container = nodes().firstOrNull { it.isScrollable && it.actionList.any { a -> a.id == forward } }
+                    ?: break
+                if (!container.performAction(forward)) break
+                SystemClock.sleep(210)
+                observed += visiblePhotos()
+            }
+        } finally { measuring.set(false) }
+        val added = observed - before
+        if (count >= 100) check(added.isNotEmpty()) { "Gallery viewport did not advance at $count" }
+        val samples = frames.sorted()
+        val p95Us = samples.getOrNull((samples.size * 0.95).toInt().coerceAtMost(samples.lastIndex))
+            ?.div(1000L) ?: -1
+        val metrics = "count=$count home_ms=$homeMs gallery_ms=$galleryMs " +
+            transitions.entries.joinToString(" ") { (mode, ms) -> "$mode=$ms" } +
+            " newly_visible=" + added.size + " frames=" + samples.size + " p95_us=$p95Us" +
+            " pss_start_kib=$pssStart pss_after_kib=" + Debug.getPss()
+        inst.sendStatus(2, Bundle().apply { putString("stream", "\nCRAFTPLAN_GALLERY_LOAD $metrics\n") })
+    } finally {
+        measuring.set(false)
+        inst.runOnMainSync {
+            activity.window.removeOnFrameMetricsAvailableListener(collect)
+            owners.clear()
+            activity.finish()
+        }
+        thread.quitSafely()
+        val expires = SystemClock.uptimeMillis() + 5_000
+        while (!onMain { activity.isDestroyed } && SystemClock.uptimeMillis() < expires) SystemClock.sleep(30)
+        check(onMain { activity.isDestroyed })
+    }
+}
