@@ -2129,6 +2129,115 @@ class StorageRuntimeQaTest {
         }
 
     @Test
+    fun ordinaryStyleStartupProtectionMigratesWorkAndKeepsNewFeaturesDisabled() =
+        isolated(allowStartupOnlyTablet = true, timeoutMs = 65_000) {
+            val inst = InstrumentationRegistry.getInstrumentation()
+            val ui = StandardBackupRestartUi(inst.uiAutomation, context)
+            check(context.isolatedM2StartupQaEnabled() && context.backupStartupProtectionEnabled() &&
+                context.backupSingleWritableWindowEnabled() && !context.portableBackupTrialEnabled() &&
+                !context.wideBackupEnabled() && !BuildConfig.USE_LEGACY_EDITOR_DEFAULTS)
+            val photo = PhotoId(UUID.randomUUID().toString())
+            val original = seedV2Photo(photo)
+            val root = context.filesDir
+            // This run requires a clean isolated target. Never replace a database
+            // or media already present, even in the test package.
+            check(root.listFiles().orEmpty().none {
+                it.name.startsWith("m1-documents.db") || it.name.startsWith("photo-") ||
+                    it.name == PortableBackupScratch.DIRECTORY_NAME
+            })
+            val dbFile = File(root, "m1-documents.db")
+            val mediaName = original.snapshot.photo.mediaFileName()
+            val media = File(root, mediaName)
+            fun installOwned(from: File, to: File) {
+                Files.copy(from.toPath(), to.toPath())
+                java.nio.channels.FileChannel.open(to.toPath(), java.nio.file.StandardOpenOption.WRITE).use { it.force(true) }
+            }
+            installOwned(this@isolated.dbFile, dbFile)
+            installOwned(File(backupDirectoryForTest(), mediaName), media)
+            syncPrivateDirectory(root)
+            fun newWindow(): MainActivity = inst.startActivitySync(android.content.Intent(context, MainActivity::class.java)
+                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or
+                    android.content.Intent.FLAG_ACTIVITY_MULTIPLE_TASK)) as MainActivity
+            fun close(window: MainActivity) {
+                inst.runOnMainSync { window.finish() }
+                val deadline = android.os.SystemClock.uptimeMillis() + 8_000
+                var destroyed = false
+                while (!destroyed && android.os.SystemClock.uptimeMillis() < deadline) {
+                    inst.runOnMainSync { destroyed = window.isDestroyed }
+                    if (!destroyed) android.os.SystemClock.sleep(40)
+                }
+                check(destroyed)
+            }
+            var owner: MainActivity? = null
+            var second: MainActivity? = null
+            var ownedJournal: Pair<File, Any>? = null
+            val broken = byteArrayOf(0x43, 0x50, 0x43, 0x31)
+            fun journalKey(file: File): Any = checkNotNull(Files.readAttributes(file.toPath(),
+                java.nio.file.attribute.BasicFileAttributes::class.java, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                .also { check(it.isRegularFile) }.fileKey())
+            fun removeOwnedJournal() {
+                ownedJournal?.let { (file, key) ->
+                    check(journalKey(file) == key && file.readBytes().contentEquals(broken))
+                    Files.delete(file.toPath())
+                    syncPrivateDirectory(checkNotNull(file.parentFile))
+                    ownedJournal = null
+                }
+            }
+
+            try {
+                val window = newWindow()
+                owner = window
+                ui.await(R.string.organization_menu)
+                lateinit var state: PhotoEditorState
+                inst.runOnMainSync { state = androidx.lifecycle.ViewModelProvider(window)[PhotoEditorState::class.java] }
+                check(!state.treeTrashEnabled && !state.fixtureTrashToolsEnabled && !state.portableBackup.hasTrashOption &&
+                    !state.portableBackup.hasCopyOption && !state.portableBackup.hasDirectRestoreReceipt)
+                ui.click(R.string.organization_menu)
+                ui.click(R.string.editor_settings)
+                ui.await(R.string.editor_settings)
+                ui.assertAbsent(R.string.backup_settings)
+                val storage = AppDocumentStorage.get(context)
+                check(storage.treeTrash == null && storage.backup?.canConfirmFixtureTrashPurge == false)
+                val reopened = storage.imports.open(photo)
+                assertEquals(original.targetId, reopened.version.revisionId)
+                assertEquals(original.snapshot, reopened.snapshot)
+                assertArrayEquals(photoBytes, reopened.photoBytes)
+                val blocked = newWindow()
+                second = blocked
+                assertNotEquals(window.taskId, blocked.taskId)
+                ui.await(R.string.backup_workspace_window_title)
+                ui.click(R.string.backup_workspace_window_close)
+                close(blocked)
+                second = null
+                close(window)
+                owner = null
+
+                val hashes = listOf(dbFile, media).associateWith { sha256(it.readBytes()) }
+                val directory = File(root, PortableBackupScratch.DIRECTORY_NAME).also { check(it.isDirectory) }
+                val file = File(directory, PortableBackupRestoreJournal.Mode.COPY.fileName)
+                Files.write(file.toPath(), broken, java.nio.file.StandardOpenOption.CREATE_NEW,
+                    java.nio.file.StandardOpenOption.WRITE)
+                ownedJournal = file to journalKey(file)
+                java.nio.channels.FileChannel.open(file.toPath(), java.nio.file.StandardOpenOption.WRITE).use { it.force(true) }
+                syncPrivateDirectory(directory)
+
+                owner = newWindow()
+                ui.await(R.string.backup_startup_failed)
+                ui.assertAbsent(R.string.organization_menu, R.string.organization_add, R.string.backup_settings)
+                assertArrayEquals(broken, file.readBytes())
+                for ((witness, hash) in hashes) assertEquals(hash, sha256(witness.readBytes()))
+                removeOwnedJournal()
+                ui.click(R.string.backup_startup_retry)
+                ui.await(R.string.organization_menu)
+                assertEquals(original.snapshot, storage.imports.open(photo).snapshot)
+                println("CRAFTPLAN_ORDINARY_STARTUP_ONLY_PROFILE_OK")
+            } finally {
+                inst.runOnMainSync { second?.finish(); owner?.finish() }
+                removeOwnedJournal()
+            }
+        }
+
+    @Test
     fun standardBackupRejectsCorruptRestoreAndCopyJournalsWithoutChangingWork() =
         isolated(allowStandardM2Tablet = true, timeoutMs = 65_000) {
             val inst = InstrumentationRegistry.getInstrumentation()
@@ -5533,6 +5642,7 @@ class StorageRuntimeQaTest {
     private fun isolated(
         allowIsolatedM2Tablet: Boolean = false,
         allowStandardM2Tablet: Boolean = false,
+        allowStartupOnlyTablet: Boolean = false,
         crossDeviceRole: String? = null,
         timeoutMs: Long = 60_000,
         wideNonce: String? = null,
@@ -5549,7 +5659,9 @@ class StorageRuntimeQaTest {
             args.getString("craftplanCrossDeviceQa") == "true" && context.packageName == "cz.craftplan.app.m2qa"
         val verifiedStandardCopy = allowStandardM2Tablet && args.getString("craftplanStandardTabletQa") == "true" &&
             context.portableBackupTrialEnabled() && !BuildConfig.ENABLE_STRESS_TOOLS && Build.MODEL == "SM-X936B"
-        check(BuildConfig.DEBUG && (verifiedStandardCopy || (BuildConfig.ENABLE_STRESS_TOOLS &&
+        val verifiedStartupOnly = allowStartupOnlyTablet && args.getString("craftplanStartupOnlyQa") == "true" &&
+            context.isolatedM2StartupQaEnabled() && Build.MODEL == "SM-X936B"
+        check(BuildConfig.DEBUG && (verifiedStartupOnly || verifiedStandardCopy || (BuildConfig.ENABLE_STRESS_TOOLS &&
             (disposableEmulator || verifiedTabletCopy || verifiedTransferCopy))))
         val directory = if (wideNonce == null) {
             Files.createTempDirectory(context.cacheDir.toPath(), "storage-qa-").toFile()

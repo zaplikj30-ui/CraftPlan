@@ -126,7 +126,7 @@ private fun openDocumentStorage(
     } else null
     val trash = PhotoTrashStore(transactions, database.organization(), database.photoTrash(),
         database.photoCopies(), database.organizationTreeTrash()) { sync(privateDirectory) }
-    val backupStartup = if (context.portableBackupTrialEnabled())
+    val backupStartup = if (context.backupStartupProtectionEnabled())
         PortableBackupStartup { backup.reconcileZip64CandidatePublication() } else null
     val treeTrash = if (context.portableBackupTrialEnabled()) OrganizationTreeTrashStore(transactions,
         database.organization(), database.organizationTreeTrash(), database.photoCopies(),

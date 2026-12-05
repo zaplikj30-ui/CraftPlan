@@ -18,6 +18,18 @@ internal fun Context.standardBackupTrialEnabled(): Boolean =
     BuildConfig.DEBUG && BuildConfig.ENABLE_STANDARD_BACKUP_QA && !BuildConfig.ENABLE_STRESS_TOOLS &&
         packageName == "cz.craftplan.app.m2standardqa"
 
+internal fun Context.isolatedM2StartupQaEnabled(): Boolean =
+    BuildConfig.DEBUG && BuildConfig.ENABLE_M2_STARTUP_QA && !BuildConfig.ENABLE_STRESS_TOOLS &&
+        packageName == "cz.craftplan.app.m2startupqa"
+
+// Reconciliation protects any writer that can see the same files, independently of
+// which backup features are visible in this build's menus.
+internal fun Context.backupStartupProtectionEnabled(): Boolean =
+    portableBackupTrialEnabled() || isolatedM2StartupQaEnabled()
+
+internal fun Context.backupSingleWritableWindowEnabled(): Boolean =
+    standardBackupTrialEnabled() || isolatedM2StartupQaEnabled()
+
 /** Activity startup and restore share a process-wide permit. Every new
  * Activity checks again after any earlier restore or reconciliation has left
  * the permit, even if the earlier Activity/ViewModel was destroyed. */

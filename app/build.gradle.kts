@@ -31,6 +31,12 @@ val isolatedM2StandardQa = providers.gradleProperty("craftplanM2StandardQa").orN
 require(!isolatedM2StandardQa || (androidQaEnabled && !isolatedM2TabletQa && !configureM1 && !jvmCoverageEnabled)) {
     "M2 standard QA requires isolated Android QA, without stress QA, M1 signing, or coverage."
 }
+// Only the startup/write-window protections, in a disposable ordinary-style APK.
+val isolatedM2StartupQa = providers.gradleProperty("craftplanM2StartupQa").orNull == "true"
+require(!isolatedM2StartupQa || (androidQaEnabled && !isolatedM2TabletQa && !isolatedM2StandardQa &&
+    !configureM1 && !jvmCoverageEnabled)) {
+    "M2 startup QA is an isolated instrumentation build without other QA profiles."
+}
 // The SAF fixture should not appear in the system picker during other QA.
 val slowBackupProviderQa = providers.gradleProperty("craftplanSlowBackupProviderQa").orNull == "true"
 require(!slowBackupProviderQa || isolatedM2StandardQa) {
@@ -63,6 +69,7 @@ android {
         versionName = "0.2.0-test"
         buildConfigField("boolean", "ENABLE_STRESS_TOOLS", "false")
         buildConfigField("boolean", "ENABLE_STANDARD_BACKUP_QA", "false")
+        buildConfigField("boolean", "ENABLE_M2_STARTUP_QA", "false")
         buildConfigField("boolean", "USE_LEGACY_EDITOR_DEFAULTS", "false")
         buildConfigField("int", "M1_BUILD_NUMBER", "0")
     }
@@ -75,7 +82,13 @@ android {
     }
 
     buildTypes.getByName("debug").apply {
-        buildConfigField("boolean", "ENABLE_STRESS_TOOLS", (!isolatedM2StandardQa).toString())
+        buildConfigField("boolean", "ENABLE_STRESS_TOOLS", (!isolatedM2StandardQa && !isolatedM2StartupQa).toString())
+        if (isolatedM2StartupQa) {
+            applicationIdSuffix = ".m2startupqa"
+            versionNameSuffix = "-m2-startup-qa"
+            manifestPlaceholders["craftplanLauncherLabel"] = "CraftPlan M2 (kontrola startu)"
+            buildConfigField("boolean", "ENABLE_M2_STARTUP_QA", "true")
+        }
         if (isolatedM2StandardQa) {
             applicationIdSuffix = ".m2standardqa"
             versionNameSuffix = "-m2-standard-qa"
@@ -119,7 +132,7 @@ android {
     }
 
     // Debug QA keeps its legacy baseline. Set this after signed M1 copies debug.
-    buildTypes.getByName("debug").buildConfigField("boolean", "USE_LEGACY_EDITOR_DEFAULTS", (!isolatedM2StandardQa).toString())
+    buildTypes.getByName("debug").buildConfigField("boolean", "USE_LEGACY_EDITOR_DEFAULTS", (!isolatedM2StandardQa && !isolatedM2StartupQa).toString())
     buildTypes.getByName("debug").enableUnitTestCoverage = jvmCoverageEnabled
     testCoverage {
         jacocoVersion = "0.8.15"

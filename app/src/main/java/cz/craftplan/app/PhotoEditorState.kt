@@ -41,7 +41,7 @@ internal class PhotoEditorState(
     // A retained ViewModel keeps the same admission on configuration changes.
     // The permit is released only after its last child write has actually ended.
     val workspaceWindowAdmitted: Boolean by lazy(LazyThreadSafetyMode.NONE) {
-        !application.standardBackupTrialEnabled() ||
+        !application.backupSingleWritableWindowEnabled() ||
             StandardBackupWorkspaceWindow.admit(checkNotNull(viewModelScope.coroutineContext[Job]))
     }
     private val editorPreferences = EditorPreferences()

@@ -189,7 +189,7 @@ class MainActivity : ComponentActivity() {
         editorState.restorePreferences(getSharedPreferences("editor_preferences", MODE_PRIVATE))
         editorState.diagnosticGripBounds = null
         editorState.diagnosticSharedGripBounds = null
-        if (portableBackupTrialEnabled()) {
+        if (backupStartupProtectionEnabled()) {
             deferredCameraState = savedInstanceState?.let { it.getBundle("backup.pendingCamera") ?: Bundle(it) }
             startBackupStartup()
         } else systemCamera.restore(savedInstanceState)
