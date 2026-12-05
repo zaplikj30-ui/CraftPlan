@@ -900,8 +900,12 @@ class StorageRuntimeQaTest {
     @Test
     fun savesAndRestoresTwentyGbZip64OnTablet() = wideTabletRestore(viaPicker = false, twentyGb = true)
 
+    @Test
+    fun restoresJustBelowClassicLimitOnTablet() = wideTabletRestore(viaPicker = false, nearClassicLimit = true)
+
     private fun wideTabletRestore(
         viaPicker: Boolean, saveViaPicker: Boolean = false, twentyGb: Boolean = false,
+        nearClassicLimit: Boolean = false,
     ) = isolated(allowIsolatedM2Tablet = true, timeoutMs = 900_000) {
         val args = InstrumentationRegistry.getArguments()
         check(args.getString("craftplanWideDiskQa") == "true" && context.packageName == "cz.craftplan.app.m2qa"
@@ -927,9 +931,18 @@ class StorageRuntimeQaTest {
         check(media.size in (4 * 1024 * 1024)..MAX_PHOTO_BYTES)
         val hash = sha256(media)
         val gib = 1024L * 1024 * 1024
-        val lower = if (twentyGb) 20_000_000_000L else 4 * gib
-        val upper = if (twentyGb) PortableBackupArchivePolicy.ZIP64_CANDIDATE.maxBytes else 5 * gib
-        val count = (lower / media.size).toInt() + 2
+        val lower = when {
+            nearClassicLimit -> MAX_BACKUP_FILE_BYTES - 32L * 1024 * 1024
+            twentyGb -> 20_000_000_000L
+            else -> 4 * gib
+        }
+        val upper = when {
+            nearClassicLimit -> MAX_BACKUP_FILE_BYTES
+            twentyGb -> PortableBackupArchivePolicy.ZIP64_CANDIDATE.maxBytes
+            else -> 5 * gib
+        }
+        val count = if (nearClassicLimit) (upper / media.size).toInt() - 1
+            else (lower / media.size).toInt() + 2
         check(count <= MAX_BACKUP_DOCUMENTS && count.toLong() * media.size < upper)
         fun id() = UUID.randomUUID().toString()
         val customer = OrganizationNode(id(), null, OrganizationKind.CUSTOMER.code, "Cvičný zákazník", "", "", 1)
@@ -947,10 +960,11 @@ class StorageRuntimeQaTest {
         }
         val cut = BackupCut(id(), id(), listOf(customer, job, folder), documents)
         val archive = createWideFixture()
-        PortableBackupArchive.writeZip64Candidate(archive, cut) { media }
+        if (nearClassicLimit) PortableBackupArchive.write(archive, cut) { media }
+        else PortableBackupArchive.writeZip64Candidate(archive, cut) { media }
         val size = archive.length()
         assertTrue(size > lower && size < upper)
-        java.io.RandomAccessFile(archive, "r").use {
+        if (!nearClassicLimit) java.io.RandomAccessFile(archive, "r").use {
             it.seek(size - 42)
             assertEquals(0x504b0607, it.readInt())
         }
@@ -965,7 +979,11 @@ class StorageRuntimeQaTest {
             val (_, imports) = target.organizedImports(db)
             assertFalse(db.backupCatalog().hasNonSyntheticWork())
             val backup = target.backupStore(db, imports)
-            if (document == null) {
+            if (nearClassicLimit) {
+                val control = PortableBackupRestoreControl()
+                if (document == null) backup.restoreFromDocument(control) { archive.inputStream() }
+                else PortableBackupAndroidDocuments(context).restoreFromDocument(backup, document, control)
+            } else if (document == null) {
                 archive.inputStream().use { backup.restoreZip64CleanCandidate(it) }
             } else {
                 PortableBackupAndroidDocuments(context).restoreZip64CandidateFromDocument(backup, document)
@@ -1004,7 +1022,7 @@ class StorageRuntimeQaTest {
                 assertEquals(1L, db.documents().revisionCount(document.head.documentId))
             }
         }
-        println("CRAFTPLAN_WIDE_TABLET_RESTORED bytes=$size photos=$count revisions=$count systemPicker=$viaPicker")
+        println("CRAFTPLAN_WIDE_TABLET_RESTORED classicBoundary=$nearClassicLimit bytes=$size photos=$count revisions=$count systemPicker=$viaPicker")
     }
 
     @Test
