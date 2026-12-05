@@ -4,6 +4,12 @@
 
 **[Mapa závazků a dalších kroků M2–M5](docs/CRAFTPLAN_MAPA_ZAVAZKU.md)** propojuje hlavní plán, katalog požadavků, schválené UX a skutečné ověření. Je to rozcestník, nikoli nový rozsah vývoje.
 
+### M2: plán druhého importu historie vedle existujících zakázek
+
+**PASS 5. 12. 2026: 92/92 striktních offline JVM.** Bezzápisový plán V6 společně zpracuje vlastní i dříve přenesené kopie a vnořený Koš. Přemapovaly se identity fotek, revizí, složek a místních vazeb; původní doklady zůstaly přesně zachované. Neobnoví se objekt vyřazený už ve zdroji ani ten, který byl odstraněn po prvním přenosu. Vynucené použití archivní identity a duplicitní deklarace byly odmítnuty. Nově sestavený soubor s auditními vazbami se znovu přečetl.
+
+Pouze plán v paměti. **NOT RUN:** potvrzení v reálné databázi, APK, tablet. Další krok je uložit dříve přenesené doklady s trvalým klíčem pro opakování téhož potvrzení, atomicky s novými fotkami, bez vzniku oprávnění Galerie či Koše.
+
 ### M2: další záloha a čistá obnova zachovaly oddělenou historii (tablet)
 
 **PASS 5. 12. 2026: 90/90 striktních offline JVM, striktní QA APK a runner, 3/3 tablet SM-X936B (2,018 s).** Po importu kopie do obsazené syntetické Room vznikla nová záloha V6. Čistá testovací databáze zachovala tři fotky, přesné kóty, revize, umístění i původní přenesený doklad. Záměrná chyba zápisu posledního dokladu zrušila celou obnovu a po rekonciliaci po ní nezůstaly ani nové soubory. Opakování do už obsazeného prostoru se správně odmítlo. Po znovuotevření databáze prošel i další export; přenesený doklad nikdy nevytvořil živou položku Galerie, oprávnění Koše ani místní potvrzení dřívějšího importu. Migrace 14→15 přidává jednu oddělenou tabulku, všech 17 dosavadních schémat tabulek je shodných. Na tabletu prošly také starší migrační scénáře pro V5 a vnořený Koš.

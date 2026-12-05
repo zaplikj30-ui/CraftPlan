@@ -470,7 +470,7 @@ internal object PortableBackupArchive {
         }
     }
 
-    private fun verifyImportedHistory(cut: BackupCut, history: List<ImportedCopyHistoryEvidence>) {
+    internal fun verifyImportedHistory(cut: BackupCut, history: List<ImportedCopyHistoryEvidence>) {
         if (history.isEmpty()) return
         rejectUnless(cut.includesTrash, "Detached history requires a full cut")
         rejectUnless(history.size <= MAX_HISTORY_BUNDLES, "Too many imported history bundles")

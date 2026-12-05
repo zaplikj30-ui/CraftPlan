@@ -588,6 +588,70 @@ class PortableBackupArchiveTest {
     }
 
     @Test
+    fun occupiedReimportRemapsCarriedAndNativeHistoryWithoutRevivingRetiredPhotos() {
+        val backup = historyBackup()
+        val previous = backup.history.single()
+        val retired = checkNotNull(previous.audit.single().links.single { it.localTargetId != null }.localTargetId)
+        val before = backup.cut.documents.filterNot { it.head.documentId == retired }
+        val nested = backup.cut.nodes.single { it.kind == OrganizationKind.FOLDER }
+        val job = backup.cut.nodes.single { it.kind == OrganizationKind.JOB }
+        val copied = planOrganizationPhotoCopy(listOf(before.first()), nested)
+        val newTarget = copied.photos.single().target
+        val native = BackupCopyOperation(copied.intent, PhotoCopyReceipt(copied.intent.operationId, sha256(sample), nested.id,
+            listOf(PhotoCopyOrigin(newTarget.head.documentId, before.first().head.documentId,
+                checkNotNull(before.first().head.revisionId)))))
+        val both = backup.copy(cut = backup.cut.copy(
+            documents = before + newTarget, copyOperations = listOf(native),
+            organizationTrash = listOf(OrganizationTrashMarker(nested.id, job.id, id(), 10))),
+            history = listOf(previous.copy(locallyRetiredTargets = setOf(retired))))
+        val file = folder.newFile()
+        PortableBackupArchive.writeImportedHistoryCandidate(file, both) { sample }
+        val loaded = PortableBackupArchive.readImportedHistoryCandidate(file)
+        val forced = sequenceOf(retired, previous.importOperation.toString(), previous.archiveId, previous.archiveCutId,
+            previous.audit.single().archiveOperation.receipt.origins.first().sourceId)
+            .map(UUID::fromString).plus(generateSequence(UUID::randomUUID)).iterator()
+        val planned = planPortableBackupDetachedReimport(loaded, forced::next)
+        val newCut = planned.content.remapped
+        assertTrue(newCut.copyOperations.isEmpty())
+        assertEquals(1, newCut.organizationTrash.size)
+        assertEquals(10L, newCut.organizationTrash.single().trashedAt)
+        assertEquals(both.cut.documents.size, newCut.documents.size)
+        assertEquals(both.cut.documents.map(::firstMeasurement), newCut.documents.map(::firstMeasurement))
+        assertEquals(native, planned.nativeAudit.single().archiveOperation)
+        val after = planned.carried.single()
+        assertEquals(previous.archiveId, after.archiveId)
+        assertEquals(previous.archiveCutId, after.archiveCutId)
+        assertEquals(previous.archiveSha256, after.archiveSha256)
+        assertNotEquals(previous.importOperation, after.importOperation)
+        val originalAudit = previous.audit.single()
+        val newAudit = after.audit.single()
+        assertEquals(originalAudit.archiveOperation, newAudit.archiveOperation)
+        assertNotEquals(originalAudit.localDestinationId, newAudit.localDestinationId)
+        assertEquals(originalAudit.links.map { it.archiveTargetId }, newAudit.links.map { it.archiveTargetId })
+        val newRetired = after.locallyRetiredTargets.single()
+        assertNotEquals(retired, newRetired)
+        assertTrue(newCut.documents.none { it.head.documentId in setOf(retired, newRetired) })
+        val mappedSource = newCut.documents.single { it.head.documentId == newAudit.links.single { it.localTargetId == newRetired }.localSourceId }
+        assertEquals(mappedSource.head.revisionId, newAudit.links.single { it.localTargetId == newRetired }.localSourceRevisionId)
+        assertEquals(null, newAudit.links.single { it.archiveTargetId in originalAudit.archiveOperation.retiredTargetIds }.localTargetId)
+        val normalized = folder.newFile()
+        PortableBackupArchive.writeImportedHistoryCandidate(normalized, BackupWithImportedHistory(newCut, planned.carried)) { sample }
+        assertEquals(planned.carried, PortableBackupArchive.readImportedHistoryCandidate(normalized).history)
+    }
+
+    @Test
+    fun occupiedReimportRefusesConflictingDeclarationsAndNeverUsesAnArchivedIdentity() {
+        val backup = historyBackup()
+        val original = backup.history.single()
+        assertThrows(InvalidPortableBackup::class.java) {
+            planPortableBackupDetachedReimport(backup.copy(history = listOf(original, original)))
+        }
+        assertThrows(InvalidPortableBackup::class.java) {
+            planPortableBackupDetachedReimport(backup, nextIdentity = { original.importOperation })
+        }
+    }
+
+    @Test
     fun v6InvalidHistoryFailsBeforeWriteAndWithoutStaging() {
         val backup = historyBackup()
         val evidence = backup.history.single()

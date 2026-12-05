@@ -73,8 +73,82 @@ internal fun planPortableBackupHistoryImport(
     if (archiveSha256.length != 64 || archiveSha256.any { it !in "0123456789abcdef" } ||
         source.copyOperations.isEmpty()) throw InvalidPortableBackup("Missing source backup history")
     val planned = planPortableBackupCopyContent(source, nextIdentity, checkpoint)
+    val audit = buildNativeCopyHistoryAudit(source, planned, checkpoint)
+    return PortableBackupHistoryImportPlan(source.backupId, source.snapshotCutId, archiveSha256, planned.content, audit)
+}
+
+/** Re-importing a newer archive keeps the original read-only history but
+ * remaps its local references a second time. Neither returned audit is
+ * an operation receipt or authority to mutate an existing workspace. */
+internal data class PortableBackupDetachedReimportPlan(
+    val content: PortableBackupCopyPlan,
+    val nativeAudit: List<ImportedBackupCopyAudit>,
+    val carried: List<ImportedCopyHistoryEvidence>,
+)
+
+internal fun planPortableBackupDetachedReimport(
+    source: BackupWithImportedHistory,
+    nextIdentity: () -> UUID = UUID::randomUUID,
+    checkpoint: () -> Unit = {},
+): PortableBackupDetachedReimportPlan {
+    if (source.history.isEmpty()) throw InvalidPortableBackup("Missing detached history")
+    PortableBackupArchive.verifyImportedHistory(source.cut, source.history)
+    var remaining = PortableBackupArchive.MAX_HISTORY_BYTES
+    val historyIds = hashSetOf<String>()
+    for (bundle in source.history) {
+        checkpoint()
+        val bytes = ImportedCopyHistoryCodec.encode(bundle).size
+        if (bytes > remaining) throw InvalidPortableBackup("Imported history budget exceeded")
+        remaining -= bytes
+        historyIds += bundle.importOperation.toString()
+        historyIds += bundle.archiveId
+        historyIds += bundle.archiveCutId
+        historyIds += bundle.locallyRetiredTargets
+        for (record in bundle.audit) {
+            checkpoint()
+            reserveArchivedOperationIdentities(historyIds, record.archiveOperation, checkpoint)
+            record.localDestinationId?.let(historyIds::add)
+            for (link in record.links) {
+                link.localTargetId?.let(historyIds::add)
+                link.localSourceId?.let(historyIds::add)
+                link.localSourceRevisionId?.let(historyIds::add)
+            }
+        }
+    }
+    val mapped = planPortableBackupCopyContent(source.cut, nextIdentity, checkpoint,
+        extraReservedIds = historyIds, mapRevisions = true)
+    val carried = source.history.map { bundle ->
+        checkpoint()
+        val retired = bundle.locallyRetiredTargets.sorted().associateWith { mapped.allocateIdentity() }
+        bundle.copy(
+            importOperation = UUID.fromString(mapped.allocateIdentity()),
+            audit = bundle.audit.map { record ->
+                record.copy(
+                    localDestinationId = record.localDestinationId?.let(mapped.nodes::getValue),
+                    links = record.links.map { link ->
+                        checkpoint()
+                        link.copy(
+                            localTargetId = link.localTargetId?.let { retired[it] ?: mapped.photos.getValue(it) },
+                            localSourceId = link.localSourceId?.let(mapped.photos::getValue),
+                            localSourceRevisionId = link.localSourceRevisionId?.let(mapped.revisions::getValue),
+                        )
+                    },
+                )
+            },
+            locallyRetiredTargets = retired.values.toSet(),
+        )
+    }
+    PortableBackupArchive.verifyImportedHistory(mapped.content.remapped, carried)
+    return PortableBackupDetachedReimportPlan(mapped.content,
+        buildNativeCopyHistoryAudit(source.cut, mapped, checkpoint), carried)
+}
+
+private fun buildNativeCopyHistoryAudit(
+    source: BackupCut, planned: CopyContentMapping, checkpoint: () -> Unit,
+): List<ImportedBackupCopyAudit> {
+    if (source.copyOperations.isEmpty()) return emptyList()
     val archivedRevisions = source.documents.flatMap { it.revisions }.associateBy { it.revisionId }
-    val audit = source.copyOperations.map { operation ->
+    return source.copyOperations.map { operation ->
         val pins = operation.intent.sources.associateBy { it.head.documentId }
         val original = operation.copy(intent = operation.intent.copy(sources = operation.intent.sources.toList()),
             receipt = operation.receipt.copy(origins = operation.receipt.origins.toList()),
@@ -96,7 +170,6 @@ internal fun planPortableBackupHistoryImport(
                     planned.revisions[origin.sourceRevision])
             })
     }
-    return PortableBackupHistoryImportPlan(source.backupId, source.snapshotCutId, archiveSha256, planned.content, audit)
 }
 
 private data class CopyContentMapping(
@@ -104,29 +177,37 @@ private data class CopyContentMapping(
     val nodes: Map<String, String>,
     val photos: Map<String, String>,
     val revisions: Map<String, String>,
+    val allocateIdentity: () -> String,
 )
+
+private fun reserveArchivedOperationIdentities(
+    ids: MutableSet<String>, operation: BackupCopyOperation, checkpoint: () -> Unit,
+) {
+    checkpoint()
+    ids += operation.intent.operationId.toString()
+    ids += operation.intent.destination
+    for (pin in operation.intent.sources) {
+        checkpoint()
+        ids += pin.head.documentId
+        ids += pin.head.storageGeneration
+        pin.head.revisionId?.let(ids::add)
+        pin.head.previousRevisionId?.let(ids::add)
+        pin.placement?.let(ids::add)
+    }
+    operation.receipt.origins.forEach { ids += it.targetId }
+}
 
 private fun planPortableBackupCopyContent(
     source: BackupCut,
     nextIdentity: () -> UUID,
     checkpoint: () -> Unit,
+    extraReservedIds: Set<String> = emptySet(),
+    mapRevisions: Boolean = source.copyOperations.isNotEmpty(),
 ): CopyContentMapping {
     val sourcePhotos = PortableBackupArchive.verifyManifest(source)
     val existingIds = hashSetOf(source.backupId, source.snapshotCutId)
-    for (operation in source.copyOperations) {
-        checkpoint()
-        existingIds += operation.intent.operationId.toString()
-        existingIds += operation.intent.destination
-        for (pin in operation.intent.sources) {
-            checkpoint()
-            existingIds += pin.head.documentId
-            existingIds += pin.head.storageGeneration
-            pin.head.revisionId?.let(existingIds::add)
-            pin.head.previousRevisionId?.let(existingIds::add)
-            pin.placement?.let(existingIds::add)
-        }
-        operation.receipt.origins.forEach { existingIds += it.targetId }
-    }
+    existingIds += extraReservedIds
+    source.copyOperations.forEach { reserveArchivedOperationIdentities(existingIds, it, checkpoint) }
     source.nodes.forEach { existingIds += it.id }
     source.organizationTrash.forEach { existingIds += it.token }
     source.trashEntries.forEach {
@@ -164,7 +245,7 @@ private fun planPortableBackupCopyContent(
         photo.mediaId to photo.copy(id = PhotoId(newId()), mediaId = UUID.fromString(newId()))
     }
     val dimensions = mutableMapOf<UUID, UUID>()
-    val revisionMapping = if (source.copyOperations.isEmpty()) null else mutableMapOf<String, String>()
+    val revisionMapping = if (mapRevisions) mutableMapOf<String, String>() else null
     val documents = source.documents.map { document ->
         val oldHead = document.head
         val oldPhoto = oldPhotosById.getValue(oldHead.documentId)
@@ -211,5 +292,5 @@ private fun planPortableBackupCopyContent(
         includesTrash = source.includesTrash, organizationTrash = treeTrash)
     PortableBackupArchive.verifyManifest(remapped)
     return CopyContentMapping(PortableBackupCopyPlan(remapped, photoMapping), nodeIds, newPhotoIds,
-        revisionMapping.orEmpty())
+        revisionMapping.orEmpty(), ::newId)
 }
