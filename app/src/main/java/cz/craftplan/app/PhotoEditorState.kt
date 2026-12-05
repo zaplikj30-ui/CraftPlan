@@ -616,13 +616,13 @@ internal class PhotoEditorState(
             var success = false
             var permit: TrashEditorAccess.Permit? = null
             try {
-                if (treeTrashEnabled) {
-                    permit = storage.trashEditorAccess.tryTrash()
-                    if (permit == null) {
-                        organizationTrashBlockedByEditor = true
-                        completed(false)
-                        return@launch
-                    }
+                // Photo Trash exists even without the optional job/folder Trash.
+                // All writable editors on this store must be able to finish first.
+                permit = storage.trashEditorAccess.tryTrash()
+                if (permit == null) {
+                    organizationTrashBlockedByEditor = true
+                    completed(false)
+                    return@launch
                 }
                 importRefresh?.join()
                 organizationTrashRestoredToRecovery = withContext(Dispatchers.IO) { action() }
@@ -682,7 +682,6 @@ internal class PhotoEditorState(
     private var editorPermitCleanup: DisposableHandle? = null
 
     private suspend fun beginEditorAccess() {
-        if (!treeTrashEnabled) return
         check(editorPermit == null)
         val permit = storage.trashEditorAccess.openEditor()
         editorPermit = permit

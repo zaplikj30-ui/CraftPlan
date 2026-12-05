@@ -1989,6 +1989,69 @@ class StorageRuntimeQaTest {
         }
 
     @Test
+    fun legacyPhotoTrashWaitsForAnotherEditorUsingTheSameWorkspace() =
+        isolated(allowStandardM2Tablet = true, timeoutMs = 45_000) {
+            // Gate the device/package through isolated(...) before emulating
+            // the ordinary feature switches. This never opens ordinary app data.
+            val noTrial = object : android.app.Application() {
+                init { attachBaseContext(context) }
+                override fun getPackageName() = "cz.craftplan.app"
+            }
+            val id = PhotoId(UUID.randomUUID().toString())
+            val original = seedV2Photo(id)
+            withDatabase { db ->
+                val (organization, imports) = organizedImports(db)
+                val storage = DocumentStorage(repository(db), imports, organization,
+                    trash = trashStore(db))
+                withContext(Dispatchers.Main) {
+                    val owners = androidx.lifecycle.ViewModelStore()
+                    val editor = PhotoEditorState(noTrial, storage.synthetic, storage)
+                    val browser = PhotoEditorState(noTrial, storage.synthetic, storage)
+                    owners.put("isolated-legacy-editor", editor)
+                    owners.put("isolated-legacy-browser", browser)
+                    suspend fun awaitState(label: String, ready: () -> Boolean) {
+                        repeat(250) {
+                            if (ready()) return
+                            delay(20)
+                        }
+                        error("Timed out waiting for $label; editor=${editor.storageDiagnostic}, browser=${browser.photoListStatus}")
+                    }
+                    try {
+                        assertFalse(editor.treeTrashEnabled)
+                        assertFalse(browser.treeTrashEnabled)
+                        editor.openPhoto(id)
+                        browser.refreshImports()
+                        awaitState("legacy editor and photo catalog") {
+                            !editor.openingPhoto && browser.photoListStatus == PhotoListStatus.READY
+                        }
+                        assertNotNull(editor.photo)
+                        editor.editGesture(true)
+                        val blocked = kotlinx.coroutines.CompletableDeferred<Boolean>()
+                        browser.trashOrganizationPhotos(setOf(id)) { blocked.complete(it) }
+                        assertFalse("Legacy photo Trash accepted while another editor was active", withTimeout(5_000) { blocked.await() })
+                        assertTrue(browser.organizationTrashBlockedByEditor)
+                        assertTrue(imports.list().trashEntries.isEmpty())
+                        assertEquals(original.version, imports.open(id).version)
+                        editor.editGesture(false)
+                        editor.closePhoto()
+                        val accepted = kotlinx.coroutines.CompletableDeferred<Boolean>()
+                        browser.trashOrganizationPhotos(setOf(id)) { accepted.complete(it) }
+                        assertTrue(withTimeout(5_000) { accepted.await() })
+                        awaitState("catalog includes the trashed photo") {
+                            browser.importedPhotos.trashEntries.any { it.photoId == id.documentId }
+                        }
+                        browser.restoreOrganizationPhotos(browser.importedPhotos.trashEntries.filter { it.photoId == id.documentId })
+                        awaitState("photo restored to catalog") { id in browser.importedPhotos.confirmed }
+                        val restored = imports.open(id)
+                        assertArrayEquals(photoBytes, restored.photoBytes)
+                        assertEquals(original.version, restored.version)
+                        assertEquals(original.snapshot, restored.snapshot)
+                    } finally { owners.clear() }
+                }
+            }
+        }
+
+    @Test
     fun standardBackupSecondWindowCannotOpenSameWorkspace() =
         isolated(allowStandardM2Tablet = true, timeoutMs = 65_000) {
             val inst = InstrumentationRegistry.getInstrumentation()
