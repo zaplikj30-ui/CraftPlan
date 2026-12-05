@@ -1,6 +1,7 @@
 package cz.craftplan.app
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -13,6 +14,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Text
+import androidx.compose.material3.Switch
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -24,6 +26,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import java.io.File
 import java.time.LocalDate
@@ -45,9 +49,41 @@ internal class PortableBackupUiState(
     private val operationEnded: (restoreAttempt: Boolean) -> Unit,
     private val wideCandidate: Boolean = false,
     private val startupGate: () -> PortableBackupStartup? = { null },
+    private val trashOptionsOverride: SharedPreferences? = null,
 ) {
     private val documents = PortableBackupAndroidDocuments(context.applicationContext)
     private var archive: File? = null
+    val hasTrashOption: Boolean get() = wideCandidate
+    private val backupPreferences = if (wideCandidate)
+        trashOptionsOverride ?: context.applicationContext.getSharedPreferences("portable_backup_options", Context.MODE_PRIVATE)
+    else null
+    var includeTrash by mutableStateOf(backupPreferences?.getBoolean("include_trash", true) ?: true)
+        private set
+    var savingTrashChoice by mutableStateOf(false)
+        private set
+
+    fun changeTrashChoice(include: Boolean) {
+        val preferences = backupPreferences ?: return
+        if (include == includeTrash || busy || pickerOpen || prepared || savingTrashChoice || recoveryBlocked) return
+        savingTrashChoice = true
+        scope.launch {
+            try {
+                val saved = withContext(Dispatchers.IO) {
+                    preferences.edit().putBoolean("include_trash", include).commit()
+                }
+                if (saved) {
+                    includeTrash = include
+                    if (notice == R.string.backup_trash_option_save_failed) notice = null
+                } else notice = R.string.backup_trash_option_save_failed
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                notice = R.string.backup_trash_option_save_failed
+            } finally {
+                savingTrashChoice = false
+            }
+        }
+    }
     var restoreControl by mutableStateOf<PortableBackupRestoreControl?>(null)
         private set
 
@@ -66,13 +102,14 @@ internal class PortableBackupUiState(
         private set
 
     fun prepare() {
-        if (archive != null) return
+        if (archive != null || savingTrashChoice) return
+        val withTrash = includeTrash
         start(R.string.backup_working_prepare) {
             var generated: File? = null
             try {
                 val shareable = withContext(Dispatchers.IO) {
                     val store = backupStore()
-                    val file = if (wideCandidate) store.exportZip64CandidateToPrivateStage()
+                    val file = if (wideCandidate) store.exportZip64CandidateToPrivateStage(withTrash)
                         else store.exportToPrivateStage()
                     generated = file
                     file.length() <= MAX_BACKUP_FILE_BYTES
@@ -89,7 +126,7 @@ internal class PortableBackupUiState(
     }
 
     fun openPicker(): Boolean {
-        if (busy || pickerOpen || recoveryBlocked || !mayStart()) return false
+        if (busy || pickerOpen || savingTrashChoice || recoveryBlocked || !mayStart()) return false
         pickerOpen = true
         return true
     }
@@ -163,11 +200,11 @@ internal class PortableBackupUiState(
             val store = withContext(Dispatchers.IO) { backupStore() }
             openedStore = store
             control.checkpoint()
-            if (wideCandidate) documents.restoreZip64CandidateFromDocument(store, uri, control)
-            else documents.restoreFromDocument(store, uri, control)
+            val cut = if (wideCandidate) documents.restoreZip64CandidateFromDocument(store, uri, control)
+                else documents.restoreFromDocument(store, uri, control)
             restored = true
             releasePrivateStage()
-            notice = R.string.backup_restored
+            notice = if (cut.includesTrash) R.string.backup_restored else R.string.backup_restored_without_trash
         } finally {
             // The user can otherwise leave this dialog after a live-process
             // write failure and create unrelated work before restart repair.
@@ -190,7 +227,7 @@ internal class PortableBackupUiState(
     }
 
     fun dismiss(): Boolean {
-        if (busy || pickerOpen) return false
+        if (busy || pickerOpen || savingTrashChoice) return false
         releasePrivateStage()
         notice = null
         chooser = null
@@ -227,6 +264,7 @@ internal class PortableBackupUiState(
                     is BackupRestoreCancelled -> R.string.backup_restore_cancelled
                     is BackupTargetNotEmpty -> R.string.backup_target_not_empty
                     is BackupSourceNeedsReview -> R.string.backup_pending_photos
+                    is BackupTrashSelectionConflict -> R.string.backup_trash_conflict
                     is BackupPublicationUncertain -> R.string.backup_restore_uncertain
                     is BackupArchiveTooLarge -> R.string.backup_archive_too_large
                     is InvalidPortableBackup, is ImportValidationFailure -> R.string.backup_archive_invalid
@@ -283,7 +321,7 @@ internal fun PortableBackupDialog(state: PortableBackupUiState, onDismiss: () ->
             R.string.backup_restore_verifying else R.string.backup_restore_receiving
         else -> state.notice
     }
-    val interactive = !state.busy && !state.pickerOpen && candidate == null
+    val interactive = !state.busy && !state.pickerOpen && !state.savingTrashChoice && candidate == null
     val chooserTitle = stringResource(R.string.backup_share)
     AlertDialog(
         onDismissRequest = ::dismiss,
@@ -292,6 +330,18 @@ internal fun PortableBackupDialog(state: PortableBackupUiState, onDismiss: () ->
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(stringResource(R.string.backup_test_scope))
                 Text(stringResource(R.string.backup_unencrypted_notice))
+                if (state.hasTrashOption) {
+                    val option = stringResource(R.string.backup_include_trash_option)
+                    Text(option)
+                    Switch(
+                        modifier = Modifier.semantics { contentDescription = option },
+                        checked = state.includeTrash,
+                        onCheckedChange = state::changeTrashChoice,
+                        enabled = interactive && !state.prepared,
+                    )
+                    Text(stringResource(if (state.includeTrash) R.string.backup_trash_included
+                        else R.string.backup_trash_omitted))
+                }
                 Button(onClick = state::prepare, enabled = interactive && !state.prepared, modifier = Modifier.fillMaxWidth()) {
                     Text(stringResource(R.string.backup_prepare))
                 }
@@ -334,7 +384,12 @@ internal fun PortableBackupDialog(state: PortableBackupUiState, onDismiss: () ->
         AlertDialog(
             onDismissRequest = { candidate = null },
             title = { Text(stringResource(R.string.backup_restore_confirmation_title)) },
-            text = { Text(stringResource(R.string.backup_restore_confirmation)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(stringResource(R.string.backup_restore_confirmation))
+                    if (state.hasTrashOption) Text(stringResource(R.string.backup_trash_restore_caveat))
+                }
+            },
             confirmButton = {
                 Button(onClick = { candidate = null; state.restoreSelected(uri) }) {
                     Text(stringResource(R.string.backup_restore_now))

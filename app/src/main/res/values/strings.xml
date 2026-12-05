@@ -432,6 +432,13 @@
     <string name="backup_startup_failed">Výsledek obnovy zatím nelze bezpečně ověřit. CraftPlan nic dalšího nezapíše.</string>
     <string name="backup_startup_retry">Zkusit znovu</string>
     <string name="backup_share_cache_full">CraftPlan ještě uchovává dříve nabídnuté kopie. Tuto zálohu místo sdílení ulož jako ZIP.</string>
+    <string name="backup_include_trash_option">Zahrnout Koš do zálohy</string>
+    <string name="backup_trash_included">Koš je součástí zálohy.</string>
+    <string name="backup_trash_omitted">Koš není součástí zálohy.</string>
+    <string name="backup_trash_restore_caveat">Pokud záloha neobsahuje Koš, jeho obsah se neobnoví.</string>
+    <string name="backup_trash_conflict">Koš nelze vynechat, protože na něj odkazuje zachovaná práce. Záloha nebyla vytvořena.</string>
+    <string name="backup_trash_option_save_failed">Volbu zahrnutí Koše se nepodařilo uložit.</string>
+    <string name="backup_restored_without_trash">Záloha je obnovená. Koš nebyl její součástí.</string>
     <string name="backup_share_too_large">Tuto velkou zálohu nejdřív ulož jako ZIP.</string>
     <string name="backup_restore_receiving">Načítám soubor zálohy…</string>
     <string name="backup_restore_received">Načteno %1$d MiB</string>

@@ -121,10 +121,11 @@ internal class PortableBackupStore(
      * Creating the archive never sends it or replaces a user's existing file. */
     suspend fun exportToPrivateStage(): File = exportToPrivateStage(wide = false)
 
-    internal suspend fun exportZip64CandidateToPrivateStage(): File = exportToPrivateStage(wide = true)
+    internal suspend fun exportZip64CandidateToPrivateStage(includeTrash: Boolean = true): File =
+        exportToPrivateStage(wide = true, includeTrash = includeTrash)
 
-    private suspend fun exportToPrivateStage(wide: Boolean): File {
-        val cut = confirmedCut()
+    private suspend fun exportToPrivateStage(wide: Boolean, includeTrash: Boolean = true): File {
+        val cut = selectPortableBackupTrash(confirmedCut(), includeTrash)
         val context = currentCoroutineContext()
         val stage = Files.createTempFile(scratchDirectory().toPath(), ".craftplan-backup-", ".zip").toFile()
         var completed = false

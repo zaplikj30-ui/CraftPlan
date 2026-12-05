@@ -59,6 +59,7 @@ internal data class BackupCut(
     val documents: List<BackupDocument>,
     val copyOperations: List<BackupCopyOperation> = emptyList(),
     val trashEntries: List<PhotoTrashEntry> = emptyList(),
+    val includesTrash: Boolean = true,
 )
 
 /** Only completed operations travel with a whole-workspace backup. */
@@ -72,6 +73,8 @@ internal object PortableBackupArchive {
     private const val LEGACY_FORMAT = 1
     private const val COPY_PROVENANCE_FORMAT = 2
     private const val PHOTO_TRASH_FORMAT = 3
+    private const val SCOPE_FULL = 0
+    private const val SCOPE_WITHOUT_TRASH = 1
     private const val MAX_COPY_INTENT_BYTES = 512 * 1024
     private const val MEASUREMENT_ENCODING = 1
 
@@ -276,6 +279,7 @@ internal object PortableBackupArchive {
         val documents = cut.documents.associateBy { it.head.documentId }
         val seen = hashSetOf<String>()
         for (entry in cut.trashEntries) {
+            rejectUnless(cut.includesTrash || entry.restoredToRecovery, "Excluded trash is present in backup")
             requireUuid(entry.photoId)
             requireUuid(entry.token)
             entry.originalNodeId?.let(::requireUuid)
@@ -329,7 +333,7 @@ internal object PortableBackupArchive {
             d.writeInt(MEASUREMENT_ENCODING)
             d.writeUTF(cut.backupId)
             d.writeUTF(cut.snapshotCutId)
-            d.writeByte(0) // Confirmed whole workspace, including trash if present.
+            d.writeByte(if (cut.includesTrash) SCOPE_FULL else SCOPE_WITHOUT_TRASH)
             d.writeInt(cut.nodes.size)
             for (node in cut.nodes) {
                 d.writeUTF(node.id); d.optional(node.parentId); d.writeInt(node.kindCode)
@@ -377,7 +381,11 @@ internal object PortableBackupArchive {
             "Unsupported backup format")
         val backupId = d.readUTF()
         val snapshotCutId = d.readUTF()
-        rejectUnless(d.readUnsignedByte() == 0, "Unsupported backup scope")
+        val includesTrash = when (d.readUnsignedByte()) {
+            SCOPE_FULL -> true
+            SCOPE_WITHOUT_TRASH -> false
+            else -> throw InvalidPortableBackup("Unsupported backup scope")
+        }
         val nodes = List(d.count(MAX_BACKUP_NODES)) {
             OrganizationNode(d.readUTF(), d.optional(), d.readInt(), d.optional(), d.optional(),
                 d.optional(), d.readLong())
@@ -437,7 +445,7 @@ internal object PortableBackupArchive {
             }
         }
         rejectUnless(d.read() == -1, "Unexpected manifest bytes")
-        BackupCut(backupId, snapshotCutId, nodes, documents, operations, trash)
+        BackupCut(backupId, snapshotCutId, nodes, documents, operations, trash, includesTrash)
     }
 
     private const val CLASSIC_ZIP_END_BYTES = 22L

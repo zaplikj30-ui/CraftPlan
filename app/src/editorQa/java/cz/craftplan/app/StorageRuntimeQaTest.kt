@@ -13,6 +13,7 @@ import java.io.File
 import java.io.IOException
 import java.nio.file.Files
 import java.util.UUID
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
@@ -705,6 +706,89 @@ class StorageRuntimeQaTest {
                     assertTrue(db2.photoTrash().all().isEmpty())
                     assertEquals(setOf(first, id2), targetImports.list().inOrganization(job.id).toSet())
                 }
+            } finally {
+                check(zip.delete())
+            }
+        }
+    }
+
+    @Test
+    fun candidateBackupWithoutTrashPreservesActiveAndSourcePhotos() = isolated(allowIsolatedM2Tablet = true) {
+        val activeId = PhotoId(UUID.randomUUID().toString())
+        val active = seedV2Photo(activeId)
+        lateinit var trashedId: PhotoId
+        val archive = withDatabase { db ->
+            val (_, imports) = organizedImports(db)
+            val staged = imports.receiveInto(photoBytes.inputStream(), null, PhotoQuality.FULL, null)
+            trashedId = imports.confirm(staged, StoredPhoto.synthetic.copy(id = staged.photoId, mediaId = UUID.randomUUID()))
+                .snapshot.photo.id
+            trashStore(db).trash(mapOf(trashedId to PhotoTrashLocation(null)), UUID.randomUUID(), 100)
+            val zip = backupStore(db, imports).exportZip64CandidateToPrivateStage(includeTrash = false)
+            assertEquals(trashedId.name, db.photoTrash().all().single().photoId)
+            assertNotNull(db.documents().head(trashedId.name))
+            assertEquals(active.snapshot, imports.open(activeId).snapshot)
+            zip
+        }
+        try {
+            val destination = newBackupTarget()
+            destination.withDatabase { db ->
+                val (_, imports) = destination.organizedImports(db)
+                val restored = archive.inputStream().use { destination.backupStore(db, imports).restoreZip64CleanCandidate(it) }
+                assertFalse(restored.includesTrash)
+                assertEquals(listOf(activeId), imports.list().confirmed)
+                assertTrue(db.photoTrash().all().isEmpty())
+                assertNull(db.documents().head(trashedId.name))
+                val reopened = imports.open(activeId)
+                assertEquals(active.snapshot, reopened.snapshot)
+                assertEquals(active.version, reopened.version)
+                assertArrayEquals(photoBytes, reopened.photoBytes)
+            }
+        } finally {
+            check(archive.delete())
+        }
+    }
+
+    @Test
+    fun candidateExportKeepsOneRoomCutDuringMoveAndRevision() = isolated(allowIsolatedM2Tablet = true) {
+        val id = PhotoId(UUID.randomUUID().toString())
+        val old = seedV2Photo(id)
+        withDatabase { db ->
+            val (organization, imports) = organizedImports(db)
+            val (_, job) = organization.createJobWithCustomer(
+                UUID.randomUUID().toString(), listOf("Cvičný", "", ""),
+                UUID.randomUUID().toString(), "Cvičná zakázka", "", "",
+            )
+            val now = DocumentSave(old.version, old.editGeneration + 1,
+                old.snapshot.copy(showNotes = !old.snapshot.showNotes))
+            val cutTaken = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val resume = java.util.concurrent.CountDownLatch(1)
+            val zip = kotlinx.coroutines.coroutineScope {
+                val exporting = async(kotlinx.coroutines.Dispatchers.IO) {
+                    backupStore(db, imports) { photo, bytes ->
+                        val candidate = ImportCandidate(photo.id, photo.sha256)
+                        previewJpeg(candidate, bytes, photo).bitmap.recycle()
+                        cutTaken.complete(Unit)
+                        check(resume.await(20, java.util.concurrent.TimeUnit.SECONDS))
+                    }.exportZip64CandidateToPrivateStage()
+                }
+                try {
+                    withTimeout(20_000) { cutTaken.await() }
+                    organization.moveConfirmedPhotos(mapOf(id to null), job.id)
+                    assertEquals(now.ack, imports.save(now))
+                } finally {
+                    resume.countDown()
+                }
+                exporting.await()
+            }
+            try {
+                val stored = PortableBackupArchive.readZip64Candidate(zip)
+                val archived = stored.documents.single()
+                assertNull(archived.nodeId)
+                assertEquals(old.targetId, archived.head.revisionId)
+                assertEquals(old.snapshot, SnapshotCodec.decode(archived.revisions.single().snapshot))
+                assertEquals(job.id, organization.placement(id))
+                assertEquals(now.snapshot, imports.open(id).snapshot)
+                assertEquals(2L, db.documents().revisionCount(id.name))
             } finally {
                 check(zip.delete())
             }
