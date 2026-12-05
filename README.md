@@ -4,6 +4,14 @@
 
 **[Mapa závazků a dalších kroků M2–M5](docs/CRAFTPLAN_MAPA_ZAVAZKU.md)** propojuje hlavní plán, katalog požadavků, schválené UX a skutečné ověření. Je to rozcestník, nikoli nový rozsah vývoje.
 
+### M2: ochrana při startu po přerušené obnově
+
+V oddělené standardní zkoušce čekají zobrazení editoru, první kontrola katalogu a obnovení čekajícího výsledku fotoaparátu na kontrolu žurnálů čisté obnovy i importu kopie. Běžná instalace tuto větev obnovy ještě nepoužívá. Přijetí z druhého okna je svázáno s životností prvního pracovního ViewModelu, ne pouze s tím, zda je jeho okno vidět. Doklad výsledku není náhrada kontroly žurnálu.
+
+**PASS:** 5/5 cílených JVM testů, přísná offline kompilace a 1/1 fyzická zkouška SM-X936B (2,922 s). Při obsazeném zámku skutečné úložiště po znovuvytvoření aktivity zpřístupnilo jen hlášku a opakování kontroly; druhé okno nepustilo k práci. Otisky databáze a tří fotografií se do odblokování nezměnily. Po uvolnění zámku šla práce znovu otevřít. Zkouška nesimulovala pád procesu ani nedoručovala výsledek fotoaparátu (jeho pořadí ověřeno jen z kódu). Cílové APK `7f20b12e75562493d9adf3b96567a5130fce123d4101e908386eec52a2af975e`, runner `4724df69aa2f38dc55b14a33b2934a000c75e2bdbab2f7b666f4bc5167b3c77d`; běžná instalace nezměněna. [Zrušení při pomalém čtení ze systémového výběru už na tabletu prošlo](docs/CRAFTPLAN_MAPA_ZAVAZKU.md#nezávislá-kontrola-příjmu-a-výsledku-obnovy), bez pozdního zápisu. Syntetický poskytovatel se sestavuje jen při výslovném příznaku `-PcraftplanSlowBackupProviderQa=true` v izolované Android QA; ostatní APK jej neobsahují.
+
+**Před běžným zapojením:** prokázat hranici ochrany na předprodukční instalaci založené na běžném profilu, včetně zachované migrace, nejednoznačného žurnálu a odkazu na původní média. Aktivaci velké zálohy, importu jako kopie ani trvalého výmazu tento krok nezapíná.
+
 ### M2: výsledek přímé obnovy v nabídce Zálohování
 
 Pouze oddělený balíček `m2standardqa` v Zálohování načte trvalý výsledek po kontrole žurnálu. Zobrazí ověřený dokončený nebo nedokončený pokus, bez automatického přehrání obnovy. Při nejasném dokladu nabídne ověření znovu a netvrdí úspěch. Při nejistotě samotného úložiště platí stávající ochrana před dalším zápisem. Z nabídky lze odejít i s nepřečteným výsledkem; až do potvrzení přesného pokusu se nepovolí další přímá obnova. Tlačítko **Rozumím výsledku obnovy** odloží pouze místní výsledek, ne fotky, zakázky nebo samotnou zálohu.

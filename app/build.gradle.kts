@@ -31,6 +31,11 @@ val isolatedM2StandardQa = providers.gradleProperty("craftplanM2StandardQa").orN
 require(!isolatedM2StandardQa || (androidQaEnabled && !isolatedM2TabletQa && !configureM1 && !jvmCoverageEnabled)) {
     "M2 standard QA requires isolated Android QA, without stress QA, M1 signing, or coverage."
 }
+// The SAF fixture should not appear in the system picker during other QA.
+val slowBackupProviderQa = providers.gradleProperty("craftplanSlowBackupProviderQa").orNull == "true"
+require(!slowBackupProviderQa || isolatedM2StandardQa) {
+    "The synthetic document provider is only available in isolated M2 standard instrumentation."
+}
 // One-off, isolated release verification; never changes the normal M1 identity.
 val releaseCheck = providers.gradleProperty("craftplanReleaseCheck").orNull == "true"
 require(!releaseCheck || (!configureM1 && !androidQaEnabled && !jvmCoverageEnabled && !isolatedM2StandardQa)) {
@@ -120,7 +125,7 @@ android {
         jacocoVersion = "0.8.15"
     }
 
-    if (androidQaEnabled && isolatedM2StandardQa) {
+    if (slowBackupProviderQa) {
         sourceSets.getByName("androidTest").manifest.srcFile("src/m2StandardQaTest/AndroidManifest.xml")
         sourceSets.getByName("androidTest").java.srcDir("src/m2StandardQaTest/java")
     }

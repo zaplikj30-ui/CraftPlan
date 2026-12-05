@@ -2129,6 +2129,93 @@ class StorageRuntimeQaTest {
         }
 
     @Test
+    fun standardBackupStartupGateSurvivesRecreationAndCompetingTask() =
+        isolated(allowStandardM2Tablet = true, timeoutMs = 65_000) {
+            val inst = InstrumentationRegistry.getInstrumentation()
+            val app = context.applicationContext as android.app.Application
+            val ui = StandardBackupRestartUi(inst.uiAutomation, context)
+            val root = context.filesDir
+            val database = File(root, "m1-documents.db")
+            check(database.isFile) { "Expected seeded isolated test workspace" }
+            val media = root.listFiles().orEmpty().filter {
+                it.isFile && it.name.startsWith("photo-") && it.name.endsWith(".jpg")
+            }
+            check(media.size == 3 && media.all { it.length() == photoBytes.size.toLong() })
+            val witnesses = (media + database).associateWith { sha256(it.readBytes()) }
+            fun assertUnchanged() {
+                for ((file, hash) in witnesses) assertEquals(hash, sha256(file.readBytes()))
+            }
+
+            val resumed = java.util.concurrent.LinkedBlockingQueue<MainActivity>()
+            val callbacks = object : android.app.Application.ActivityLifecycleCallbacks {
+                override fun onActivityCreated(activity: android.app.Activity, state: android.os.Bundle?) = Unit
+                override fun onActivityStarted(activity: android.app.Activity) = Unit
+                override fun onActivityPaused(activity: android.app.Activity) = Unit
+                override fun onActivityStopped(activity: android.app.Activity) = Unit
+                override fun onActivitySaveInstanceState(activity: android.app.Activity, state: android.os.Bundle) = Unit
+                override fun onActivityDestroyed(activity: android.app.Activity) = Unit
+                override fun onActivityResumed(activity: android.app.Activity) {
+                    if (activity is MainActivity) resumed.add(activity)
+                }
+            }
+            fun newWindow(): MainActivity = inst.startActivitySync(android.content.Intent(context, MainActivity::class.java)
+                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or
+                    android.content.Intent.FLAG_ACTIVITY_MULTIPLE_TASK)) as MainActivity
+            fun waitResumed(differentFrom: MainActivity): MainActivity {
+                val deadline = android.os.SystemClock.uptimeMillis() + 8_000
+                while (android.os.SystemClock.uptimeMillis() < deadline) {
+                    val activity = resumed.poll(100, java.util.concurrent.TimeUnit.MILLISECONDS) ?: continue
+                    if (activity !== differentFrom) return activity
+                }
+                error("Expected recreation of the isolated workspace Activity")
+            }
+            fun assertClosedGate() {
+                ui.await(R.string.backup_startup_failed)
+                ui.assertAbsent(R.string.organization_menu, R.string.organization_add, R.string.backup_settings)
+                assertUnchanged()
+            }
+
+            val blocker = PortableBackupScratch.acquire(root)
+            var released = false
+            var first: MainActivity? = null
+            var recreated: MainActivity? = null
+            var second: MainActivity? = null
+            app.registerActivityLifecycleCallbacks(callbacks)
+            try {
+                first = newWindow()
+                assertClosedGate()
+                val original = checkNotNull(first)
+                val originalTask = original.taskId
+                inst.runOnMainSync { original.recreate() }
+                val owner = waitResumed(original)
+                recreated = owner
+                assertEquals(originalTask, owner.taskId)
+                assertClosedGate()
+
+                second = newWindow()
+                assertNotEquals(owner.taskId, second.taskId)
+                ui.await(R.string.backup_workspace_window_title)
+                ui.assertAbsent(R.string.organization_menu, R.string.organization_add, R.string.backup_settings)
+                ui.click(R.string.backup_workspace_window_close)
+                assertClosedGate()
+
+                blocker.close()
+                released = true
+                ui.click(R.string.backup_startup_retry)
+                ui.await(R.string.organization_menu)
+                val storage = AppDocumentStorage.get(context)
+                val photos = storage.imports.list().confirmed
+                assertEquals(3, photos.size)
+                for (id in photos) assertArrayEquals(photoBytes, storage.imports.open(id).photoBytes)
+                println("CRAFTPLAN_STARTUP_RECREATION_STAYED_CLOSED_OK")
+            } finally {
+                if (!released) blocker.close()
+                app.unregisterActivityLifecycleCallbacks(callbacks)
+                inst.runOnMainSync { second?.finish(); recreated?.finish(); first?.finish() }
+            }
+        }
+
+    @Test
     fun standardBackupSecondWindowCannotOpenSameWorkspace() =
         checkStandardBackupSecondWindow(activeFlows = false)
 
