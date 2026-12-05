@@ -42,14 +42,17 @@ class PortableBackupTrashUiQaTest {
             val text = app.getString(label)
             val deadline = SystemClock.uptimeMillis() + 10_000
             while (SystemClock.uptimeMillis() < deadline) {
-                val root = instrumentation.uiAutomation.rootInActiveWindow
+                val automation = instrumentation.uiAutomation
+                if (Build.VERSION.SDK_INT >= 34) automation.clearCache()
+                val root = automation.rootInActiveWindow
                 val nodes = ArrayDeque<AccessibilityNodeInfo>()
                 if (root != null) nodes.add(root)
                 while (nodes.isNotEmpty()) {
                     val node = nodes.removeFirst()
                     if (node.isVisibleToUser && node.packageName?.toString() == app.packageName &&
                         (node.text?.toString() == text || node.contentDescription?.toString() == text) &&
-                        (!click || node.isEnabled && node.isClickable)) return node
+                        (!click || node.isEnabled && node.isCheckable &&
+                            node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK })) return node
                     for (n in 0 until node.childCount) node.getChild(n)?.let(nodes::add)
                 }
                 SystemClock.sleep(120)

@@ -8,6 +8,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -23,11 +25,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import java.io.File
 import java.time.LocalDate
@@ -332,13 +334,24 @@ internal fun PortableBackupDialog(state: PortableBackupUiState, onDismiss: () ->
                 Text(stringResource(R.string.backup_unencrypted_notice))
                 if (state.hasTrashOption) {
                     val option = stringResource(R.string.backup_include_trash_option)
-                    Text(option)
-                    Switch(
-                        modifier = Modifier.semantics { contentDescription = option },
-                        checked = state.includeTrash,
-                        onCheckedChange = state::changeTrashChoice,
-                        enabled = interactive && !state.prepared,
-                    )
+                    // One labelled switch: touching its text works as well as touching the thumb.
+                    Row(
+                        modifier = Modifier.fillMaxWidth().toggleable(
+                            value = state.includeTrash,
+                            enabled = interactive && !state.prepared,
+                            role = Role.Switch,
+                            onValueChange = state::changeTrashChoice,
+                        ),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(option, modifier = Modifier.weight(1f))
+                        Switch(
+                            checked = state.includeTrash,
+                            onCheckedChange = null,
+                            enabled = interactive && !state.prepared,
+                        )
+                    }
                     Text(stringResource(if (state.includeTrash) R.string.backup_trash_included
                         else R.string.backup_trash_omitted))
                 }
