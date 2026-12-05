@@ -21,6 +21,24 @@ class PortableBackupRestoreJournalTest {
     @get:Rule val folder = TemporaryFolder()
 
     @Test
+    fun wideRestoreJournalRoundTripsBeyondLegacyAndCopyBounds() {
+        val root = folder.newFolder()
+        val attempt = PortableBackupRestoreJournal.Attempt(UUID(3, 5),
+            List(MAX_ZIP64_DOCUMENTS) { i ->
+                PortableBackupRestoreJournal.Media("photo-${UUID(0, i.toLong())}-${"a".repeat(64)}.heic",
+                    MAX_PHOTO_BYTES, "k".repeat(96))
+            })
+        val journal = PortableBackupRestoreJournal(root, ::syncJournalDir)
+        journal.reserve(attempt)
+        assertEquals(attempt, journal.read())
+        journal.finish(attempt)
+        assertNull(journal.read())
+        val copy = PortableBackupRestoreJournal(root, ::syncJournalDir, PortableBackupRestoreJournal.Mode.COPY)
+        assertThrows(IOException::class.java) { copy.reserve(attempt) }
+        assertNull(copy.read())
+    }
+
+    @Test
     fun restartKeepsRecordAfterWriterIsKilledAndOrdinaryScratchIsCleaned() {
         val directory = folder.newFolder()
         val ready = File(directory, "child-ready")

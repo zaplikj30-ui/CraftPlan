@@ -17,7 +17,9 @@ import java.util.zip.ZipOutputStream
 /** Candidate format limits, independent of Room's schema. V1 accepts only archives
  * this writer produces: ordinary single-volume ZIP, stored entries, no comments. */
 internal const val MAX_BACKUP_FILE_BYTES = 2L * 1024 * 1024 * 1024
-internal const val MAX_BACKUP_DOCUMENTS = 2_000
+internal const val MAX_BACKUP_DOCUMENTS = 2_000 // Classic ZIP and copy/Trash operation scope.
+internal const val MAX_ZIP64_DOCUMENTS = 24_000
+private const val MAX_ZIP64_REVISIONS = 48_000
 internal const val MAX_BACKUP_RETIRED_COPY_TARGETS = MAX_BACKUP_DOCUMENTS
 internal const val MAX_BACKUP_NODES = 10_000
 internal const val MAX_BACKUP_SNAPSHOT_BYTES = 32 * 1024 * 1024
@@ -26,9 +28,9 @@ private const val MAX_MANIFEST_BYTES = MAX_BACKUP_SNAPSHOT_BYTES + 16 * 1024 * 1
 private const val ZIP_ENTRY_OVERHEAD_BUDGET = 1024L
 // Bound impossible input before spooling it, without a separate QA byte allotment.
 // This follows the maximum size/count of the current photo-only manifest.
-private const val MAX_ZIP64_FORMAT_BYTES =
-    MAX_BACKUP_DOCUMENTS.toLong() * MAX_PHOTO_BYTES + MAX_MANIFEST_BYTES +
-        ZIP_ENTRY_OVERHEAD_BUDGET * (MAX_BACKUP_DOCUMENTS + 2)
+private fun zip64FormatBytes(documents: Int): Long =
+    documents.toLong() * MAX_PHOTO_BYTES + MAX_MANIFEST_BYTES +
+        ZIP_ENTRY_OVERHEAD_BUDGET * (documents + 2)
 private const val HEADER = "craftplan-backup.bin"
 private const val MANIFEST_DIGEST = "craftplan-backup.sha256"
 
@@ -36,14 +38,20 @@ internal class InvalidPortableBackup(message: String, cause: Exception? = null) 
 
 /** Transport bounds only. Actual capacity is checked by export/restore, while the
  * ZIP64 bound follows the payload the current format can represent. */
-internal enum class PortableBackupArchivePolicy(val maxBytes: Long, val allowsZip64: Boolean) {
-    CLASSIC(MAX_BACKUP_FILE_BYTES, false),
-    ZIP64_CANDIDATE(MAX_ZIP64_FORMAT_BYTES, true);
+internal enum class PortableBackupArchivePolicy(
+    val maxBytes: Long, val allowsZip64: Boolean, val maxDocuments: Int,
+    val maxRevisions: Int, val maxCentralDirectoryBytes: Long,
+) {
+    CLASSIC(MAX_BACKUP_FILE_BYTES, false, MAX_BACKUP_DOCUMENTS, MAX_BACKUP_REVISIONS, 1024L * 1024),
+    ZIP64_CANDIDATE(zip64FormatBytes(MAX_ZIP64_DOCUMENTS), true, MAX_ZIP64_DOCUMENTS,
+        MAX_ZIP64_REVISIONS, 6L * 1024 * 1024),
+    ZIP64_COPY(zip64FormatBytes(MAX_BACKUP_DOCUMENTS), true, MAX_BACKUP_DOCUMENTS,
+        MAX_BACKUP_REVISIONS, 1024L * 1024);
 
     /** Conservative upper bound for the fixed, STORED entry layout. */
     fun checkedWriteUpperBound(mediaBytes: Long, manifestBytes: Int, mediaEntries: Int): Long {
         if (mediaBytes < 0 || manifestBytes !in 1..MAX_MANIFEST_BYTES ||
-            mediaEntries !in 0..MAX_BACKUP_DOCUMENTS) throw InvalidPortableBackup("Archive size limit")
+            mediaEntries !in 0..maxDocuments) throw InvalidPortableBackup("Archive size limit")
         val overhead = manifestBytes.toLong() + ZIP_ENTRY_OVERHEAD_BUDGET * (mediaEntries + 2)
         // Subtract before adding; even out-of-range callers cannot wrap the total.
         if (overhead > maxBytes || mediaBytes > maxBytes - overhead)
@@ -192,7 +200,7 @@ internal object PortableBackupArchive {
         rejectUnless(allowRetiredCopyTargets || cut.copyOperations.none { it.retiredTargetIds.isNotEmpty() },
             "Copy retirement metadata requires candidate support")
         rejectUnless(allowOrganizationTrash || cut.organizationTrash.isEmpty(), "Unsupported organization Trash")
-        val photos = verifyManifest(cut)
+        val photos = verifyManifest(cut, policy)
         verifyImportedHistory(cut, importedHistory)
         val manifest = encode(cut, importedHistory)
         rejectUnless(output.isFile && output.length() == 0L, "Expected empty private stage")
@@ -255,7 +263,7 @@ internal object PortableBackupArchive {
         allowOrganizationTrash: Boolean = false,
         allowHistoryForFixture: Boolean = false,
         onImportedHistory: ((List<ImportedCopyHistoryEvidence>) -> Unit)? = null,
-    ): BackupCut = readWithDirectoryPolicy(file, PortableBackupArchivePolicy.ZIP64_CANDIDATE,
+    ): BackupCut = readWithDirectoryPolicy(file, PortableBackupArchivePolicy.ZIP64_COPY,
         stageMedia, beforeStagingMedia, checkpoint, allowOrganizationTrash = true,
         allowRetiredCopyTargets = true, onImportedHistory = onImportedHistory.takeIf { allowHistoryForFixture },
         beforeMedia = {
@@ -290,9 +298,9 @@ internal object PortableBackupArchive {
                 val manifestBytes = zip.readExact(manifest, MAX_MANIFEST_BYTES)
                 val claimedDigest = zip.readExact(digest, 64).toString(Charsets.US_ASCII)
                 rejectUnless(sha256(manifestBytes) == claimedDigest, "Manifest digest differs")
-                val (cut, history) = decode(manifestBytes, allowOrganizationTrash, allowRetiredCopyTargets,
+                val (cut, history) = decode(manifestBytes, policy, allowOrganizationTrash, allowRetiredCopyTargets,
                     allowImportedHistory = onImportedHistory != null)
-                val photos = verifyManifest(cut)
+                val photos = verifyManifest(cut, policy)
                 verifyImportedHistory(cut, history)
                 rejectUnless(byName.keys == (photos.map(::path) + HEADER + MANIFEST_DIGEST).toSet(), "ZIP entries do not match manifest")
                 val mediaBytes = photos.sumOf { it.size.toLong() }
@@ -318,10 +326,12 @@ internal object PortableBackupArchive {
         }
     }
 
-    internal fun verifyManifest(cut: BackupCut): List<StoredPhoto> {
+    internal fun verifyManifest(
+        cut: BackupCut, policy: PortableBackupArchivePolicy = PortableBackupArchivePolicy.CLASSIC,
+    ): List<StoredPhoto> {
         requireUuid(cut.backupId)
         requireUuid(cut.snapshotCutId)
-        rejectUnless(cut.nodes.size <= MAX_BACKUP_NODES && cut.documents.size <= MAX_BACKUP_DOCUMENTS, "Object limit")
+        rejectUnless(cut.nodes.size <= MAX_BACKUP_NODES && cut.documents.size <= policy.maxDocuments, "Object limit")
         val nodes = verifyOrganizationMetadata(cut.nodes)
         val documents = cut.documents.associate { it.head.documentId to it.nodeId }
         verifyCopyMetadata(cut.copyOperations, documents.keys)
@@ -335,7 +345,7 @@ internal object PortableBackupArchive {
             }
         }
         verifyTrashMetadata(cut.trashEntries, documents, cut.nodes, cut.organizationTrash, cut.includesTrash)
-        return verifyDocumentHistory(cut.documents, nodes.keys)
+        return verifyDocumentHistory(cut.documents, nodes.keys, policy)
     }
 
     internal fun verifyOrganizationMetadata(organization: List<OrganizationNode>): Map<String, OrganizationNode> {
@@ -398,8 +408,11 @@ internal object PortableBackupArchive {
 
     }
 
-    internal fun verifyDocumentHistory(documents: List<BackupDocument>, nodes: Set<String>): List<StoredPhoto> {
-        rejectUnless(documents.size <= MAX_BACKUP_DOCUMENTS, "Selected document limit")
+    internal fun verifyDocumentHistory(
+        documents: List<BackupDocument>, nodes: Set<String>,
+        policy: PortableBackupArchivePolicy = PortableBackupArchivePolicy.CLASSIC,
+    ): List<StoredPhoto> {
+        rejectUnless(documents.size <= policy.maxDocuments, "Selected document limit")
         val photoIds = hashSetOf<String>()
         val mediaIds = hashSetOf<UUID>()
         val operations = hashSetOf<String>()
@@ -423,7 +436,7 @@ internal object PortableBackupArchive {
                 rejectUnless(rev.documentId == h.documentId && rev.storageGeneration == h.storageGeneration &&
                     rev.previousRevisionId == chain.getOrNull(i + 1)?.revisionId && rev.editGeneration > 0 &&
                     operations.add(rev.saveOperationId) && revisions.add(rev.revisionId) &&
-                    revisions.size <= MAX_BACKUP_REVISIONS, "Invalid revision chain")
+                    revisions.size <= policy.maxRevisions, "Invalid revision chain")
                 snapshotBytes += rev.snapshot.size
                 rejectUnless(rev.snapshot.size in 1..MAX_SNAPSHOT_BYTES && snapshotBytes <= MAX_BACKUP_SNAPSHOT_BYTES &&
                     sha256(rev.snapshot) == rev.snapshotDigest, "Snapshot size or digest differs")
@@ -600,7 +613,7 @@ internal object PortableBackupArchive {
     }.toByteArray().also { rejectUnless(it.size <= MAX_MANIFEST_BYTES, "Manifest size limit") }
 
     private fun decode(
-        bytes: ByteArray, allowOrganizationTrash: Boolean, allowRetiredCopyTargets: Boolean,
+        bytes: ByteArray, policy: PortableBackupArchivePolicy, allowOrganizationTrash: Boolean, allowRetiredCopyTargets: Boolean,
         allowImportedHistory: Boolean,
     ): BackupWithImportedHistory =
         DataInputStream(ByteArrayInputStream(bytes)).use { d ->
@@ -627,12 +640,12 @@ internal object PortableBackupArchive {
         }
         var count = 0
         var total = 0L
-        val documents = List(d.count(MAX_BACKUP_DOCUMENTS)) {
+        val documents = List(d.count(policy.maxDocuments)) {
             val head = DocumentHead(d.readUTF(), d.readUTF(), d.readUTF(), d.optional())
             val placement = d.optional()
-            val n = d.count(MAX_BACKUP_REVISIONS)
+            val n = d.count(policy.maxRevisions - count)
             count += n
-            rejectUnless(count <= MAX_BACKUP_REVISIONS, "Revision count limit")
+            rejectUnless(count <= policy.maxRevisions, "Revision count limit")
             val rows = List(n) {
                 val id = d.readUTF()
                 val previous = d.optional()
@@ -724,7 +737,6 @@ internal object PortableBackupArchive {
     private const val ZIP64_END_BYTES = 56L
     private const val CLASSIC_UINT16_MAX = 0xffff
     private const val CLASSIC_UINT32_MAX = 0xffffffffL
-    private const val CENTRAL_DIRECTORY_MAX_BYTES = 1024L * 1024
 
     private fun checkZipDirectoryBounds(file: File, policy: PortableBackupArchivePolicy): Int = RandomAccessFile(file, "r").use { input ->
         // Bound the directory before ZipFile opens it. This is intentionally
@@ -744,7 +756,7 @@ internal object PortableBackupArchive {
             length == CLASSIC_UINT32_MAX || start == CLASSIC_UINT32_MAX
         if (!hasPlaceholder && start <= end && length == end - start) {
             rejectUnless(diskEntries == entries, "Invalid ZIP directory count")
-            return@use boundedZipDirectory(entries.toLong(), length, start, end)
+            return@use boundedZipDirectory(entries.toLong(), length, start, end, policy)
         }
 
         rejectUnless(policy.allowsZip64, "Unsupported ZIP directory")
@@ -773,12 +785,14 @@ internal object PortableBackupArchive {
             (entries == CLASSIC_UINT16_MAX || entries.toLong() == wideEntries) &&
             (length == CLASSIC_UINT32_MAX || length == wideLength) &&
             (start == CLASSIC_UINT32_MAX || start == wideStart), "Conflicting ZIP64 directory fields")
-        boundedZipDirectory(wideEntries, wideLength, wideStart, wideEnd)
+        boundedZipDirectory(wideEntries, wideLength, wideStart, wideEnd, policy)
     }
 
-    private fun boundedZipDirectory(count: Long, length: Long, start: Long, end: Long): Int {
-        rejectUnless(count in 2L..(MAX_BACKUP_DOCUMENTS + 2L) &&
-            length in (46L * count)..CENTRAL_DIRECTORY_MAX_BYTES &&
+    private fun boundedZipDirectory(
+        count: Long, length: Long, start: Long, end: Long, policy: PortableBackupArchivePolicy,
+    ): Int {
+        rejectUnless(count in 2L..(policy.maxDocuments + 2L) &&
+            length in (46L * count)..policy.maxCentralDirectoryBytes &&
             start in 1L..end && length == end - start, "Invalid ZIP directory size")
         return count.toInt()
     }

@@ -17,6 +17,15 @@ class PortableBackupDirectRestoreReceiptTest {
     }
 
     @Test
+    fun largeDirectRestoreReceiptIsBoundToExactPhotoCount() {
+        val maximum = published.copy(photos = MAX_ZIP64_DOCUMENTS)
+        val evidence = BackupDirectRestoreEvidence.from(maximum)
+        assertEquals(maximum, validatedDirectRestoreSlot(listOf(maximum), listOf(evidence)))
+        reject(listOf(maximum.copy(photos = MAX_ZIP64_DOCUMENTS + 1)), listOf(evidence))
+        reject(listOf(maximum.copy(photos = MAX_ZIP64_DOCUMENTS - 1)), listOf(evidence))
+    }
+
+    @Test
     fun lostOrUnrelatedEvidenceIsNotAResult() {
         val evidence = BackupDirectRestoreEvidence.from(published)
         reject(listOf(published), emptyList()) // Includes a v16 receipt.

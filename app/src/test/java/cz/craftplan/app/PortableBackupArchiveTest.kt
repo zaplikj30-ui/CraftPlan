@@ -297,7 +297,7 @@ class PortableBackupArchiveTest {
             }
         }
         assertThrows(InvalidPortableBackup::class.java) {
-            candidate.checkedWriteUpperBound(0, manifest, MAX_BACKUP_DOCUMENTS + 1)
+            candidate.checkedWriteUpperBound(0, manifest, MAX_ZIP64_DOCUMENTS + 1)
         }
     }
 
@@ -321,6 +321,49 @@ class PortableBackupArchiveTest {
         assertSame(noSpace, caught)
         assertEquals(0, stage.length())
         assertArrayEquals(sample, previous.readBytes())
+    }
+
+    @Test
+    fun isolatedZip64RoundTripKeepsOverTwentyThousandPhotoHistories() {
+        val n = 20_001
+        val documents = List(n) { document(null) }
+        val cut = cut().copy(documents = documents)
+        val file = folder.newFile()
+        assertThrows(InvalidPortableBackup::class.java) {
+            PortableBackupArchive.write(file, cut) { error("Legacy path cannot accept this count") }
+        }
+        var written = 0
+        PortableBackupArchive.writeZip64Candidate(file, cut) { written++; sample }
+        assertEquals(n, written)
+        var read = 0
+        val reopened = PortableBackupArchive.readZip64CandidateForRestore(file, beforeStagingMedia = {
+            assertEquals(n * sample.size.toLong(), it)
+        }) { photo, bytes ->
+            assertEquals(documents[read].head.documentId, photo.id.documentId)
+            assertArrayEquals(sample, bytes)
+            read++
+        }
+        assertEquals(n, read)
+        assertEquals(documents.map { it.head }, reopened.documents.map { it.head })
+        assertEquals(documents.map { doc -> doc.revisions.map { it.snapshotDigest } },
+            reopened.documents.map { doc -> doc.revisions.map { it.snapshotDigest } })
+        assertThrows(InvalidPortableBackup::class.java) {
+            PortableBackupArchive.readZip64ForCopyPreparation(file, beforeStagingMedia = {
+                error("Occupied copy must refuse before staging the photos")
+            }, stageMedia = { _, _ -> error("No occupied copy") }, checkpoint = {})
+        }
+    }
+
+    @Test
+    fun hundredGbPayloadAtTwentyThousandPhotosIsValidForCapacityPlanning() {
+        val n = 20_000
+        val bytes = n * 5_000_000L
+        val wide = PortableBackupArchivePolicy.ZIP64_CANDIDATE
+        assertTrue(wide.checkedWriteUpperBound(bytes, 15 * 1024 * 1024, n) > bytes)
+        val copy = PortableBackupArchivePolicy.ZIP64_COPY
+        assertThrows(InvalidPortableBackup::class.java) {
+            copy.checkedWriteUpperBound(bytes, 15 * 1024 * 1024, n)
+        }
     }
 
     @Test

@@ -9,7 +9,10 @@ internal class BackupTrashSelectionConflict : IOException("Trash exclusion confl
 /** Projects a confirmed workspace cut into the explicitly selected scope.
  * Nothing is written and all surviving identities, bytes and placements stay
  * intact. An empty Trash is not the same as an omitted Trash. */
-internal fun selectPortableBackupTrash(cut: BackupCut, includeTrash: Boolean): BackupCut {
+internal fun selectPortableBackupTrash(
+    cut: BackupCut, includeTrash: Boolean,
+    policy: PortableBackupArchivePolicy = PortableBackupArchivePolicy.CLASSIC,
+): BackupCut {
     if (includeTrash) return cut
 
     val excluded = cut.trashEntries.asSequence()
@@ -19,7 +22,7 @@ internal fun selectPortableBackupTrash(cut: BackupCut, includeTrash: Boolean): B
     if (excluded.isEmpty() && cut.organizationTrash.isEmpty()) return cut.copy(includesTrash = false)
 
     // Validate before filtering; an omitted scope must not hide an invalid original.
-    PortableBackupArchive.verifyManifest(cut)
+    PortableBackupArchive.verifyManifest(cut, policy)
     val hiddenNodes = if (cut.organizationTrash.isEmpty()) emptySet()
         else OrganizationTrashTree.build(cut.nodes, cut.organizationTrash).hiddenIds
     cut.documents.filter { it.nodeId in hiddenNodes }.forEach { excluded += it.head.documentId }

@@ -75,6 +75,53 @@ class PortableBackupWideDiskQa {
         }
     }
 
+    @Test
+    fun writesAndRestoresHundredGbOfSyntheticPhotosOnDedicatedDisk() {
+        val configured = System.getenv("CRAFTPLAN_HUNDRED_GB_QA_DIR")
+        assumeTrue("Set a dedicated disposable disk explicitly for the 100 GB rehearsal", !configured.isNullOrBlank())
+        val workspace = Path.of(checkNotNull(configured)).toRealPath()
+        val targetBytes = 100_000_000_000L
+        val reserve = 16L * 1024 * 1024 * 1024
+        require(Files.isDirectory(workspace) && Files.getFileStore(workspace).usableSpace >= 225_000_000_000L) {
+            "100 GB QA requires at least 225 GB free for archive, restored media and reserve"
+        }
+        val scratch = Files.createTempDirectory(workspace, "craftplan-100gb-qa-")
+        try {
+            val edge = 3072
+            val media = syntheticJpeg(edge)
+            val hash = sha256(media)
+            val count = (targetBytes / media.size).toInt() + 1
+            require(count in (MAX_BACKUP_DOCUMENTS + 1)..MAX_ZIP64_DOCUMENTS)
+            val cut = fixture(count, edge, media.size, hash)
+            val output = Files.createFile(scratch.resolve("archive.zip")).toFile()
+            val restored = Files.createDirectory(scratch.resolve("restored"))
+            fun free(bytes: Long) {
+                check(Files.getFileStore(scratch).usableSpace >= bytes + reserve) { "Dedicated test disk below reserve" }
+            }
+            PortableBackupArchive.writeZip64CandidateForExport(output, cut,
+                beforeWrite = ::free, checkpoint = {}, beforeMedia = ::free) { media }
+            assertTrue(output.length() > targetBytes)
+            var seen = 0
+            val reopened = PortableBackupArchive.readZip64CandidateForRestore(output, ::free) { photo, bytes ->
+                free(bytes.size.toLong())
+                val target = restored.resolve(photo.mediaId.toString())
+                Files.write(target, bytes, java.nio.file.StandardOpenOption.CREATE_NEW)
+                assertEquals(hash, sha256(Files.readAllBytes(target)))
+                seen++
+            }
+            assertEquals(count, seen)
+            assertEquals(cut.documents.map { it.head }, reopened.documents.map { it.head })
+            assertEquals(cut.documents.map { it.revisions.single().snapshotDigest },
+                reopened.documents.map { it.revisions.single().snapshotDigest })
+            println("CRAFTPLAN_WIDE_DISK_QA size=${output.length()} photos=$count restored=$seen")
+        } finally {
+            // Only paths under the fresh, uniquely named fixture created above.
+            Files.walk(scratch).use { paths ->
+                paths.sorted(Comparator.reverseOrder()).forEach { Files.deleteIfExists(it) }
+            }
+        }
+    }
+
     private fun fixture(count: Int, edge: Int, size: Int, hash: String): BackupCut {
         fun id() = UUID.randomUUID().toString()
         val documents = List(count) {

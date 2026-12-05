@@ -25,8 +25,13 @@ internal class PortableBackupRestoreJournal(
     private val syncDirectory: (File) -> Unit,
     private val mode: Mode = Mode.RESTORE,
 ) {
-    internal enum class Mode(val fileName: String, val magic: Int) {
-        RESTORE(FILE, 0x43505232), COPY(".copy-publication-v1", 0x43504331),
+    internal enum class Mode(
+        val fileName: String, val magic: Int, val maxEntries: Int, val maxRecordBytes: Int,
+    ) {
+        // Per-entry size is bounded by the fixed media name, file-key ASCII
+        // validation and numeric fields. Keep the existing on-disk encoding.
+        RESTORE(FILE, 0x43505232, MAX_ZIP64_DOCUMENTS, 6 * 1024 * 1024),
+        COPY(".copy-publication-v1", 0x43504331, MAX_BACKUP_DOCUMENTS, 448 * 1024),
     }
 
     internal data class Media(val canonicalName: String, val size: Int, val fileKey: String) {
@@ -55,7 +60,7 @@ internal class PortableBackupRestoreJournal(
                 }
             }
         }.toByteArray()
-        if (body.size > MAX_RECORD_BYTES - DIGEST_BYTES) throw IOException("Restore journal size limit")
+        if (body.size > mode.maxRecordBytes - DIGEST_BYTES) throw IOException("Restore journal size limit")
         val temp = Files.createTempFile(scratch.toPath(), ".publication-record-", ".tmp")
         try {
             FileOutputStream(temp.toFile()).use { out ->
@@ -76,15 +81,15 @@ internal class PortableBackupRestoreJournal(
         val journal = path()
         if (Files.notExists(journal, NOFOLLOW_LINKS)) return null
         if (!Files.isRegularFile(journal, NOFOLLOW_LINKS)) throw IOException("Invalid restore journal file")
-        val raw = Files.newInputStream(journal, READ, NOFOLLOW_LINKS).use { it.readNBytes(MAX_RECORD_BYTES + 1) }
-        if (raw.size !in (24 + DIGEST_BYTES)..MAX_RECORD_BYTES) throw IOException("Restore journal length")
+        val raw = Files.newInputStream(journal, READ, NOFOLLOW_LINKS).use { it.readNBytes(mode.maxRecordBytes + 1) }
+        if (raw.size !in (24 + DIGEST_BYTES)..mode.maxRecordBytes) throw IOException("Restore journal length")
         val body = raw.copyOfRange(0, raw.size - DIGEST_BYTES)
         if (!MessageDigest.isEqual(digest(body), raw.copyOfRange(body.size, raw.size))) throw IOException("Restore journal digest")
         return DataInputStream(ByteArrayInputStream(body)).use { input ->
             if (input.readInt() != mode.magic) throw IOException("Restore journal version")
             val id = UUID(input.readLong(), input.readLong())
             val count = input.readInt()
-            if (count !in 0..MAX_BACKUP_DOCUMENTS) throw IOException("Restore journal entry limit")
+            if (count !in 0..mode.maxEntries) throw IOException("Restore journal entry limit")
             val entries = List(count) { Media(input.readUTF(), input.readInt(), input.readUTF()) }
             if (input.read() != -1) throw IOException("Unexpected restore journal data")
             Attempt(id, entries).also(::validate)
@@ -148,7 +153,7 @@ internal class PortableBackupRestoreJournal(
 
     private fun validate(attempt: Attempt) {
         val entries = attempt.media
-        if (entries.size > MAX_BACKUP_DOCUMENTS ||
+        if (entries.size > mode.maxEntries ||
             entries.any { !NAME.matches(it.canonicalName) || it.size !in 1..MAX_PHOTO_BYTES ||
                 it.fileKey.length !in 1..96 || it.fileKey.any { char -> char !in ' '..'~' } } ||
             entries.map { it.canonicalName }.toSet().size != entries.size) {
@@ -161,7 +166,6 @@ internal class PortableBackupRestoreJournal(
     companion object {
         internal const val FILE = ".restore-publication-v1"
         private const val DIGEST_BYTES = 32
-        private const val MAX_RECORD_BYTES = 448 * 1024
         /** Presence alone blocks a read-only Trash preview: never acquire
          * a scratch lease or try to repair an unknown publication here. */
         fun definitelyAbsentForTrashPreview(scratch: File): Boolean {

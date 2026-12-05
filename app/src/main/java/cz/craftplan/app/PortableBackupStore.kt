@@ -164,13 +164,14 @@ internal class PortableBackupStore(
 
     private suspend fun capturedBackup(
         allowOrganizationTrash: Boolean, includeTrash: Boolean, allowDetachedHistory: Boolean,
+        policy: PortableBackupArchivePolicy,
     ): BackupWithImportedHistory = transactions.read {
         val detached = hasDetachedHistory()
         if (detached && !allowDetachedHistory) throw BackupImportedHistoryExportUnsupported()
-        val full = readConfirmedCut(allowOrganizationTrash)
+        val full = readConfirmedCut(allowOrganizationTrash, policy = policy)
         val history = if (detached) projectDetachedRetirements(full, readDetachedHistory(checkNotNull(importedHistory)))
             else emptyList()
-        val selected = selectPortableBackupTrash(full, includeTrash)
+        val selected = selectPortableBackupTrash(full, includeTrash, policy)
         if (!includeTrash && history.isNotEmpty()) {
             // Validate before projecting so an opt-out cannot hide invalid evidence.
             PortableBackupArchive.verifyImportedHistory(full, history)
@@ -229,6 +230,7 @@ internal class PortableBackupStore(
 
     private suspend fun DocumentDao.readConfirmedCut(
         allowOrganizationTrash: Boolean,
+        policy: PortableBackupArchivePolicy = PortableBackupArchivePolicy.CLASSIC,
         daos: BackupCutDaos = BackupCutDaos(organizationDao, photoDao, backupDao, copyDao, trashDao, organizationTrashDao),
     ): BackupCut {
         val (organizationDao, photoDao, backupDao, copyDao, trashDao, organizationTrashDao) = daos
@@ -239,7 +241,9 @@ internal class PortableBackupStore(
         val placements = organizationDao.publishedPlacements().associate { it.photoId to it.nodeId }
         var snapshots = 0L
         var rows = 0
-        val documents = confirmedPhotoIds().map { id ->
+        val ids = confirmedPhotoIds()
+        if (ids.size > policy.maxDocuments) throw InvalidPortableBackup("Document count limit")
+        val documents = ids.map { id ->
             currentCoroutineContext().ensureActive()
             val h = head(id) ?: throw InvalidPortableBackup("Missing document")
             val chain = mutableListOf<DocumentRevision>()
@@ -247,7 +251,7 @@ internal class PortableBackupStore(
             var revisionId = h.revisionId
             while (revisionId != null) {
                 val current = revisionId
-                if (!visited.add(current) || ++rows > 20_000) throw InvalidPortableBackup("Unusable revision chain")
+                if (!visited.add(current) || ++rows > policy.maxRevisions) throw InvalidPortableBackup("Unusable revision chain")
                 val row = revision(current) ?: throw InvalidPortableBackup("Missing revision")
                 snapshots += row.snapshot.size
                 if (snapshots > MAX_BACKUP_SNAPSHOT_BYTES) throw InvalidPortableBackup("Snapshot size limit")
@@ -1116,7 +1120,8 @@ internal class PortableBackupStore(
     private suspend fun exportToPrivateStageLocked(
         wide: Boolean, includeTrash: Boolean, allowOrganizationTrash: Boolean, allowDetachedHistory: Boolean,
     ): File {
-        val backup = capturedBackup(allowOrganizationTrash, includeTrash, allowDetachedHistory)
+        val policy = if (wide) PortableBackupArchivePolicy.ZIP64_CANDIDATE else PortableBackupArchivePolicy.CLASSIC
+        val backup = capturedBackup(allowOrganizationTrash, includeTrash, allowDetachedHistory, policy)
         val cut = backup.cut
         val context = currentCoroutineContext()
         val stage = Files.createTempFile(scratchDirectory().toPath(), ".craftplan-backup-", ".zip").toFile()
@@ -1482,6 +1487,7 @@ internal class PortableBackupStore(
                 BackupArchivedHistoryRow(it.importOperation.toString(), it.archiveSha256, ImportedCopyHistoryCodec.encode(it))
             }
             val cut = detached?.cut ?: when (policy) {
+                PortableBackupArchivePolicy.ZIP64_COPY -> error("Use copy preparation for occupied targets")
                 PortableBackupArchivePolicy.CLASSIC ->
                     PortableBackupArchive.readForRestore(file, beforeStagingMedia, stageMedia)
                 PortableBackupArchivePolicy.ZIP64_CANDIDATE -> if (allowOrganizationTrash)

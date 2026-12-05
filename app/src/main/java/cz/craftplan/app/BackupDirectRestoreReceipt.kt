@@ -20,7 +20,7 @@ internal data class BackupDirectRestoreReceipt(
     val committed: Int,
 ) {
     fun validated(): BackupDirectRestoreReceipt {
-        if (slot != 1 || committed !in 0..1 || photos !in 0..MAX_BACKUP_DOCUMENTS ||
+        if (slot != 1 || committed !in 0..1 || photos !in 0..MAX_ZIP64_DOCUMENTS ||
             !isUuid(operationId) || !isUuid(backupId) || !isUuid(snapshotCutId)) {
             throw BackupDirectRestoreNeedsReview()
         }

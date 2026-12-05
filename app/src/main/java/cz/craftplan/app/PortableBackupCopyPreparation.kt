@@ -141,7 +141,7 @@ internal class PortableBackupPreparedCopy private constructor(
                 openSource().use { input ->
                     val source = DigestInputStream(input, archiveHash)
                     FileOutputStream(zip).use { output ->
-                        receivePortableBackup(source, output, PortableBackupArchivePolicy.ZIP64_CANDIDATE.maxBytes,
+                        receivePortableBackup(source, output, PortableBackupArchivePolicy.ZIP64_COPY.maxBytes,
                             availableBytes, ::checkActive, knownBytes = (input as? PortableBackupSizedSource)?.knownBytes
                         ) { control?.reportReceived(it) }
                     }
