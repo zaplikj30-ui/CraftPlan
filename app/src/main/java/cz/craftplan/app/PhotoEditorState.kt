@@ -430,6 +430,14 @@ internal class PhotoEditorState(
     var organizationTrashRestoredToRecovery by mutableStateOf<Int?>(null)
         private set
 
+    enum class TrashPurgeOutcome { CHECK_AGAIN, FILES_PENDING, COMPLETE }
+    var organizationTrashPurgeOutcome by mutableStateOf<TrashPurgeOutcome?>(null)
+        private set
+    var organizationTrashHasPendingPurge by mutableStateOf(false)
+        private set
+    val canConfirmFixtureTrashPurge: Boolean
+        get() = treeTrashEnabled && storage.backup?.canConfirmFixtureTrashPurge == true
+
     private data class TrashBatch(val expected: Map<PhotoId, PhotoTrashLocation>, val token: UUID, val time: Long)
     private var lastTrashBatch: TrashBatch? = null
 
@@ -437,6 +445,7 @@ internal class PhotoEditorState(
         organizationTrashFailed = false
         organizationTrashBlockedByEditor = false
         organizationTrashRestoredToRecovery = null
+        organizationTrashPurgeOutcome = null
     }
 
     fun trashOrganizationPhotos(ids: Set<PhotoId>, completed: (Boolean) -> Unit) {
@@ -499,6 +508,77 @@ internal class PhotoEditorState(
                 organizationBusy = false
             }
             completed(result)
+        }
+    }
+
+    fun confirmFixtureTrashPurge(selection: TrashPurgeSelection, confirmation: TrashPurgeConfirmation) {
+        val backup = storage.backup ?: return
+        if (!canConfirmFixtureTrashPurge || organizationBusy) return
+        if (!canInteractWithOrganizationCopies() || photoListStatus != PhotoListStatus.READY) {
+            organizationTrashPurgeOutcome = TrashPurgeOutcome.CHECK_AGAIN
+            return
+        }
+        val frozen = selection.canonicalGroupSelection()
+        organizationBusy = true
+        clearOrganizationTrashMessage()
+        viewModelScope.launch {
+            var committed = false
+            try {
+                withContext(Dispatchers.IO) {
+                    val prepared = backup.prepareQaTrashGroupRetirement(frozen, UUID.randomUUID(), confirmation)
+                    backup.commitQaTrashGroupRetirement(prepared, confirmation)
+                    committed = true
+                    backup.cleanupQaRetiredTrashGroup(prepared)
+                }
+                organizationTrashPurgeOutcome = TrashPurgeOutcome.COMPLETE
+                treeTrashBatch = null
+                lastTrashBatch = null
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                organizationTrashPurgeOutcome = if (committed) TrashPurgeOutcome.FILES_PENDING
+                    else TrashPurgeOutcome.CHECK_AGAIN
+            } finally {
+                organizationBusy = false
+            }
+            refreshOrganization()
+            refreshImports()
+            refreshFixtureTrashPurgePending()
+        }
+    }
+
+    fun refreshFixtureTrashPurgePending() {
+        val backup = storage.backup ?: return
+        if (!canConfirmFixtureTrashPurge) return
+        viewModelScope.launch {
+            try {
+                organizationTrashHasPendingPurge = withContext(Dispatchers.IO) { backup.hasQaPendingTrashGroups() }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                // Leave a known pending action visible if a later read fails.
+            }
+        }
+    }
+
+    fun finishFixtureTrashPurge() {
+        val backup = storage.backup ?: return
+        if (!canConfirmFixtureTrashPurge || !canInteractWithOrganizationCopies()) return
+        organizationBusy = true
+        viewModelScope.launch {
+            try {
+                val resumed = withContext(Dispatchers.IO) { backup.resumeQaConfirmedTrashGroups() }
+                organizationTrashPurgeOutcome = if (resumed > 0) TrashPurgeOutcome.COMPLETE else null
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                organizationTrashPurgeOutcome = TrashPurgeOutcome.FILES_PENDING
+            } finally {
+                organizationBusy = false
+            }
+            refreshOrganization()
+            refreshImports()
+            refreshFixtureTrashPurgePending()
         }
     }
 

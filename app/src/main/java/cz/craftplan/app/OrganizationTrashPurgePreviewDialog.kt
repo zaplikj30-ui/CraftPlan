@@ -6,6 +6,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -14,15 +16,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 
-/** QA preview only. There is intentionally no destructive action here. */
+/** Preview is read-only until an explicit, fixture-authorized confirmation. */
 @Composable
 internal fun OrganizationTrashPurgePreviewDialog(
     preview: TrashPurgeConfirmationPreview, thumbnails: OrganizationThumbnails,
-    originalPhotoNumbers: Map<String, Int>, onClose: () -> Unit,
+    originalPhotoNumbers: Map<String, Int>, onConfirm: (() -> Unit)? = null,
+    busy: Boolean = false, onClose: () -> Unit,
 ) {
     val details = (preview as? TrashPurgeConfirmationPreview.Ready)?.confirmation?.details()
     AlertDialog(
-        onDismissRequest = onClose,
+        onDismissRequest = { if (!busy) onClose() },
         title = { Text(stringResource(R.string.organization_trash_purge_preview_title)) },
         text = {
             if (details == null) {
@@ -47,7 +50,8 @@ internal fun OrganizationTrashPurgePreviewDialog(
                     return (if (node != null) "… / " else "") + names.asReversed().joinToString(" / ")
                 }
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(stringResource(R.string.organization_trash_purge_preview_warning),
+                    Text(stringResource(if (onConfirm == null) R.string.organization_trash_purge_preview_warning
+                        else R.string.organization_trash_purge_confirm_warning),
                         color = MaterialTheme.colorScheme.error)
                     Text(stringResource(R.string.organization_trash_purge_preview_counts,
                         details.affectedFoldersAndJobs.size, details.affectedPhotos.size))
@@ -90,6 +94,19 @@ internal fun OrganizationTrashPurgePreviewDialog(
                 }
             }
         },
-        confirmButton = { TextButton(onClick = onClose) { Text(stringResource(R.string.organization_trash_purge_back)) } },
+        confirmButton = {
+            if (onConfirm != null) {
+                Button(onClick = onConfirm, enabled = !busy, colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.error, contentColor = MaterialTheme.colorScheme.onError,
+                )) { Text(stringResource(R.string.organization_trash_purge_confirm)) }
+            } else {
+                TextButton(onClick = onClose, enabled = !busy) {
+                    Text(stringResource(R.string.organization_trash_purge_back))
+                }
+            }
+        },
+        dismissButton = if (onConfirm != null) ({
+            TextButton(onClick = onClose, enabled = !busy) { Text(stringResource(R.string.organization_trash_purge_back)) }
+        }) else null,
     )
 }

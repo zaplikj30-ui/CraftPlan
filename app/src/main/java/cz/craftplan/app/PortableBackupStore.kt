@@ -303,10 +303,12 @@ internal class PortableBackupStore(
         }
     }
 
+    internal val canConfirmFixtureTrashPurge: Boolean get() = trashRetirementQa != null
+
     /** Isolated fixture only. Re-read inside the same writer used by commit;
      * callers cannot turn a read-only UI preview into authority to delete. */
     internal suspend fun prepareQaTrashGroupRetirement(
-        selection: TrashPurgeSelection, operation: UUID,
+        selection: TrashPurgeSelection, operation: UUID, confirmation: TrashPurgeConfirmation? = null,
     ): PreparedTrashGroupRetirement {
         checkNotNull(trashRetirementQa).checkFixtureDirectory(directory)
         val room = checkNotNull(transactions as? RoomDocumentTransactions)
@@ -318,6 +320,9 @@ internal class PortableBackupStore(
                     throw TrashPhotoRetirementConflict()
                 }
                 val scope = currentQaGroupScope(selected, cut)
+                if (confirmation != null && !confirmation.stillMatches(trashConfirmationOwner, scope)) {
+                    throw TrashPhotoRetirementConflict()
+                }
                 val space = records.workspace() ?: TrashRetirementWorkspace(0, UUID.randomUUID().toString())
                     .also { records.insertWorkspace(it) }
                 PreparedTrashGroupRetirement(space.workspaceId, operation, scope.selection, scope.groupRetirementFingerprint())
@@ -330,7 +335,7 @@ internal class PortableBackupStore(
     /** Catalog retirement and all per-member proofs use one Room commit;
      * media remains intact and no operation from the regular app can invoke this. */
     internal suspend fun commitQaTrashGroupRetirement(
-        prepared: PreparedTrashGroupRetirement,
+        prepared: PreparedTrashGroupRetirement, confirmation: TrashPurgeConfirmation? = null,
     ): TrashGroupRetirementReceipt {
         val frozen = prepared.copy(selected = prepared.selected.canonicalGroupSelection())
         val qa = checkNotNull(trashRetirementQa).also { it.checkFixtureDirectory(directory) }
@@ -355,7 +360,9 @@ internal class PortableBackupStore(
                     }
 
                     val scope = currentQaGroupScope(frozen.selected, cut)
-                    if (scope.groupRetirementFingerprint() != frozen.scopeSha256) throw TrashPhotoRetirementConflict()
+                    if (scope.groupRetirementFingerprint() != frozen.scopeSha256 ||
+                        (confirmation != null && !confirmation.stillMatches(trashConfirmationOwner, scope))
+                    ) throw TrashPhotoRetirementConflict()
                     val nodeProofs = scope.nodes.map { TrashNodeRetirement(it.id, key) }
                     val memberProofs = scope.documents.map { item ->
                         currentCoroutineContext().ensureActive()
@@ -418,7 +425,27 @@ internal class PortableBackupStore(
         }
     }
 
-    /** No user entry point. Commit file ownership before arming, then sync
+    /** Recover only already-committed groups in this private fixture. No new
+     * selection or approval is synthesized and no unrelated files are scanned. */
+    internal suspend fun hasQaPendingTrashGroups(): Boolean {
+        checkNotNull(trashRetirementQa).checkFixtureDirectory(directory)
+        val room = checkNotNull(transactions as? RoomDocumentTransactions)
+        return room.readTrashRetirement { pendingGroupOperations().isNotEmpty() }
+    }
+
+    internal suspend fun resumeQaConfirmedTrashGroups(): Int {
+        checkNotNull(trashRetirementQa).checkFixtureDirectory(directory)
+        val room = checkNotNull(transactions as? RoomDocumentTransactions)
+        val pending = room.readTrashRetirement { pendingGroupOperations() }
+        for (operation in pending) {
+            currentCoroutineContext().ensureActive()
+            val receipt = room.readTrashRetirement { groupReceipt(operation) } ?: throw TrashPhotoRetirementConflict()
+            cleanupQaRetiredTrashGroupFromReceipt(receipt)
+        }
+        return pending.size
+    }
+
+    /** Commit file ownership before arming, then sync
      * media removals before recording completion. A failed operation may
      * leave armed files missing, but never assumes a missing unarmed file
      * was removed by us. */
@@ -426,15 +453,26 @@ internal class PortableBackupStore(
         prepared: PreparedTrashGroupRetirement,
     ): TrashGroupRetirementReceipt {
         val frozen = prepared.copy(selected = prepared.selected.canonicalGroupSelection())
+        checkNotNull(trashRetirementQa).checkFixtureDirectory(directory)
+        val room = checkNotNull(transactions as? RoomDocumentTransactions)
+        val receipt = room.readTrashRetirement { groupReceipt(frozen.operationId.toString()) }
+            ?: throw TrashPhotoRetirementConflict()
+        if (receipt.workspaceId != frozen.workspaceId || receipt.scopeSha256 != frozen.scopeSha256 ||
+            receipt.requestSha256 != frozen.requestFingerprint()) throw TrashPhotoRetirementConflict()
+        return cleanupQaRetiredTrashGroupFromReceipt(receipt)
+    }
+
+    private suspend fun cleanupQaRetiredTrashGroupFromReceipt(
+        expected: TrashGroupRetirementReceipt,
+    ): TrashGroupRetirementReceipt {
         val qa = checkNotNull(trashRetirementQa).also { it.checkFixtureDirectory(directory) }
         val room = checkNotNull(transactions as? RoomDocumentTransactions)
         val editorPermit = qa.editors.tryTrash() ?: throw TrashPhotoRetirementConflict()
         return editorPermit.use {
             archiveAccess.tryMaintenance {
-                val key = frozen.operationId.toString()
-                val request = frozen.requestFingerprint()
+                val key = expected.operationId
                 val (group, armed) = room.writeTrashRetirement(directory) { (records, cut) ->
-                    val (group, members) = requireQaGroupCleanupAuthorization(frozen, request, records, cut)
+                    val (group, members) = requireQaGroupCleanupAuthorization(expected, records, cut)
                     val phase = members.firstOrNull()?.cleanupPhase
                     if (members.any { it.cleanupPhase != phase }) throw TrashPhotoRetirementConflict()
                     when (phase) {
@@ -457,7 +495,7 @@ internal class PortableBackupStore(
                     if (groupReceipt(key) != group || groupPhotos(key) != armed) throw TrashPhotoRetirementConflict()
                 }
                 val completed = room.writeTrashRetirement(directory) { (records, cut) ->
-                    val (visible, members) = requireQaGroupCleanupAuthorization(frozen, request, records, cut)
+                    val (visible, members) = requireQaGroupCleanupAuthorization(expected, records, cut)
                     if (visible != group || members != armed) throw TrashPhotoRetirementConflict()
                     preflightQaGroupMedia(members)
                     for (member in members) {
@@ -512,14 +550,13 @@ internal class PortableBackupStore(
     }
 
     private suspend fun DocumentDao.requireQaGroupCleanupAuthorization(
-        prepared: PreparedTrashGroupRetirement, request: String,
-        records: TrashPhotoRetirementDao, cut: BackupCutDaos,
+        expected: TrashGroupRetirementReceipt, records: TrashPhotoRetirementDao, cut: BackupCutDaos,
     ): Pair<TrashGroupRetirementReceipt, List<TrashPhotoRetirementReceipt>> {
         requireQaGroupJournalsAbsent()
-        val group = records.groupReceipt(prepared.operationId.toString()) ?: throw TrashPhotoRetirementConflict()
-        if (group.workspaceId != prepared.workspaceId || group.scopeSha256 != prepared.scopeSha256 ||
-            group.requestSha256 != request || records.workspace()?.workspaceId != prepared.workspaceId
-        ) throw TrashPhotoRetirementConflict()
+        val group = records.groupReceipt(expected.operationId) ?: throw TrashPhotoRetirementConflict()
+        if (group != expected || records.workspace()?.workspaceId != expected.workspaceId) {
+            throw TrashPhotoRetirementConflict()
+        }
         val photos = records.requireQaGroupMemberProofs(group)
         val nodes = records.groupNodes(group.operationId)
         if (nodes.any { cut.organization.node(it.nodeId) != null || cut.organizationTrash.marker(it.nodeId) != null }) {

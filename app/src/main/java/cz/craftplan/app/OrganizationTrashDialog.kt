@@ -40,6 +40,9 @@ internal fun OrganizationTrashDialog(
     treeItems: List<OrganizationTreeTrashItem> = emptyList(),
     onRestoreTree: (OrganizationTrashMarker) -> Unit = {},
     onPurgePreview: ((TrashPurgeSelection, (TrashPurgeConfirmationPreview) -> Unit) -> Unit)? = null,
+    onPurgeConfirm: ((TrashPurgeSelection, TrashPurgeConfirmation) -> Unit)? = null,
+    purgeOutcome: PhotoEditorState.TrashPurgeOutcome? = null,
+    onPurgeResume: (() -> Unit)? = null,
 ) {
     val entries = remember(snapshot.trashEntries) { snapshot.trashEntries.filterNot { it.restoredToRecovery } }
     // Store the exact trash records, not just photo IDs: an old selection
@@ -56,8 +59,14 @@ internal fun OrganizationTrashDialog(
     // old confirmation through state restoration or selection changes.
     var preview by remember(selection, entries, treeItems) { mutableStateOf<TrashPurgeConfirmationPreview?>(null) }
     preview?.let { result ->
+        val confirmation = (result as? TrashPurgeConfirmationPreview.Ready)?.confirmation
+        val confirm = if (onPurgeConfirm != null && confirmation != null) ({
+            preview = null
+            onPurgeConfirm(selection, confirmation)
+        }) else null
         OrganizationTrashPurgePreviewDialog(result, thumbnails,
-            entries.mapIndexed { index, photo -> photo.photoId to index + 1 }.toMap()) { preview = null }
+            entries.mapIndexed { index, photo -> photo.photoId to index + 1 }.toMap(),
+            onConfirm = confirm, busy = busy, onClose = { preview = null })
         return
     }
     AlertDialog(
@@ -65,6 +74,16 @@ internal fun OrganizationTrashDialog(
         title = { Text(stringResource(R.string.organization_trash)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (purgeOutcome != null) Text(stringResource(when (purgeOutcome) {
+                    PhotoEditorState.TrashPurgeOutcome.CHECK_AGAIN -> R.string.organization_trash_purge_check_again
+                    PhotoEditorState.TrashPurgeOutcome.FILES_PENDING -> R.string.organization_trash_purge_pending
+                    PhotoEditorState.TrashPurgeOutcome.COMPLETE -> R.string.organization_trash_purge_complete
+                }))
+                if (onPurgeResume != null) {
+                    TextButton(onClick = onPurgeResume, enabled = !busy) {
+                        Text(stringResource(R.string.organization_trash_purge_resume))
+                    }
+                }
                 if (blockedByEditor) Text(stringResource(R.string.organization_trash_close_editor))
                 else if (failed) Text(stringResource(R.string.organization_trash_failed), color = MaterialTheme.colorScheme.error)
                 if (restoredToRecovery != null) {

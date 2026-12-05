@@ -252,6 +252,7 @@ internal fun OrganizationHome(
     }
 
     if (trashDialog) {
+        LaunchedEffect(state) { state.refreshFixtureTrashPurgePending() }
         OrganizationTrashDialog(photos,
             if (state.treeTrashEnabled) state.organizationTrashThumbnails else state.organizationThumbnails,
             busy = !canNavigate || state.photoListStatus == PhotoListStatus.LOADING,
@@ -263,6 +264,10 @@ internal fun OrganizationHome(
             treeItems = state.treeTrashItems,
             onRestoreTree = state::restoreOrganizationBranch,
             onPurgePreview = if (state.treeTrashEnabled) state::previewOrganizationTrashPurge else null,
+            onPurgeConfirm = if (state.canConfirmFixtureTrashPurge) state::confirmFixtureTrashPurge else null,
+            purgeOutcome = state.organizationTrashPurgeOutcome,
+            onPurgeResume = if (state.canConfirmFixtureTrashPurge && state.organizationTrashHasPendingPurge)
+                state::finishFixtureTrashPurge else null,
             onClose = { trashDialog = false; state.clearOrganizationTrashMessage() },
         )
     }

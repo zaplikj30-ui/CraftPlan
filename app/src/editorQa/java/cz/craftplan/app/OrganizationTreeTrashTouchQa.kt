@@ -15,6 +15,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 internal fun exerciseTreeTrashUserControls(
     context: Context, storage: DocumentStorage, customer: OrganizationNode,
     first: OrganizationNode, second: OrganizationNode, protectedPhoto: PhotoId, previewMixed: Boolean = false,
+    confirmMixed: Boolean = false, resumeMixed: Boolean = false,
 ) {
     val inst = InstrumentationRegistry.getInstrumentation()
     val app = context.applicationContext as Application
@@ -145,12 +146,31 @@ internal fun exerciseTreeTrashUserControls(
             click(app.getString(R.string.organization_trash_photo, 1))
             clickLabel(R.string.organization_trash_open_purge_preview)
             wait("read-only warning and exact mixed selection") {
-                find(app.getString(R.string.organization_trash_purge_preview_warning)) != null &&
+                find(app.getString(if (confirmMixed) R.string.organization_trash_purge_confirm_warning
+                    else R.string.organization_trash_purge_preview_warning)) != null &&
                     find(app.getString(R.string.organization_trash_purge_preview_counts, 1, 2)) != null
             }
             clickLabel(R.string.organization_trash_purge_back)
             wait("original branch remains in Trash after preview") {
                 find(label) != null && find("✓  " + app.getString(R.string.organization_trash_photo, 1)) != null
+            }
+            if (confirmMixed) {
+                val otherLabel = app.getString(R.string.organization_trash_branch_label,
+                    app.getString(R.string.organization_trash_type_job), checkNotNull(second.name))
+                clickLabel(R.string.organization_trash_open_purge_preview)
+                clickLabel(R.string.organization_trash_purge_confirm)
+                if (resumeMixed) {
+                    wait("do not claim a file cleanup that failed") {
+                        find(app.getString(R.string.organization_trash_purge_pending)) != null &&
+                            find(app.getString(R.string.organization_trash_purge_complete)) == null
+                    }
+                    clickLabel(R.string.organization_trash_purge_resume)
+                }
+                wait("confirmed mixed purge only") {
+                    find(app.getString(R.string.organization_trash_purge_complete)) != null &&
+                        find(label) == null && find(otherLabel) != null
+                }
+                return
             }
             clickLabel(R.string.organization_trash_restore_selected_photos)
             wait("bulk photo undo leaves the selected job in Trash") {

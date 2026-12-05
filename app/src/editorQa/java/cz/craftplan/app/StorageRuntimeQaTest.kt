@@ -1177,7 +1177,15 @@ class StorageRuntimeQaTest {
         }
 
     @Test
-    fun organizationTreeTrashSelectionAndRestoreFromTheSharedMenu() = isolated(allowIsolatedM2Tablet = true) {
+    fun organizationTreeTrashSelectionAndRestoreFromTheSharedMenu() = touchSharedTrash(confirm = false)
+
+    @Test
+    fun isolatedTrashPurgeNeedsExplicitTouchAndKeepsUnselectedBranch() = touchSharedTrash(confirm = true)
+
+    @Test
+    fun isolatedTrashPurgeTouchResumesOwnCommittedBatch() = touchSharedTrash(confirm = true, resume = true)
+
+    private fun touchSharedTrash(confirm: Boolean, resume: Boolean = false) = isolated(allowIsolatedM2Tablet = true) {
         check(context.wideBackupEnabled())
         val protectedPhoto = PhotoId(UUID.randomUUID().toString())
         seedV2Photo(protectedPhoto)
@@ -1196,16 +1204,37 @@ class StorageRuntimeQaTest {
                 override fun read(): UUID? = token
                 override fun write(id: UUID?) { token = id }
             }) { error("Tree Trash touch QA never copies photos") }
-            val backup = backupStore(db, imports)
+            val editors = TrashEditorAccess()
+            var interruptUnlink = resume
+            val backup = backupStore(db, imports,
+                retirementQa = if (confirm) TrashPhotoRetirementQa.forFixture(context, editors, afterMediaUnlink = {
+                    if (interruptUnlink) {
+                        interruptUnlink = false
+                        throw IOException("qa interrupts dialog cleanup")
+                    }
+                }) else null)
             val standalone = imports.receiveInto(photoBytes.inputStream(), null, PhotoQuality.FULL, null).also { stage ->
                 imports.confirm(stage, StoredPhoto.synthetic.copy(id = stage.photoId, mediaId = UUID.randomUUID()))
             }.photoId
             trashStore(db, guardTreeTrash = true).trash(
                 mapOf(standalone to PhotoTrashLocation(null)), UUID.randomUUID(), 1)
+            val media = listOf(protectedPhoto, standalone).map {
+                val catalog = checkNotNull(db.photoImports().find(it.name))
+                mediaFile(SnapshotCodec.decode(catalog.metadata).photo)
+            }
             val storage = DocumentStorage(repository(db), imports, organization, backup, session,
                 trashStore(db, guardTreeTrash = true),
-                PortableBackupStartup { backup.reconcileZip64CandidatePublication() }, tree)
-            exerciseTreeTrashUserControls(context, storage, customer, first, second, protectedPhoto, previewMixed = true)
+                PortableBackupStartup { backup.reconcileZip64CandidatePublication() }, tree, editors)
+            exerciseTreeTrashUserControls(context, storage, customer, first, second, protectedPhoto,
+                previewMixed = true, confirmMixed = confirm, resumeMixed = resume)
+            if (confirm) {
+                assertEquals(listOf(second.id), tree.entries().map { it.rootId })
+                assertNull(db.organization().node(first.id))
+                assertNull(db.documents().head(protectedPhoto.name))
+                assertNull(db.documents().head(standalone.name))
+                assertTrue(media.all { Files.notExists(it.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS) })
+                return@withDatabase
+            }
             assertNull(db.photoTrash().find(standalone.name))
             assertArrayEquals(photoBytes, mediaFile(checkNotNull(db.photoImports().find(standalone.name)).let {
                 SnapshotCodec.decode(it.metadata).photo
@@ -1404,7 +1433,21 @@ class StorageRuntimeQaTest {
                 assertEquals(original.snapshot, imports.open(childPhoto).snapshot)
                 assertNull(db.trashPhotoRetirement().groupReceipt(stale.operationId.toString()))
                 branch = tree.put(job, UUID.randomUUID(), 4)
-                prepared = store.prepareQaTrashGroupRetirement(selection.copy(branches = listOf(branch)), operation)
+                val current = selection.copy(branches = listOf(branch))
+                val originalPreview = store.prepareTrashPurgeConfirmation(current,
+                    TrashPurgeProtection(false, false, emptySet(), emptySet(), emptySet()))
+                    as TrashPurgeConfirmationPreview.Ready
+                val withoutStandalone = current.copy(photos = emptyList())
+                assertTrue(runCatching {
+                    store.prepareQaTrashGroupRetirement(withoutStandalone, UUID.randomUUID(), originalPreview.confirmation)
+                }.exceptionOrNull() is TrashPhotoRetirementConflict)
+                prepared = store.prepareQaTrashGroupRetirement(current, operation, originalPreview.confirmation)
+                val differentPreview = store.prepareTrashPurgeConfirmation(withoutStandalone,
+                    TrashPurgeProtection(false, false, emptySet(), emptySet(), emptySet()))
+                    as TrashPurgeConfirmationPreview.Ready
+                assertTrue(runCatching { store.commitQaTrashGroupRetirement(prepared, differentPreview.confirmation) }
+                    .exceptionOrNull() is TrashPhotoRetirementConflict)
+                assertEquals(branch, db.organizationTreeTrash().marker(job.id))
                 editors.openEditor().use {
                     assertTrue(runCatching { store.commitQaTrashGroupRetirement(prepared) }
                         .exceptionOrNull() is TrashPhotoRetirementConflict)
@@ -3146,7 +3189,9 @@ class StorageRuntimeQaTest {
                 val files = previous.map { File(root, it.mediaProof().canonicalName) }
                 assertEquals(if (label == "before") 2 else 1, files.count { it.isFile })
                 assertArrayEquals(fixture.photoBytes, imports.open(live).photoBytes)
-                val confirmed = store.cleanupQaRetiredTrashGroup(prepared)
+                val confirmed = checkNotNull(db.trashPhotoRetirement().groupReceipt(row[1]))
+                assertEquals(1, store.resumeQaConfirmedTrashGroups())
+                assertEquals(0, store.resumeQaConfirmedTrashGroups())
                 assertEquals(confirmed, store.cleanupQaRetiredTrashGroup(prepared))
                 assertEquals(confirmed, store.commitQaTrashGroupRetirement(prepared))
                 assertTrue(db.trashPhotoRetirement().groupPhotos(row[1]).all { it.cleanupPhase == TRASH_MEDIA_COMPLETE })

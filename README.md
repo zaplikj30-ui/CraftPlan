@@ -4,6 +4,14 @@
 
 **[Mapa závazků a dalších kroků M2–M5](docs/CRAFTPLAN_MAPA_ZAVAZKU.md)** propojuje hlavní plán, katalog požadavků, schválené UX a skutečné ověření. Je to rozcestník, nikoli nový rozsah vývoje.
 
+### M2: potvrzení trvalého výmazu přímo v Koši (jen izolovaná QA fixture)
+
+**PASS 5. 12. 2026: 83 cílených JVM testů bez chyb, selhání či přeskočení; 5/5 zkoušek na fyzickém SM-X936B (19,407 s) a 2/2 obnovy po skutečném přerušení testovacího procesu.** Běžný návrat z náhledu ponechal vybranou zakázku i fotky v Koši. Výslovný stisk „Trvale smazat“ vyřadil jen potvrzenou zakázku a dva cvičné snímky včetně jejich kót; vedlejší zakázka zůstala v Koši. Nesouhlasící výběr nebo procesové potvrzení z jiného rozsahu odmítne stejná databáze před zápisem, stávající doklady se při opakování znovu nevytvoří. Do dokončení fyzického úklidu UI výmaz neprohlásí za hotový.
+
+Test přerušení při prvním unlink zobrazil věcný stav a dovolil dokončit rozběhnutou operaci přímo z Koše. Nový proces našel výhradně dříve potvrzené doklady v Room a dokončil správnou operaci bez nového výběru (před prvním odstraněním 26430 → 26467; po prvním ze dvou souborů 26511 → 26548). Nevybraná živá fotografie byla ověřena bajt po bajtu. Nezávislá statická kontrola přezkoumala oddělení běžné verze, platnost původního potvrzení v zapisující transakci, souběh a podmínku pro potvrzení hotového stavu. Fyzický dvojklik a skutečný výpadek napájení nebyly běženy.
+
+QA APK `14ab4a97e378d2e3e9a2fd8231638b17742c6fbdd04a0c8d3e69b5026af4c8e4`, runner `f92695677676cc9177f6162b786152b343f27ee5d3320c076da8a919310f9408`. Běžný APK nezměněn. **NOT RUN:** nasazení mimo privátní testovací pracovní prostor. Ani obvyklé spuštění testovacího APK zatím nedostává oprávnění k nevratné akci; tuto zkoušku spouští izolovaný Android test. Pro další zkoušku v aplikaci vymezit samostatné cvičné úložiště dostupné běžným testovacím startem, zachovat bránu před zápisy, bezpečný postup při zůstalých dokladech a výchozí zákaz automatického výmazu podle stáří.
+
 ### M2: hromadný úklid souborů z Koše po přerušení (jen izolované QA)
 
 **PASS 5. 12. 2026: 83 cílených JVM testů bez chyb, selhání či přeskočení; 4/4 běžné testy na fyzickém SM-X936B (2,154 s) a 2/2 obnovy po skutečném přerušení testovacího procesu.** Před prvním odstraněním chybějící nebo stejně vypadající soubor s jiným fileKey zablokoval celý úklid; oba zbývající originály zůstaly. Při otevřeném editoru úklid rovněž odmítl zásah. Stejná akce po úspěchu nezpůsobila druhý výmaz.

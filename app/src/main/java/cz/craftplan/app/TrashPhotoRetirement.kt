@@ -97,6 +97,10 @@ internal interface TrashPhotoRetirementDao {
     @Query("SELECT * FROM trash_node_retirement WHERE operationId = :operation ORDER BY nodeId")
     suspend fun groupNodes(operation: String): List<TrashNodeRetirement>
 
+    @Query("""SELECT DISTINCT batchOperation FROM trash_photo_retirement
+        WHERE batchOperation IS NOT NULL AND cleanupPhase IS NOT 2 ORDER BY batchOperation""")
+    suspend fun pendingGroupOperations(): List<String>
+
     @Insert
     suspend fun recordGroup(receipt: TrashGroupRetirementReceipt)
 
