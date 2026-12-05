@@ -359,6 +359,116 @@ class StorageRuntimeQaTest {
     }
 
     @Test
+    fun trashCopyThenWholeDestinationPreservesOriginalsAndExportsHistoricalIdentities() =
+        isolated(allowIsolatedM2Tablet = true) {
+            val first = PhotoId(UUID.randomUUID().toString())
+            val firstSaved = seedV2Photo(first)
+            val operation = UUID.randomUUID()
+            lateinit var second: PhotoId
+            lateinit var destination: OrganizationNode
+            lateinit var intent: OrganizationPhotoCopyIntent
+            lateinit var receipt: PhotoCopyReceipt
+            lateinit var removeFirst: PhotoId
+            lateinit var surviveFirst: PhotoId
+            lateinit var surviveSnapshot: DocumentSnapshot
+            lateinit var removedFile: File
+            lateinit var keptFile: File
+            withDatabase { db ->
+                val (organization, imports) = organizedImports(db, guardTreeTrash = true)
+                val stage = imports.receiveInto(photoBytes.inputStream(), null, PhotoQuality.FULL, null)
+                second = stage.photoId
+                imports.confirm(stage, StoredPhoto.synthetic.copy(id = second, mediaId = UUID.randomUUID()))
+                val (_, job) = organization.createJobWithCustomer(
+                    UUID.randomUUID().toString(), listOf("Cvičný", "", ""), UUID.randomUUID().toString(),
+                    "Cvičná cílová zakázka", "", "",
+                )
+                destination = job
+                val copying = copyStore(db, guardTreeTrash = true)
+                intent = copying.pin(operation, mapOf(first to null, second to null), job.id)
+                copying.reserve(intent)
+                receipt = copying.resume(operation)
+                removeFirst = PhotoId(receipt.origins.single { it.sourceId == second.name }.targetId)
+                surviveFirst = PhotoId(receipt.origins.single { it.sourceId == first.name }.targetId)
+                removedFile = mediaFile(imports.open(removeFirst).snapshot.photo)
+                surviveSnapshot = imports.open(surviveFirst).snapshot
+                keptFile = mediaFile(surviveSnapshot.photo)
+                val trash = trashStore(db, guardTreeTrash = true)
+                trash.trash(mapOf(removeFirst to PhotoTrashLocation(job.id)), UUID.randomUUID(), 1)
+                val selection = TrashPurgeSelection(listOf(checkNotNull(db.photoTrash().find(removeFirst.name))), emptyList())
+                val backup = backupStore(db, imports,
+                    retirementQa = TrashPhotoRetirementQa.forFixture(context, TrashEditorAccess(),
+                        afterDurableCommit = { throw IOException("qa interrupts after durable copy target retirement") }))
+                val preview = backup.prepareTrashPurgeConfirmation(selection,
+                    TrashPurgeProtection(false, false, emptySet(), emptySet(), emptySet())) as TrashPurgeConfirmationPreview.Ready
+                val prepared = backup.prepareQaTrashGroupRetirement(selection, UUID.randomUUID(), preview.confirmation)
+                assertEquals("qa interrupts after durable copy target retirement",
+                    runCatching { backup.commitQaTrashGroupRetirement(prepared, preview.confirmation) }.exceptionOrNull()?.message)
+                assertTrue(db.photoCopies().hasRetiredTarget(removeFirst.name))
+                assertNull(db.documents().head(removeFirst.name))
+                assertArrayEquals(photoBytes, removedFile.readBytes())
+                assertEquals(surviveSnapshot, imports.open(surviveFirst).snapshot)
+            }
+            withDatabase { db ->
+                val (_, imports) = organizedImports(db, guardTreeTrash = true)
+                val backup = backupStore(db, imports,
+                    retirementQa = TrashPhotoRetirementQa.forFixture(context, TrashEditorAccess()))
+                // A missing historical marker may not silently turn into locally authorized unlink.
+                db.command("DELETE FROM photo_copy_retired_target WHERE targetId = '${removeFirst.name}'")
+                assertTrue(runCatching { backup.resumeQaConfirmedTrashGroups() }.isFailure)
+                assertArrayEquals(photoBytes, removedFile.readBytes())
+                db.photoCopies().insertRetiredTarget(PhotoCopyRetiredTarget(removeFirst.name))
+                assertEquals(1, backup.resumeQaConfirmedTrashGroups())
+                assertFalse(removedFile.exists())
+                assertEquals(surviveSnapshot, imports.open(surviveFirst).snapshot)
+                assertEquals(firstSaved.snapshot, imports.open(first).snapshot)
+                suspend fun verifyArchive(retiredIds: Set<String>, expectedSurvivor: Boolean) {
+                    val archive = backup.exportOrganizationTrashCandidateToPrivateStage()
+                    try {
+                        val target = newBackupTarget()
+                        target.withDatabase { restored ->
+                            val (_, media) = target.organizedImports(restored, guardTreeTrash = true)
+                            val receiver = target.backupStore(restored, media,
+                                retirementQa = TrashPhotoRetirementQa.forFixture(context, TrashEditorAccess()))
+                            val cut = archive.inputStream().use { receiver.restoreOrganizationTrashCleanCandidate(it) }
+                            assertEquals(listOf(BackupCopyOperation(intent, receipt, retiredIds)), cut.copyOperations)
+                            assertFalse(restored.trashPhotoRetirement().hasAnyRetirement())
+                            assertEquals(firstSaved.snapshot, media.open(first).snapshot)
+                            assertArrayEquals(photoBytes, media.open(second).photoBytes)
+                            assertEquals(expectedSurvivor, restored.organization().node(destination.id) != null)
+                            if (expectedSurvivor) {
+                                assertEquals(surviveSnapshot, media.open(surviveFirst).snapshot)
+                                assertArrayEquals(photoBytes, media.open(surviveFirst).photoBytes)
+                            } else assertNull(restored.documents().head(surviveFirst.name))
+                            assertNull(restored.documents().head(removeFirst.name))
+                            val replay = target.copyStore(restored,
+                                beforeMedia = { error("Past copies must not be recreated") })
+                            assertEquals(receipt, replay.resume(operation))
+                        }
+                    } finally {
+                        check(archive.delete())
+                    }
+                }
+                verifyArchive(setOf(removeFirst.name), expectedSurvivor = true)
+                val tx = RoomDocumentTransactions(db)
+                val tree = OrganizationTreeTrashStore(tx, db.organization(), db.organizationTreeTrash(),
+                    db.photoCopies(), db.photoTrash(), { !imports.hasBackupDrafts() }, { syncPrivateDirectory(dbFile.parentFile!!) })
+                val marker = tree.put(destination, UUID.randomUUID(), 2)
+                val selection = TrashPurgeSelection(emptyList(), listOf(marker))
+                val prepared = backup.prepareQaTrashGroupRetirement(selection, UUID.randomUUID())
+                val committed = backup.commitQaTrashGroupRetirement(prepared)
+                assertEquals(1, committed.nodeCount)
+                assertEquals(1, committed.photoCount)
+                backup.cleanupQaRetiredTrashGroup(prepared)
+                assertFalse(keptFile.exists())
+                assertNull(db.organization().node(destination.id))
+                assertTrue(db.photoCopies().hasRetiredTarget(surviveFirst.name))
+                assertEquals(firstSaved.snapshot, imports.open(first).snapshot)
+                assertArrayEquals(photoBytes, imports.open(second).photoBytes)
+                verifyArchive(setOf(removeFirst.name, surviveFirst.name), expectedSurvivor = false)
+            }
+        }
+
+    @Test
     fun retiredCopyArchiveRoomRoundTripDoesNotGrantLocalFileRemoval() =
         isolated(allowIsolatedM2Tablet = true) {
             val source = PhotoId(UUID.randomUUID().toString())

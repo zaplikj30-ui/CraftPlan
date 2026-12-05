@@ -44,6 +44,7 @@ internal sealed interface TrashPurgePreview {
         val contextNodes: List<OrganizationNode> = emptyList(),
         val contextTrashMarkers: List<OrganizationTrashMarker> = emptyList(),
         val retainedCopyProofSha256: String? = null,
+        val copiedTargetsToRetire: Set<String> = emptySet(),
     ) : TrashPurgePreview
 }
 
@@ -79,6 +80,7 @@ internal fun calculateVerifiedTrashPurge(
     trashEntries: List<PhotoTrashEntry>, organizationTrash: List<OrganizationTrashMarker>,
     media: Map<String, StoredPhoto>, selected: TrashPurgeSelection, protection: TrashPurgeProtection,
     allowHistoricalCopySource: Boolean = false,
+    allowCompletedCopyTargets: Boolean = false,
 ): TrashPurgePreview {
     fun refuse(reason: TrashPurgeRefusal) = TrashPurgePreview.Refused(reason)
     if (selected.photos.isEmpty() && selected.branches.isEmpty()) return refuse(TrashPurgeRefusal.EMPTY_SELECTION)
@@ -107,15 +109,18 @@ internal fun calculateVerifiedTrashPurge(
     val affectedIds = documents.mapTo(hashSetOf()) { it.head.documentId }
     val historyById = documents.associateBy { it.head.documentId }
     val revisionOwners = documents.flatMap { doc -> doc.revisions.map { it.revisionId to doc.head.documentId } }.toMap()
-    // Completed targets and retained branch references are never deletion candidates.
-    // In the isolated development writer a source pin may be historical, but
-    // only if it resolves to the exact selected owner's verified revision chain.
+    // Only the isolated writer can carry completed history across a target
+    // or branch deletion. Every selected source pin is still validated.
+    val copiedTargets = hashSetOf<String>()
     if (copyOperations.any { operation ->
-        operation.intent.destination in nodeIds ||
-        operation.intent.sources.any { it.placement in nodeIds } ||
+        (!allowCompletedCopyTargets && (operation.intent.destination in nodeIds ||
+            operation.intent.sources.any { it.placement in nodeIds })) ||
         operation.receipt.origins.any { origin ->
             val owner = revisionOwners[origin.sourceRevision]
-            origin.targetId in affectedIds || (owner != null && owner != origin.sourceId) ||
+            if (origin.targetId in affectedIds && (!allowCompletedCopyTargets ||
+                    origin.targetId in operation.retiredTargetIds || !copiedTargets.add(origin.targetId))) {
+                true
+            } else (owner != null && owner != origin.sourceId) ||
                 if (origin.sourceId in affectedIds) {
                     val pin = operation.intent.sources.singleOrNull { it.head.documentId == origin.sourceId }?.head
                     val doc = historyById.getValue(origin.sourceId)
@@ -153,5 +158,6 @@ internal fun calculateVerifiedTrashPurge(
         trashEntries.filter { it.photoId !in affectedIds && it.originalNodeId in nodeIds }.sortedBy { it.photoId },
         nodes.filter { it.id in contextIds }.sortedBy { it.id },
         organizationTrash.filter { it.rootId in contextIds }.sortedBy { it.rootId },
+        copiedTargetsToRetire = copiedTargets.toSet(),
     )
 }

@@ -378,12 +378,21 @@ internal class PortableBackupStore(
                     if (scope.groupRetirementFingerprint() != frozen.scopeSha256 ||
                         (confirmation != null && !confirmation.stillMatches(trashConfirmationOwner, scope))
                     ) throw TrashPhotoRetirementConflict()
+                    // Do not change a surviving target's historical state while an
+                    // older confirmed deletion can still require that exact copy.
+                    if (scope.retainedCopyProofSha256 != null && records.pendingGroupOperations().isNotEmpty()) {
+                        throw TrashPhotoRetirementConflict()
+                    }
+                    if (cut.copies.retiredTargetCount() + scope.copiedTargetsToRetire.size > MAX_BACKUP_RETIRED_COPY_TARGETS) {
+                        throw TrashPhotoRetirementConflict()
+                    }
                     val nodeProofs = scope.nodes.map { TrashNodeRetirement(it.id, key) }
                     val memberProofs = scope.documents.map { item ->
                         currentCoroutineContext().ensureActive()
                         val id = item.head.documentId
                         val mediaId = item.media.mediaId.toString()
-                        if (records.hasRetiredIdentity(id, mediaId) || cut.copies.originExists(id) ||
+                        if (records.hasRetiredIdentity(id, mediaId) || cut.copies.hasRetiredTarget(id) ||
+                            cut.copies.originExists(id) != (id in scope.copiedTargetsToRetire) ||
                             (scope.retainedCopyProofSha256 == null && cut.copies.refersToSourcePhoto(id))
                         ) throw TrashPhotoRetirementConflict()
                         val name = item.media.mediaFileName()
@@ -393,6 +402,10 @@ internal class PortableBackupStore(
                         TrashPhotoRetirementReceipt(UUID.randomUUID().toString(), frozen.workspaceId, frozen.scopeSha256,
                             fingerprint, id, mediaId, item.media.sha256, item.media.size,
                             name, proof.fileKey, TRASH_MEDIA_BATCH_DEFERRED, key).also { it.mediaProof() }
+                    }
+                    for (id in scope.copiedTargetsToRetire.sorted()) {
+                        currentCoroutineContext().ensureActive()
+                        cut.copies.insertRetiredTarget(PhotoCopyRetiredTarget(id))
                     }
                     val selectedPhotoIds = scope.selection.photos.mapTo(hashSetOf()) { it.photoId }
                     for (item in scope.documents) {
@@ -626,7 +639,8 @@ internal class PortableBackupStore(
         for (photo in photos) {
             val id = photo.documentId
             if (head(id) != null || hasRevisions(id) || cut.photos.exists(id) || cut.organization.placement(id) != null ||
-                cut.photoTrash.find(id) != null || cut.copies.originExists(id) ||
+                cut.photoTrash.find(id) != null ||
+                (cut.copies.originExists(id) && (group.retainedCopyProofSha256 == null || !cut.copies.hasRetiredTarget(id))) ||
                 (group.retainedCopyProofSha256 == null && cut.copies.refersToSourcePhoto(id))
             ) throw TrashPhotoRetirementConflict()
         }
@@ -635,17 +649,17 @@ internal class PortableBackupStore(
         val mediaNames = photos.mapTo(hashSetOf()) { it.cleanupName }
         val nodeIds = nodes.mapTo(hashSetOf()) { it.nodeId }
         if (snapshot.mediaIds.any { it.toString() in mediaIds } ||
-            snapshot.mediaNames.any { it in mediaNames } || snapshot.copies.any { operation ->
-                operation.intent.destination in nodeIds ||
-                    operation.intent.sources.any { it.placement in nodeIds }
-            }
+            snapshot.mediaNames.any { it in mediaNames } ||
+            (group.retainedCopyProofSha256 == null && snapshot.copies.any { operation ->
+                operation.intent.destination in nodeIds || operation.intent.sources.any { it.placement in nodeIds }
+            })
         ) throw TrashPhotoRetirementConflict()
         if (group.retainedCopyProofSha256 != null && photos.any { it.cleanupPhase != TRASH_MEDIA_COMPLETE }) {
             val current = retainedCopyProofSha256(snapshot, cut, photos.associate { photo ->
                 val proof = photo.mediaProof()
                 photo.documentId to TrashSourceMedia(photo.mediaId, photo.mediaSha256, proof.size,
                     proof.canonicalName, proof.fileKey)
-            }, sourceRevisionsRetired = true)
+            }, nodeIds, sourceRevisionsRetired = true)
             if (current != group.retainedCopyProofSha256) throw TrashPhotoRetirementConflict()
         }
         return group to photos
@@ -664,44 +678,71 @@ internal class PortableBackupStore(
      * both before logical retirement and before removing any file. */
     private suspend fun DocumentDao.retainedCopyProofSha256(
         workspace: TrashOwnership, daos: BackupCutDaos, sources: Map<String, TrashSourceMedia>,
+        nodesBeingRetired: Set<String>,
         sourceRevisionsRetired: Boolean = false,
     ): String? {
         val affected = workspace.copies.flatMap { operation ->
-            operation.receipt.origins.filter { it.sourceId in sources }.map { operation to it }
+            val wholeReceipt = operation.intent.destination in nodesBeingRetired ||
+                operation.intent.sources.any { it.placement in nodesBeingRetired } ||
+                operation.receipt.origins.any { it.targetId in sources }
+            operation.receipt.origins.filter { wholeReceipt || it.sourceId in sources }
+                .map { Triple(operation, it, wholeReceipt) }
         }.sortedBy { it.second.targetId }
         if (affected.isEmpty()) return null
         val hiddenNodes = daos.organizationTrash.hiddenNodesInTransaction(daos.organization)
         val trashedPhotos = workspace.photoMarkers.filterNot { it.restoredToRecovery }.mapTo(hashSetOf()) { it.photoId }
-        val proofs = affected.map { (operation, origin) ->
+        var expandedProof = false
+        val proofs = affected.map { (operation, origin, wholeReceipt) ->
             currentCoroutineContext().ensureActive()
-            val source = sources.getValue(origin.sourceId)
-            val sourceKey = source.fileKey ?: PortableBackupRestoreJournal.mediaForStage(
-                source.name, source.bytes, File(directory, source.name)).fileKey
-            if (sourceRevisionsRetired && revision(origin.sourceRevision) != null) {
-                throw TrashPhotoRetirementConflict()
+            val source = sources[origin.sourceId]
+            val pin = operation.intent.sources.single { it.head.documentId == origin.sourceId }.head
+            revision(origin.sourceRevision)?.let { row ->
+                if ((sourceRevisionsRetired && source != null) || row.documentId != origin.sourceId ||
+                    row.storageGeneration != pin.storageGeneration || row.previousRevisionId != pin.previousRevisionId) {
+                    throw TrashPhotoRetirementConflict()
+                }
             }
-            if (origin.targetId in sources || origin.targetId in trashedPhotos ||
-                origin.targetId !in workspace.heads || workspace.placements[origin.targetId] in hiddenNodes) {
+            val base = listOf(operation.receipt.operationId.toString(), operation.receipt.fingerprint,
+                origin.sourceId, origin.sourceRevision, origin.targetId)
+            val alreadyRetired = origin.targetId in operation.retiredTargetIds
+            if (wholeReceipt || alreadyRetired) expandedProof = true
+            if (origin.targetId in sources) {
+                if (alreadyRetired != sourceRevisionsRetired) throw TrashPhotoRetirementConflict()
+                // Same immutable origin pair before and after the atomic marker insertion.
+                return@map base + "selected-target"
+            }
+            if (alreadyRetired) return@map base + "historical-target"
+
+            if (origin.targetId !in workspace.heads || (source != null &&
+                    (origin.targetId in trashedPhotos || workspace.placements[origin.targetId] in hiddenNodes))) {
                 throw TrashPhotoRetirementConflict()
             }
             val catalog = daos.photos.find(origin.targetId) ?: throw TrashPhotoRetirementConflict()
             val target = SnapshotCodec.decode(catalog.metadata).photo
             val name = target.mediaFileName()
-            if (target.id.documentId != origin.targetId || target.mediaId.toString() == source.id ||
-                name == source.name || target.sha256 != source.sha256 || target.size != source.bytes) {
+            if (target.id.documentId != origin.targetId || (source != null &&
+                    (target.mediaId.toString() == source.id || name == source.name ||
+                        target.sha256 != source.sha256 || target.size != source.bytes))) {
                 throw TrashPhotoRetirementConflict()
             }
             val targetFile = File(directory, name)
             val media = PortableBackupRestoreJournal.mediaForStage(name, target.size, targetFile)
-            if (media.fileKey == sourceKey) throw TrashPhotoRetirementConflict()
+            if (source != null) {
+                val sourceKey = source.fileKey ?: PortableBackupRestoreJournal.mediaForStage(
+                    source.name, source.bytes, File(directory, source.name)).fileKey
+                if (media.fileKey == sourceKey) throw TrashPhotoRetirementConflict()
+            }
             requireExactQaTrashMedia(targetFile, media)
-            listOf(operation.receipt.operationId.toString(), operation.receipt.fingerprint,
-                origin.sourceId, origin.sourceRevision, origin.targetId, target.mediaId.toString(),
-                name, target.sha256, target.size.toString(), media.fileKey)
+            base + listOf(target.mediaId.toString(), name, target.sha256, target.size.toString(), media.fileKey)
         }
-        return trashGroupHash("craftplan-trash-retained-copy-proof-1") {
+        // Keep v12/v13 source-only pending records replayable byte-for-byte.
+        val domain = if (expandedProof) "craftplan-trash-copy-topology-proof-1" else "craftplan-trash-retained-copy-proof-1"
+        return trashGroupHash(domain) {
             writeInt(proofs.size)
-            proofs.forEach { row -> row.forEach { writeUTF(it) } }
+            proofs.forEach { row ->
+                if (expandedProof) writeInt(row.size)
+                row.forEach { writeUTF(it) }
+            }
         }
     }
 
@@ -798,7 +839,7 @@ internal class PortableBackupStore(
             .associateBy { it.id.documentId }
         val scope = calculateVerifiedTrashPurge(workspace.nodes, histories, workspace.copies, workspace.photoMarkers,
             workspace.branchMarkers, media, selected, protection,
-            allowHistoricalCopySource = trashRetirementQa != null)
+            allowHistoricalCopySource = trashRetirementQa != null, allowCompletedCopyTargets = trashRetirementQa != null)
         if (scope !is TrashPurgePreview.Scope || trashRetirementQa == null) return scope
         return try {
             scope.copy(retainedCopyProofSha256 = retainedCopyProofSha256(workspace, daos,
@@ -806,7 +847,7 @@ internal class PortableBackupStore(
                     val photo = item.media
                     item.head.documentId to TrashSourceMedia(photo.mediaId.toString(), photo.sha256, photo.size,
                         photo.mediaFileName())
-                }))
+                }, scope.nodes.mapTo(hashSetOf()) { it.id }))
         } catch (_: IOException) {
             TrashPurgePreview.Refused(TrashPurgeRefusal.COPY_PROVENANCE)
         } catch (_: android.system.ErrnoException) {
