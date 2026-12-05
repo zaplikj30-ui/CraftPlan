@@ -1849,7 +1849,12 @@ class StorageRuntimeQaTest {
         }
 
     @Test
-    fun v6CopyWithoutTrashFromHomeThroughSettingsAndSystemPicker() =
+    fun v6CopyWithoutTrashFromHomeThroughSettingsAndSystemPicker() = v6BackupThroughMenu(save = false)
+
+    @Test
+    fun v6SaveWithoutTrashFromHomeThroughSettingsAndSystemPicker() = v6BackupThroughMenu(save = true)
+
+    private fun v6BackupThroughMenu(save: Boolean) =
         isolated(allowIsolatedM2Tablet = true, timeoutMs = 90_000) {
             val existing = PhotoId(UUID.randomUUID().toString())
             val original = seedV2Photo(existing)
@@ -1877,9 +1882,44 @@ class StorageRuntimeQaTest {
                     val copiedPhoto = PhotoId(checkNotNull(copy.links.single().localTargetId))
                     carrier.trashStore(db).trash(mapOf(copiedPhoto to PhotoTrashLocation(copy.localDestinationId)),
                         UUID.randomUUID(), 1)
+                    if (save) {
+                        val (organization, _) = carrier.organizedImports(db)
+                        val checkpoint = PortableBackupCopyAttempt(carrier.dbFile.parentFile!!, ::syncPrivateDirectory)
+                        val storage = DocumentStorage(carrier.repository(db), imports, organization, store,
+                            backupStartup = PortableBackupStartup { store.reconcileZip64CandidatePublication() })
+                        val live = (imports.list().confirmed.toSet() - copiedPhoto).single()
+                        val active = imports.open(live)
+                        val placement = organization.placement(live)
+                        val originalTrash = db.photoTrash().all()
+                        assertEquals(1, originalTrash.size)
+                        exerciseWideBackupCopyTouch(storage, checkpoint, archive = null, saveAndInspect = { file ->
+                            var mediaCount = 0
+                            val saved = PortableBackupArchive.readImportedHistoryCandidate(file, stageMedia = { _, bytes ->
+                                assertArrayEquals(photoBytes, bytes)
+                                mediaCount++
+                            })
+                            assertEquals(1, mediaCount)
+                            assertFalse(saved.cut.includesTrash)
+                            assertTrue(saved.cut.trashEntries.isEmpty())
+                            val only = saved.cut.documents.single()
+                            assertEquals(live.documentId, only.head.documentId)
+                            assertEquals(active.version.revisionId, only.head.revisionId)
+                            assertEquals(active.snapshot, SnapshotCodec.decode(only.revisions.first().snapshot))
+                            assertEquals(placement, only.nodeId)
+                            assertEquals(1, saved.history.single().omittedArchiveTargets.size)
+                        }) {
+                            assertEquals(originalTrash, db.photoTrash().all())
+                            val reopened = imports.open(live)
+                            assertArrayEquals(active.photoBytes, reopened.photoBytes)
+                            assertEquals(active.version, reopened.version)
+                            assertEquals(active.snapshot, reopened.snapshot)
+                            assertNull(checkpoint.read())
+                        }
+                        return@withDatabase null
+                    }
                     // Same route as the Settings export button.
                     store.exportOrganizationTrashCandidateToPrivateStage(includeTrash = false)
-                }
+                } ?: return@isolated
                 try {
                     val archive = PortableBackupArchive.readImportedHistoryCandidate(v6)
                     assertFalse(archive.cut.includesTrash)

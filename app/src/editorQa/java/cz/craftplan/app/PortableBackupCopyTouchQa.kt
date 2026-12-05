@@ -1,6 +1,9 @@
 package cz.craftplan.app
 
 import android.app.Application
+import android.accessibilityservice.AccessibilityServiceInfo
+import android.os.Bundle
+import android.os.ParcelFileDescriptor
 import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.ApplicationInfo
@@ -33,13 +36,14 @@ internal suspend fun exerciseWideBackupCopyTouch(
     expectedRestoreNotice: Int? = null,
     expectedRepeatRestoreNotice: Int? = null,
     beforeRestore: suspend () -> Unit = {},
+    saveAndInspect: ((File) -> Unit)? = null,
     checkCopied: suspend () -> Unit,
 ) {
     val inst = InstrumentationRegistry.getInstrumentation()
     val app = inst.targetContext.applicationContext as Application
     check(app.wideBackupEnabled() && Build.MODEL == "SM-X936B" &&
         InstrumentationRegistry.getArguments().getString("craftplanCopyTouchQa") == "true")
-    check((archive == null) == (restartedWithCommit != null))
+    check((archive == null) == (restartedWithCommit != null || saveAndInspect != null))
     if (restartedWithCommit != null) {
         check(InstrumentationRegistry.getArguments().getString("craftplanCandidateCopyKillQa") == "true")
         check(checkpoint.read() != null)
@@ -55,6 +59,8 @@ internal suspend fun exerciseWideBackupCopyTouch(
         }))
     var activity: MainActivity? = null
     val owners = ViewModelStore()
+    val prefs = saveAndInspect?.let { app.getSharedPreferences("portable_backup_options", 0) }
+    val originalChoice = prefs?.takeIf { it.contains("include_trash") }?.getBoolean("include_trash", true)
     try {
         if (archive != null) {
             val row = checkNotNull(media)
@@ -140,6 +146,27 @@ internal suspend fun exerciseWideBackupCopyTouch(
         tapLabel(R.string.organization_menu)
         tapLabel(R.string.editor_settings)
         tapLabel(R.string.backup_settings)
+        if (saveAndInspect != null) {
+            if (prefs?.getBoolean("include_trash", true) == true) {
+                find(app.getString(R.string.backup_trash_included))
+                tapLabel(R.string.backup_include_trash_option)
+            }
+            find(app.getString(R.string.backup_trash_omitted))
+            tapLabel(R.string.backup_prepare)
+            find(app.getString(R.string.backup_prepared))
+            val local = File.createTempFile("verified-save-qa-", ".zip", app.cacheDir)
+            try {
+                saveExactLocalQaDocument(app, name, local, launch = { tapLabel(R.string.backup_save) }) {
+                    find(app.getString(R.string.backup_saved_verified))
+                }
+                saveAndInspect(local)
+                checkCopied()
+            } finally {
+                check(local.delete())
+            }
+            tapLabel(R.string.backup_close)
+            return
+        }
         if (expectedRestoreNotice != null) {
             check(archive != null && restartedWithCommit == null)
             suspend fun restoreFromVisibleDialog(notice: Int, before: suspend () -> Unit) {
@@ -201,6 +228,127 @@ internal suspend fun exerciseWideBackupCopyTouch(
             check(destroyed) { "Isolated Activity did not finish" }
         } finally {
             media?.let { check(resolver.delete(it, null, null) == 1) }
+            prefs?.edit()?.let {
+                if (originalChoice == null) it.remove("include_trash")
+                else it.putBoolean("include_trash", originalChoice)
+                check(it.commit())
+            }
+        }
+    }
+}
+
+/** New local Downloads subdirectory, unique name, no overwrite or cloud provider. */
+private fun saveExactLocalQaDocument(
+    app: Application, name: String, local: File, launch: () -> Unit, awaitSaved: () -> Unit,
+) {
+    check(name.matches(Regex("CraftPlan-QA-[a-f0-9-]{36}[.]zip")))
+    val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
+    val folder = name.removeSuffix(".zip")
+    val directory = "/sdcard/Download/$folder"
+    val path = "$directory/$name"
+    fun shell(command: String): String = ParcelFileDescriptor.AutoCloseInputStream(
+        automation.executeShellCommand(command)).use { it.bufferedReader().readText().trim() }
+    check(shell("stat -c %F $directory").isEmpty())
+    shell("mkdir $directory")
+    check(shell("stat -c %F $directory") == "directory") { "Could not create isolated Downloads folder" }
+    val originalFlags = automation.serviceInfo.flags
+    try {
+        automation.serviceInfo = automation.serviceInfo.apply {
+            flags = originalFlags or AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
+        }
+        fun trustedRoot(): AccessibilityNodeInfo? {
+            if (Build.VERSION.SDK_INT >= 34) automation.clearCache()
+            val root = automation.rootInActiveWindow ?: return null
+            val pkg = root.packageName.toString()
+            if (pkg !in setOf("com.android.documentsui", "com.google.android.documentsui")) return null
+            val flags = app.packageManager.getApplicationInfo(pkg, 0).flags
+            return root.takeIf { flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0 }
+        }
+        fun waitNode(stage: String, find: (AccessibilityNodeInfo) -> AccessibilityNodeInfo?): AccessibilityNodeInfo {
+            val deadline = SystemClock.uptimeMillis() + 10_000
+            while (SystemClock.uptimeMillis() < deadline) {
+                trustedRoot()?.let { root ->
+                    find(root)?.takeIf { it.isVisibleToUser && it.isEnabled &&
+                        it.packageName?.toString() == root.packageName?.toString() }?.let { return it }
+                }
+                SystemClock.sleep(120)
+            }
+            error("Local Android Save dialog: $stage")
+        }
+        fun click(node: AccessibilityNodeInfo) {
+            val own = node.packageName?.toString()
+            var candidate: AccessibilityNodeInfo? = node
+            while (candidate != null && !candidate.isClickable && candidate.packageName?.toString() == own) {
+                candidate = candidate.parent
+            }
+            check(candidate != null && candidate.packageName?.toString() == own && candidate.isVisibleToUser &&
+                candidate.isEnabled && candidate.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+        }
+        fun nodes(root: AccessibilityNodeInfo): Sequence<AccessibilityNodeInfo> = sequence {
+            val pending = ArrayDeque<AccessibilityNodeInfo>().apply { add(root) }
+            while (pending.isNotEmpty()) {
+                val next = pending.removeFirst()
+                yield(next)
+                for (i in 0 until next.childCount) next.getChild(i)?.let(pending::add)
+            }
+        }
+        fun exact(root: AccessibilityNodeInfo, text: String) = nodes(root).firstOrNull {
+            it.isVisibleToUser && it.text?.toString() == text
+        }
+        launch()
+        val downloadsLabels = setOf("Downloads", "Stahování", "Stažené", "Stažené soubory")
+        fun inDownloads(root: AccessibilityNodeInfo) = nodes(root).any {
+            it.isVisibleToUser && it.viewIdResourceName?.endsWith(":id/breadcrumb_text") == true &&
+                it.text?.toString() in downloadsLabels
+        }
+        val destination = waitNode("initial Downloads or navigation drawer unavailable") { root ->
+            if (inDownloads(root)) root else nodes(root).firstOrNull { it.isVisibleToUser &&
+                (it.viewIdResourceName == "android:id/home" || it.contentDescription?.toString() in
+                    setOf("Show roots", "Open navigation drawer", "Zobrazit kořeny", "Zobrazit umístění",
+                        "Otevřít navigační nabídku", "Otevřít navigační panel", "Zobrazit další umístění")) }
+        }
+        if (!inDownloads(destination)) {
+            click(destination)
+            click(waitNode("local Downloads unavailable") { root ->
+                downloadsLabels.firstNotNullOfOrNull { exact(root, it) }
+            })
+        }
+        click(waitNode("exact QA directory missing") { root -> exact(root, folder) })
+        val editor = waitNode("file name field unavailable") { root ->
+            nodes(root).firstOrNull { it.isVisibleToUser && it.isEditable &&
+                it.text?.toString()?.startsWith("CraftPlan-zaloha-") == true }
+        }
+        check(editor.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, name)
+        }))
+        click(waitNode("exact name and directory not confirmed") { root ->
+            val typedExactly = nodes(root).any { it.isVisibleToUser && it.isEditable &&
+                it.text?.toString() in setOf(name, folder) }
+            val inFolder = inDownloads(root) && nodes(root).any {
+                it.isVisibleToUser && it.viewIdResourceName?.endsWith(":id/breadcrumb_text") == true &&
+                    it.text?.toString() == folder
+            }
+            val pkg = root.packageName.toString()
+            if (!typedExactly || !inFolder) null else listOf("android:id/button1", "$pkg:id/button1",
+                "$pkg:id/save_button").asSequence()
+                .flatMap { root.findAccessibilityNodeInfosByViewId(it).asSequence() }
+                .firstOrNull { it.isVisibleToUser && it.isEnabled && it.isClickable }
+        })
+        awaitSaved()
+        val length = checkNotNull(shell("stat -c %s $path").toLongOrNull())
+        check(length in 1..16L * 1024 * 1024)
+        ParcelFileDescriptor.AutoCloseInputStream(automation.executeShellCommand("cat $path")).use { input ->
+            val bytes = input.readNBytes(length.toInt() + 1)
+            check(bytes.size.toLong() == length)
+            local.writeBytes(bytes)
+        }
+    } finally {
+        try {
+            shell("rm -f $path")
+            shell("rmdir $directory")
+            check(shell("stat -c %F $directory").isEmpty()) { "Isolated Downloads cleanup did not finish" }
+        } finally {
+            automation.serviceInfo = automation.serviceInfo.apply { flags = originalFlags }
         }
     }
 }
