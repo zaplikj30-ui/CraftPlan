@@ -64,7 +64,7 @@ internal class PortableBackupAndroidDocuments(private val context: Context) {
         store: PortableBackupStore, selectedDocument: Uri, control: PortableBackupRestoreControl,
     ): BackupCut {
         check(canUseOrganizationTrashCandidate)
-        return readSelectedDocument(selectedDocument, control) { store.restoreOrganizationTrashCandidateFromDocument(control, it) }
+        return readSelectedDocument(selectedDocument, control) { store.restoreOrganizationTrashCandidateFromDocument(control, openSource = it) }
     }
 
     /** Returns the private staged handle on the caller's IO dispatcher, so

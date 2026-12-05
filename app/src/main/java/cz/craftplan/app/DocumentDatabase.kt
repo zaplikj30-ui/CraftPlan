@@ -398,13 +398,25 @@ internal val BACKUP_ARCHIVED_HISTORY_MIGRATION = object : Migration(14, 15) {
     }
 }
 
+internal val BACKUP_DIRECT_RESTORE_RECEIPT_MIGRATION = object : Migration(15, 16) {
+    override suspend fun migrate(connection: SQLiteConnection) {
+        connection.executeSQL("""CREATE TABLE backup_direct_restore_receipt (
+            slot INTEGER NOT NULL PRIMARY KEY, operationId TEXT NOT NULL, backupId TEXT NOT NULL,
+            snapshotCutId TEXT NOT NULL, photos INTEGER NOT NULL, includesTrash INTEGER NOT NULL,
+            committed INTEGER NOT NULL)""")
+    }
+}
+
+internal const val DOCUMENT_DATABASE_VERSION = 16
+
 @Database(
     entities = [DocumentHead::class, DocumentRevision::class, PhotoImportRow::class,
         OrganizationNode::class, PhotoPlacement::class, PhotoCopyOperationRow::class, PhotoCopyOriginRow::class, PhotoCopyRetiredTarget::class,
         PhotoTrashEntry::class, BackupCopyReceipt::class, OrganizationTrashMarker::class, OrganizationTrashRestoreReceipt::class,
         TrashRetirementWorkspace::class, TrashPhotoRetirementReceipt::class, TrashGroupRetirementReceipt::class,
-        TrashNodeRetirement::class, BackupImportHistoryRow::class, BackupArchivedHistoryRow::class],
-    version = 15,
+        TrashNodeRetirement::class, BackupImportHistoryRow::class, BackupArchivedHistoryRow::class,
+        BackupDirectRestoreReceipt::class],
+    version = DOCUMENT_DATABASE_VERSION,
 )
 internal abstract class DocumentDatabase : RoomDatabase() {
     abstract fun documents(): DocumentDao
@@ -414,6 +426,7 @@ internal abstract class DocumentDatabase : RoomDatabase() {
     abstract fun photoCopies(): PhotoCopyDao
     abstract fun photoTrash(): PhotoTrashDao
     abstract fun backupCopyReceipts(): BackupCopyReceiptDao
+    abstract fun backupDirectRestoreReceipts(): BackupDirectRestoreReceiptDao
     abstract fun backupImportHistory(): BackupImportHistoryDao
     abstract fun organizationTreeTrash(): OrganizationTreeTrashDao
     abstract fun trashPhotoRetirement(): TrashPhotoRetirementDao

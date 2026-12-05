@@ -272,7 +272,7 @@ class StorageRuntimeQaTest {
             db.useWriterConnection { writer ->
                 writer.usePrepared("PRAGMA user_version") {
                     assertTrue(it.step())
-                    assertEquals(15L, it.getLong(0))
+                    assertEquals(DOCUMENT_DATABASE_VERSION.toLong(), it.getLong(0))
                 }
             }
         }
@@ -820,7 +820,7 @@ class StorageRuntimeQaTest {
             db.useWriterConnection { writer ->
                 writer.usePrepared("PRAGMA user_version") {
                     assertTrue(it.step())
-                    assertEquals(15L, it.getLong(0))
+                    assertEquals(DOCUMENT_DATABASE_VERSION.toLong(), it.getLong(0))
                 }
                 writer.usePrepared("PRAGMA foreign_key_check") { assertFalse(it.step()) }
             }
@@ -1677,7 +1677,7 @@ class StorageRuntimeQaTest {
             db.useWriterConnection { writer ->
                 writer.usePrepared("PRAGMA user_version") {
                     assertTrue(it.step())
-                    assertEquals(15L, it.getLong(0))
+                    assertEquals(DOCUMENT_DATABASE_VERSION.toLong(), it.getLong(0))
                 }
                 writer.usePrepared("PRAGMA foreign_key_check") { assertFalse(it.step()) }
             }
@@ -2510,7 +2510,7 @@ class StorageRuntimeQaTest {
                 db.useWriterConnection { writer ->
                     writer.usePrepared("PRAGMA user_version") {
                         assertTrue(it.step())
-                        assertEquals(15L, it.getLong(0))
+                        assertEquals(DOCUMENT_DATABASE_VERSION.toLong(), it.getLong(0))
                     }
                     writer.usePrepared("PRAGMA foreign_key_check") { assertFalse(it.step()) }
                 }
@@ -4412,13 +4412,95 @@ class StorageRuntimeQaTest {
     /** The runner must die at the actual Room publication boundary. Only the
      * disposable tablet package may run this, never the product package. */
     @Test
+    fun directRestoreReceiptMigrationKeepsV15PhotoAndStartsWithNoReceipt() =
+        isolated(allowStandardM2Tablet = true, timeoutMs = 45_000) {
+            val id = PhotoId(UUID.randomUUID().toString())
+            val original = seedV2Photo(id, schemaVersion = 15)
+            withDatabase { db ->
+                val (_, imports) = organizedImports(db)
+                val reopened = imports.open(id)
+                assertEquals(original.targetId, reopened.version.revisionId)
+                assertEquals(original.snapshot, reopened.snapshot)
+                assertArrayEquals(photoBytes, reopened.photoBytes)
+                assertNull(backupStore(db, imports).directRestoreResult())
+                db.useWriterConnection { writer ->
+                    writer.usePrepared("PRAGMA user_version") {
+                        assertTrue(it.step())
+                        assertEquals(16L, it.getLong(0))
+                    }
+                    writer.usePrepared("PRAGMA foreign_key_check") { assertFalse(it.step()) }
+                }
+            }
+        }
+
+    @Test
+    fun directRestoreReceiptDistinguishesRollbackAndCommittedMetadataWithoutMedia() =
+        isolated(allowStandardM2Tablet = true, timeoutMs = 45_000) {
+            val archive = withDatabase { db ->
+                val (organization, imports) = organizedImports(db)
+                organization.createJobWithCustomer(UUID.randomUUID().toString(), listOf("Cvičný", "", ""),
+                    UUID.randomUUID().toString(), "Zkouška bez fotek", "", "")
+                backupStore(db, imports).exportToPrivateStage()
+            }
+            val cut = PortableBackupArchive.read(archive)
+            assertTrue(cut.documents.isEmpty())
+            assertEquals(2, cut.nodes.size)
+            try {
+                for (commit in listOf(false, true)) {
+                    val target = newBackupTarget()
+                    val stop = IOException("QA interrupted resulting confirmation")
+                    target.withDatabase { db ->
+                        val (_, imports) = target.organizedImports(db)
+                        val backup = target.backupStore(db, imports, publication = { point ->
+                            val expected = if (commit) PortableBackupStore.CandidatePublicationPoint.AFTER_DATABASE_COMMIT
+                                else PortableBackupStore.CandidatePublicationPoint.BEFORE_DIRECT_RESTORE_COMMIT
+                            if (point == expected) throw stop
+                        })
+                        val failure = runCatching {
+                            backup.restoreOrganizationTrashCandidateFromDocument(PortableBackupRestoreControl(),
+                                recordOutcome = true) { archive.inputStream() }
+                        }.exceptionOrNull()
+                        if (commit) assertSame(stop, (failure as BackupPublicationUncertain).cause)
+                        else assertSame(stop, failure)
+                    }
+                    target.withDatabase { db ->
+                        val (organization, imports) = target.organizedImports(db)
+                        val backup = target.backupStore(db, imports)
+                        assertNull(target.restoreJournal().read())
+                        val result = checkNotNull(backup.directRestoreResult())
+                        assertEquals(cut.backupId, result.backupId)
+                        assertEquals(cut.snapshotCutId, result.snapshotCutId)
+                        assertEquals(0, result.photos)
+                        assertEquals(if (commit) 1 else 0, result.committed)
+                        assertEquals(if (commit) cut.nodes.map { it.id }.toSet() else emptySet<String>(),
+                            organization.nodes().map { it.id }.toSet())
+                        assertTrue(runCatching {
+                            backup.acknowledgeDirectRestore(result.copy(operationId = UUID.randomUUID().toString()))
+                        }.exceptionOrNull() is BackupDirectRestoreNeedsReview)
+                        assertEquals(result, backup.directRestoreResult())
+                        assertTrue(runCatching {
+                            backup.restoreOrganizationTrashCandidateFromDocument(PortableBackupRestoreControl(),
+                                recordOutcome = true) { error("An unread result must prevent re-reading") }
+                        }.exceptionOrNull() is BackupDirectRestoreNeedsReview)
+                        backup.acknowledgeDirectRestore(result)
+                        assertNull(backup.directRestoreResult())
+                        assertFalse(target.hasRestoredMedia())
+                    }
+                }
+            } finally { check(archive.delete()) }
+        }
+
+    @Test
     fun killCandidateRestoreProducer(): Unit = killDirectRestoreFixture(standard = false)
 
     @Test
     fun killStandardDirectRestoreFixture(): Unit = killDirectRestoreFixture(standard = true)
 
-    private fun killDirectRestoreFixture(standard: Boolean): Unit = runBlocking {
-        val (root, phase) = if (standard) standardDirectRestoreRoot(create = true)
+    @Test
+    fun killStandardDirectRestoreWithReceipt(): Unit = killDirectRestoreFixture(standard = true, receipt = true)
+
+    private fun killDirectRestoreFixture(standard: Boolean, receipt: Boolean = false): Unit = runBlocking {
+        val (root, phase) = if (standard) standardDirectRestoreRoot(create = true, receipt = receipt)
             else candidateKillRoot(create = true)
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val testContext = InstrumentationRegistry.getInstrumentation().context
@@ -4437,8 +4519,9 @@ class StorageRuntimeQaTest {
         target.withDatabase { db ->
             val (_, imports) = target.organizedImports(db)
             val backup = target.backupStore(db, imports, publication = { point ->
-                val expected = if (phase == "before") PortableBackupStore.CandidatePublicationPoint.AFTER_MEDIA_RENAME
-                    else PortableBackupStore.CandidatePublicationPoint.AFTER_DATABASE_COMMIT
+                val expected = if (phase == "after") PortableBackupStore.CandidatePublicationPoint.AFTER_DATABASE_COMMIT
+                    else if (receipt) PortableBackupStore.CandidatePublicationPoint.BEFORE_DIRECT_RESTORE_COMMIT
+                    else PortableBackupStore.CandidatePublicationPoint.AFTER_MEDIA_RENAME
                 if (point == expected) {
                     checkNotNull(target.restoreJournal().read())
                     File(root, "kill-ready").outputStream().use { out ->
@@ -4453,9 +4536,8 @@ class StorageRuntimeQaTest {
             })
             val fixture = File(root, "fixture.zip")
             if (standard) {
-                backup.restoreOrganizationTrashCandidateFromDocument(PortableBackupRestoreControl()) {
-                    fixture.inputStream()
-                }
+                backup.restoreOrganizationTrashCandidateFromDocument(PortableBackupRestoreControl(),
+                    recordOutcome = receipt) { fixture.inputStream() }
             } else fixture.inputStream().use { backup.restoreZip64CleanCandidate(it) }
         }
         error("Restore did not reach the crash checkpoint")
@@ -4467,8 +4549,12 @@ class StorageRuntimeQaTest {
     @Test
     fun verifyStandardDirectRestoreFixtureAfterKill(): Unit = verifyDirectRestoreFixture(standard = true)
 
-    private fun verifyDirectRestoreFixture(standard: Boolean): Unit = runBlocking {
-        val (root, phase) = if (standard) standardDirectRestoreRoot(create = false)
+    @Test
+    fun verifyStandardDirectRestoreWithReceiptAfterKill(): Unit =
+        verifyDirectRestoreFixture(standard = true, receipt = true)
+
+    private fun verifyDirectRestoreFixture(standard: Boolean, receipt: Boolean = false): Unit = runBlocking {
+        val (root, phase) = if (standard) standardDirectRestoreRoot(create = false, receipt = receipt)
             else candidateKillRoot(create = false)
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val target = Fixture(instrumentation.targetContext, instrumentation.context, File(root, "target"))
@@ -4492,6 +4578,16 @@ class StorageRuntimeQaTest {
                 startup.ensureReady()
                 assertNull(target.restoreJournal().read())
                 assertEquals(phase == "after", File(target.dbFile.parentFile, media.canonicalName).isFile)
+                if (receipt) {
+                    val cut = PortableBackupArchive.read(archived)
+                    val result = checkNotNull(backup.directRestoreResult())
+                    assertEquals(if (phase == "after") 1 else 0, result.committed)
+                    assertEquals(cut.backupId, result.backupId)
+                    assertEquals(cut.snapshotCutId, result.snapshotCutId)
+                    assertEquals(1, result.photos)
+                    backup.acknowledgeDirectRestore(result)
+                    assertNull(backup.directRestoreResult())
+                }
                 if (phase == "before") {
                     assertFalse(db.backupCatalog().hasNonSyntheticWork())
                     archived.inputStream().use { backup.restoreZip64CleanCandidate(it) }
@@ -4512,7 +4608,7 @@ class StorageRuntimeQaTest {
         }
     }
 
-    private fun standardDirectRestoreRoot(create: Boolean): Pair<File, String> {
+    private fun standardDirectRestoreRoot(create: Boolean, receipt: Boolean): Pair<File, String> {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
         val args = InstrumentationRegistry.getArguments()
@@ -4524,7 +4620,8 @@ class StorageRuntimeQaTest {
         check(nonce.matches(Regex("[a-f0-9]{32}")))
         val phase = checkNotNull(args.getString("craftplanStandardRestartPhase"))
         check(phase in setOf("before", "after"))
-        val root = File(context.cacheDir, "standard-direct-restore-baseline-$phase-$nonce")
+        val case = if (receipt) "receipt" else "baseline"
+        val root = File(context.cacheDir, "standard-direct-restore-$case-$phase-$nonce")
         check(if (create) root.mkdir() else Files.isDirectory(root.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS))
         syncPrivateDirectory(context.cacheDir)
         return root to phase
@@ -5328,7 +5425,7 @@ class StorageRuntimeQaTest {
         }
 
         fun seedV2Photo(id: PhotoId, schemaVersion: Int = 2): DocumentSave {
-            require(schemaVersion in 2..6 || schemaVersion == 10 || schemaVersion == 13)
+            require(schemaVersion in 2..6 || schemaVersion in setOf(10, 13, 15))
             val document = StoredPhoto.synthetic.copy(id = id, mediaId = UUID.randomUUID())
             PrivatePhotoStore(directory, ::syncPrivateDirectory, photo = document) { photoBytes }.prepareForNewRevision()
             val oldSnapshot = snapshot("1/3 in").let {

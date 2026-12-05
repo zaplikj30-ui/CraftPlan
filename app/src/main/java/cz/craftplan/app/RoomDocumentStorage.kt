@@ -142,7 +142,7 @@ internal fun openDocumentDatabase(context: Context, file: File): DocumentDatabas
             PHOTO_TRASH_MIGRATION, BACKUP_COPY_RECEIPT_MIGRATION, ORGANIZATION_TREE_TRASH_MIGRATION,
             ORGANIZATION_TREE_TRASH_RECEIPT_MIGRATION, TRASH_PHOTO_RETIREMENT_MIGRATION, TRASH_MEDIA_CLEANUP_MIGRATION,
             TRASH_GROUP_RETIREMENT_MIGRATION, TRASH_RETAINED_COPY_PROOF_MIGRATION, RETIRED_COPY_TARGET_MIGRATION,
-            BACKUP_IMPORT_HISTORY_MIGRATION, BACKUP_ARCHIVED_HISTORY_MIGRATION)
+            BACKUP_IMPORT_HISTORY_MIGRATION, BACKUP_ARCHIVED_HISTORY_MIGRATION, BACKUP_DIRECT_RESTORE_RECEIPT_MIGRATION)
         .setJournalMode(RoomDatabase.JournalMode.TRUNCATE)
         .setQueryCoroutineContext(Dispatchers.IO)
         .build()
@@ -197,6 +197,7 @@ internal class RoomDocumentTransactions(private val database: DocumentDatabase) 
 
     // Derived from this same Room instance; call only inside its transaction.
     val importedBackupHistory: BackupImportHistoryDao get() = database.backupImportHistory()
+    val directRestoreReceipts: BackupDirectRestoreReceiptDao get() = database.backupDirectRestoreReceipts()
 
     suspend fun hasCompletedPhotoRetirement(id: String): Boolean =
         database.trashPhotoRetirement().hasCompletedPhotoRetirement(id)

@@ -59,7 +59,29 @@ internal class PortableBackupStore(
         val fixtureArchiveAccess = WorkspaceArchiveAccess()
     }
 
-    internal enum class CandidatePublicationPoint { AFTER_MEDIA_RENAME, AFTER_DATABASE_COMMIT }
+    internal enum class CandidatePublicationPoint { AFTER_MEDIA_RENAME, BEFORE_DIRECT_RESTORE_COMMIT, AFTER_DATABASE_COMMIT }
+
+    private fun directRestoreReceipts() =
+        checkNotNull(transactions as? RoomDocumentTransactions).directRestoreReceipts
+
+    /** Surface outcome only after successful filesystem reconciliation, under
+     * the same archive exclusion used by a publisher. This receipt never
+     * authorizes retaining or deleting a canonical media path. */
+    internal suspend fun directRestoreResult(): BackupDirectRestoreReceipt? = archiveAccess.archive {
+        reconcileZip64CandidatePublicationLocked()
+        transactions.read { directRestoreReceipts().validatedSlot() }
+    }
+
+    internal suspend fun acknowledgeDirectRestore(expected: BackupDirectRestoreReceipt): Unit = archiveAccess.archive {
+        reconcileZip64CandidatePublicationLocked()
+        transactions.write {
+            val dao = directRestoreReceipts()
+            if (dao.validatedSlot() != expected ||
+                dao.acknowledge(expected.operationId, expected.backupId, expected.snapshotCutId, expected.committed) != 1) {
+                throw BackupDirectRestoreNeedsReview()
+            }
+        }
+    }
 
     /** Candidate only. Process-wide scratch lease and the same IMMEDIATE writer
      * serialize this with publication. We never infer ownership from a name alone. */
@@ -1365,9 +1387,10 @@ internal class PortableBackupStore(
 
     internal suspend fun restoreOrganizationTrashCandidateFromDocument(
         control: PortableBackupRestoreControl? = null,
+        recordOutcome: Boolean = false,
         openSource: () -> InputStream,
     ): BackupCut = restoreClean(PortableBackupArchivePolicy.ZIP64_CANDIDATE, control, allowOrganizationTrash = true,
-        allowDetachedHistory = allowCopyHistoryForFixture) { receive ->
+        allowDetachedHistory = allowCopyHistoryForFixture, recordOutcome = recordOutcome) { receive ->
         openSource().use(receive)
     }
 
@@ -1382,9 +1405,10 @@ internal class PortableBackupStore(
         control: PortableBackupRestoreControl?,
         allowOrganizationTrash: Boolean = false,
         allowDetachedHistory: Boolean = false,
+        recordOutcome: Boolean = false,
         withSource: ((InputStream) -> Unit) -> Unit,
     ): BackupCut = archiveAccess.archive {
-        restoreCleanLocked(policy, control, allowOrganizationTrash, allowDetachedHistory, withSource)
+        restoreCleanLocked(policy, control, allowOrganizationTrash, allowDetachedHistory, recordOutcome, withSource)
     }
 
     private suspend fun restoreCleanLocked(
@@ -1392,10 +1416,16 @@ internal class PortableBackupStore(
         control: PortableBackupRestoreControl?,
         allowOrganizationTrash: Boolean,
         allowDetachedHistory: Boolean,
+        recordOutcome: Boolean,
         withSource: ((InputStream) -> Unit) -> Unit,
     ): BackupCut {
+        check(!recordOutcome || (policy == PortableBackupArchivePolicy.ZIP64_CANDIDATE && control != null))
         control?.checkpoint()
         if (policy == PortableBackupArchivePolicy.ZIP64_CANDIDATE) reconcileZip64CandidatePublicationLocked()
+        val receipts = if (recordOutcome) directRestoreReceipts() else null
+        if (receipts != null && transactions.read { receipts.validatedSlot() } != null) {
+            throw BackupDirectRestoreNeedsReview()
+        }
         if (transactions.read { backupDao.hasNonSyntheticWork() || hasDetachedHistory() } || !noRecoverableDrafts()) {
             throw BackupTargetNotEmpty()
         }
@@ -1475,9 +1505,23 @@ internal class PortableBackupStore(
             requireBackupSpace(remaining)
             context.ensureActive()
             control?.beginPublication()
+            val receipt = receipts?.let { dao ->
+                val reserved = BackupDirectRestoreReceipt.pending(cut)
+                // Reserve durably before the publication transaction.
+                transactions.write {
+                    if (dao.validatedSlot() != null) throw BackupDirectRestoreNeedsReview()
+                    if (backupDao.hasNonSyntheticWork() || hasDetachedHistory() ||
+                        !noRecoverableDrafts()) throw BackupTargetNotEmpty()
+                    dao.reserve(reserved)
+                }
+                reserved
+            }
 
             try {
                 transactions.write {
+                    if (receipt != null && checkNotNull(receipts).validatedSlot() != receipt) {
+                        throw BackupDirectRestoreNeedsReview()
+                    }
                     if (backupDao.hasNonSyntheticWork() || hasDetachedHistory() ||
                         !noRecoverableDrafts()) throw BackupTargetNotEmpty()
                     if (journal != null) {
@@ -1564,6 +1608,12 @@ internal class PortableBackupStore(
                     }
                     if (journal != null) syncDirectory(stage)
                     context.ensureActive()
+                    if (receipt != null) {
+                        if (checkNotNull(receipts).complete(receipt.operationId, receipt.backupId, receipt.snapshotCutId) != 1) {
+                            throw BackupDirectRestoreNeedsReview()
+                        }
+                        candidateCheckpoint(CandidatePublicationPoint.BEFORE_DIRECT_RESTORE_COMMIT)
+                    }
                     bodyReachedCommit = true
                 }
             } catch (error: Exception) {

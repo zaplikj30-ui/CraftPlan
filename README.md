@@ -4,6 +4,16 @@
 
 **[Mapa závazků a dalších kroků M2–M5](docs/CRAFTPLAN_MAPA_ZAVAZKU.md)** propojuje hlavní plán, katalog požadavků, schválené UX a skutečné ověření. Je to rozcestník, nikoli nový rozsah vývoje.
 
+### M2: trvalý doklad přímé obnovy, zatím bez zapojení nabídky
+
+Nedestruktivní změna Room 15 → 16 přidává pouze tabulku místních dokladů. Při výslovném použití kandidátní cesty se po validaci založí jeden nepřečtený pokus s vlastním UUID, ID archivu a ID snímku. Úspěch se potvrzuje v téže transakci jako data, přes DAO ze stejné instance Room. Pokud pokus přerušil pád před potvrzením, zůstane nepotvrzený, a to i u archivu bez médií. Čtení i potvrzení dokladu se dělá až po bezpečné kontrole žurnálu; poškozený nebo nesouvisející stav se nepřijme. Potvrdit lze jen shodný pokus. Nezapisuje se nic do záložního formátu a nedochází k automatickému opakování obnovy. Pro běžnou klasickou cestu a import kopie se nová možnost nepoužívá.
+
+**PASS 5. 12. 2026: 84/84 cílených strict offline JVM testů bez přeskočení**, hlavně dosavadní regrese záloh a importu. Nový doklad se ověřuje samostatnou sadou nad skutečným Room na tabletu.
+
+**PASS na SM-X936B: 4/4 ověření Androidu v oddělené `m2standardqa`**. Migrovaná skutečná databáze v15 uchovala bajty fotky, revizi i přesnou kótu a nový doklad byl prázdný (0,143 s). Archiv zakázky bez médií: přerušení před a po potvrzení rozlišilo nedokončený a dokončený pokus, bez cizího potvrzení a bez opětovného čtení před potvrzením (0,508 s). Dvě skutečná ukončení procesu těsně před potvrzením a po potvrzení, ale před odpovědí, doložila po restartu správná ID archivu a stav i přesná média bez duplikátu; kontrola 0,231 s a 0,092 s. Otisk APK `2bee5f8307a39b63cdbe28ee749d309adb0a474a01236d19f38a62a07649a626`; běžné a zátěžové APK beze změny. Schéma Room potvrzuje nezměněné původní tabulky.
+
+Zapojení textu a potvrzení v nabídce Zálohování následuje. Do té doby se tato cesta spouští jen v cíleném testu; nejde o zapnutí funkce v běžné verzi.
+
 ### M2: důkaz výsledku přímé čisté obnovy po restartu
 
 Přímá obnova v oddělené standardní zkoušce má žurnál se skutečnou identitou přesunutých médií. Žurnál slouží k ochraně souborů při obnově, ne jako dlouhodobý doklad pro uživatele: po ověřeném dokončení nebo úklidu zanikne a archiv bez médií jej vůbec nemusí vytvořit. Z toho, že aplikace po startu není prázdná, nelze dovodit výsledek konkrétního pokusu.
