@@ -142,11 +142,37 @@ internal class PortableBackupStore(
     private suspend fun capturedBackup(
         allowOrganizationTrash: Boolean, includeTrash: Boolean, allowDetachedHistory: Boolean,
     ): BackupWithImportedHistory = transactions.read {
-        val history = if (hasDetachedHistory()) {
-            if (!allowDetachedHistory || !includeTrash) throw BackupImportedHistoryExportUnsupported()
-            readDetachedHistory(checkNotNull(importedHistory))
-        } else emptyList()
-        BackupWithImportedHistory(selectPortableBackupTrash(readConfirmedCut(allowOrganizationTrash), includeTrash), history)
+        val detached = hasDetachedHistory()
+        if (detached && (!allowDetachedHistory || !includeTrash)) throw BackupImportedHistoryExportUnsupported()
+        val full = readConfirmedCut(allowOrganizationTrash)
+        val history = if (detached) projectDetachedRetirements(full, readDetachedHistory(checkNotNull(importedHistory)))
+            else emptyList()
+        BackupWithImportedHistory(selectPortableBackupTrash(full, includeTrash), history)
+    }
+
+    private suspend fun projectDetachedRetirements(
+        full: BackupCut, evidence: List<ImportedCopyHistoryEvidence>,
+    ): List<ImportedCopyHistoryEvidence> {
+        val room = checkNotNull(transactions as? RoomDocumentTransactions)
+        val photoIds = full.documents.mapTo(hashSetOf()) { it.head.documentId }
+        val nodeIds = full.nodes.mapTo(hashSetOf()) { it.id }
+        val seen = hashMapOf<String, Boolean>()
+        val seenNodes = hashMapOf<String, Boolean>()
+        return evidence.map { bundle ->
+            val retiredPhotos = hashSetOf<String>()
+            val retiredNodes = hashSetOf<String>()
+            for (record in bundle.audit) {
+                currentCoroutineContext().ensureActive()
+                val node = record.localDestinationId
+                if (node != null && node !in nodeIds &&
+                    (seenNodes[node] ?: organizationDao.isRetiredNode(node).also { seenNodes[node] = it })) retiredNodes += node
+                for (link in record.links) for (id in listOfNotNull(link.localTargetId, link.localSourceId)) {
+                    if (id !in photoIds && id !in bundle.locallyRetiredTargets &&
+                        (seen[id] ?: room.hasCompletedPhotoRetirement(id).also { seen[id] = it })) retiredPhotos += id
+                }
+            }
+            projectCompletedHistoryRetirements(full, bundle, retiredPhotos, retiredNodes)
+        }
     }
 
     private suspend fun readDetachedHistory(dao: BackupImportHistoryDao): List<ImportedCopyHistoryEvidence> {

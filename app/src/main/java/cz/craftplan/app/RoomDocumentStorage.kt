@@ -196,6 +196,9 @@ internal class RoomDocumentTransactions(private val database: DocumentDatabase) 
     // Derived from this same Room instance; call only inside its transaction.
     val importedBackupHistory: BackupImportHistoryDao get() = database.backupImportHistory()
 
+    suspend fun hasCompletedPhotoRetirement(id: String): Boolean =
+        database.trashPhotoRetirement().hasCompletedPhotoRetirement(id)
+
     // Call while holding this workspace's writer, so retirement cannot
     // change between this check and the import commit.
     suspend fun hasPendingTrashMediaCleanup(): Boolean =

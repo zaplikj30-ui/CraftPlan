@@ -24,6 +24,42 @@ internal data class ImportedCopyHistoryEvidence(
     }
 }
 
+/** Advance only the local projection, based on positive evidence from the
+ * same read transaction as the full cut. No storage is modified by this function. */
+internal fun projectCompletedHistoryRetirements(
+    cut: BackupCut,
+    evidence: ImportedCopyHistoryEvidence,
+    confirmedRemovedPhotos: Set<String>,
+    confirmedRemovedNodes: Set<String>,
+): ImportedCopyHistoryEvidence {
+    val livePhotos = cut.documents.mapTo(hashSetOf()) { it.head.documentId }
+    val liveNodes = cut.nodes.mapTo(hashSetOf()) { it.id }
+    val retiredTargets = evidence.locallyRetiredTargets.toMutableSet()
+    for (record in evidence.audit) for (link in record.links) {
+        val target = link.localTargetId ?: continue
+        if (target !in livePhotos && target !in retiredTargets) {
+            if (target !in confirmedRemovedPhotos) throw InvalidPortableBackup("History target disappeared without retirement proof")
+            retiredTargets += target
+        }
+    }
+    return evidence.copy(locallyRetiredTargets = retiredTargets, audit = evidence.audit.map { entry ->
+        val destination = entry.localDestinationId?.let {
+            if (it in liveNodes) it
+            else if (it in confirmedRemovedNodes) null
+            else throw InvalidPortableBackup("History destination disappeared without retirement proof")
+        }
+        entry.copy(localDestinationId = destination, links = entry.links.map { link ->
+            val source = link.localSourceId
+            if (source == null || source in livePhotos) link
+            else when (source) {
+                in retiredTargets -> link.copy(localSourceRevisionId = null)
+                in confirmedRemovedPhotos -> link.copy(localSourceId = null, localSourceRevisionId = null)
+                else -> throw InvalidPortableBackup("History source disappeared without retirement proof")
+            }
+        })
+    })
+}
+
 /** Internal envelope prototype. Both encoding and decoding are bounded. The
  * checksum detects damaged storage; it does not authenticate a backup provider. */
 internal object ImportedCopyHistoryCodec {

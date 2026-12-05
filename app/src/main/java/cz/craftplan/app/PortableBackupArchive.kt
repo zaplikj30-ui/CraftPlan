@@ -497,7 +497,9 @@ internal object PortableBackupArchive {
                             else it in documents, "Detached history target state differs")
                     }
                     link.localSourceId?.let {
-                        rejectUnless(it in documents, "Detached history source is missing")
+                        rejectUnless(it in documents ||
+                            (it in bundle.locallyRetiredTargets && link.localSourceRevisionId == null),
+                            "Detached history source is missing")
                     }
                     link.localSourceRevisionId?.let {
                         rejectUnless(revisions[it]?.documentId == link.localSourceId && link.localSourceId != null,

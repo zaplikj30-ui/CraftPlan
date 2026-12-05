@@ -640,6 +640,45 @@ class PortableBackupArchiveTest {
     }
 
     @Test
+    fun fullBackupAfterVerifiedRetirementKeepsChainWithoutRevivingFormerCopy() {
+        val base = cut()
+        val destination = base.nodes.single { it.kind == OrganizationKind.FOLDER }
+        val origin = base.documents.last()
+        val first = planOrganizationPhotoCopy(listOf(origin), destination)
+        val middle = first.photos.single().target
+        val second = planOrganizationPhotoCopy(listOf(middle), destination)
+        val last = second.photos.single().target
+        fun receipt(plan: OrganizationPhotoCopyPlan, from: BackupDocument, to: BackupDocument): BackupCopyOperation =
+            BackupCopyOperation(plan.intent, PhotoCopyReceipt(plan.intent.operationId, sha256(sample), destination.id,
+                listOf(PhotoCopyOrigin(to.head.documentId, from.head.documentId, checkNotNull(from.head.revisionId)))))
+        val input = base.copy(documents = base.documents + middle + last, copyOperations =
+            listOf(receipt(first, origin, middle), receipt(second, middle, last)))
+        val remapped = planPortableBackupHistoryImport(input, sha256(sample))
+        val earlier = ImportedCopyHistoryEvidence.fromPlan(UUID.randomUUID(), remapped)
+        val middleId = checkNotNull(earlier.audit.first().links.single().localTargetId)
+        val whole = remapped.content.remapped
+        val after = whole.copy(documents = whole.documents.filterNot { it.head.documentId == middleId })
+        assertThrows(InvalidPortableBackup::class.java) {
+            projectCompletedHistoryRetirements(after, earlier, emptySet(), emptySet())
+        }
+        val projected = projectCompletedHistoryRetirements(after, earlier, setOf(middleId), emptySet())
+        assertEquals(earlier.audit.map { it.archiveOperation }, projected.audit.map { it.archiveOperation })
+        assertEquals(setOf(middleId), projected.locallyRetiredTargets)
+        assertEquals(middleId, projected.audit.last().links.single().localSourceId)
+        assertNull(projected.audit.last().links.single().localSourceRevisionId)
+        val file = folder.newFile()
+        PortableBackupArchive.writeImportedHistoryCandidate(file, BackupWithImportedHistory(after, listOf(projected))) { sample }
+        val recovered = PortableBackupArchive.readImportedHistoryCandidate(file)
+        assertTrue(recovered.cut.documents.none { it.head.documentId == middleId })
+        assertEquals(listOf(projected), recovered.history)
+        val copied = planPortableBackupDetachedReimport(recovered)
+        val carried = copied.carried.single()
+        assertEquals(carried.locallyRetiredTargets.single(), carried.audit.last().links.single().localSourceId)
+        assertTrue(copied.content.remapped.documents.none { it.head.documentId in carried.locallyRetiredTargets })
+        assertEquals(after.documents.size, copied.content.remapped.documents.size)
+    }
+
+    @Test
     fun occupiedReimportRefusesConflictingDeclarationsAndNeverUsesAnArchivedIdentity() {
         val backup = historyBackup()
         val original = backup.history.single()

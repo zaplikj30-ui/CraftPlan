@@ -129,7 +129,7 @@ internal fun planPortableBackupDetachedReimport(
                         checkpoint()
                         link.copy(
                             localTargetId = link.localTargetId?.let { retired[it] ?: mapped.photos.getValue(it) },
-                            localSourceId = link.localSourceId?.let(mapped.photos::getValue),
+                            localSourceId = link.localSourceId?.let { retired[it] ?: mapped.photos.getValue(it) },
                             localSourceRevisionId = link.localSourceRevisionId?.let(mapped.revisions::getValue),
                         )
                     },

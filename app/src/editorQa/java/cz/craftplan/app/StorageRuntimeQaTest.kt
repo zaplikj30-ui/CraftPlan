@@ -1369,6 +1369,36 @@ class StorageRuntimeQaTest {
                         try {
                             assertEquals(setOf(evidence, carried), PortableBackupArchive.readImportedHistoryCandidate(combined).history.toSet())
                         } finally { check(combined.delete()) }
+
+                        val photoToRemove = PhotoId(carriedTarget)
+                        val selectedStore = backupStore(db, imports, copyHistoryFixture = true,
+                            retirementQa = TrashPhotoRetirementQa.forFixture(context, TrashEditorAccess()))
+                        trashStore(db).trash(mapOf(photoToRemove to PhotoTrashLocation(carried.audit.single().localDestinationId)),
+                            UUID.randomUUID(), 1)
+                        val preparedDeletion = selectedStore.prepareQaTrashPhotoRetirement(
+                            checkNotNull(db.photoTrash().find(photoToRemove.name)), UUID.randomUUID())
+                        assertEquals(TRASH_MEDIA_PENDING, selectedStore.commitQaTrashPhotoRetirement(preparedDeletion).cleanupPhase)
+                        assertTrue(runCatching { selectedStore.exportImportedHistoryFixture() }.exceptionOrNull() is InvalidPortableBackup)
+                        val deletion = selectedStore.cleanupQaRetiredTrashPhoto(preparedDeletion)
+                        assertEquals(TRASH_MEDIA_COMPLETE, deletion.cleanupPhase)
+                        assertFalse(mediaFile(exactCopy.snapshot.photo).exists())
+                        val afterDeletion = selectedStore.exportImportedHistoryFixture()
+                        try {
+                            val workspace = newBackupTarget()
+                            workspace.withDatabase { cleanDb ->
+                                val (_, cleanImports) = workspace.organizedImports(cleanDb)
+                                val cleanStore = workspace.backupStore(cleanDb, cleanImports, copyHistoryFixture = true)
+                                val result = afterDeletion.inputStream().use { cleanStore.restoreImportedHistoryFixture(it) }
+                                assertEquals(after - photoToRemove, cleanImports.list().confirmed.toSet())
+                                assertArrayEquals(photoBytes, cleanImports.open(existing).photoBytes)
+                                assertTrue(result.documents.none { it.head.documentId == photoToRemove.name })
+                                val projected = PortableBackupArchive.readImportedHistoryCandidate(afterDeletion).history
+                                    .single { it.importOperation == carried.importOperation }
+                                assertEquals(setOf(photoToRemove.name), projected.locallyRetiredTargets)
+                                assertEquals(carried.audit.single().archiveOperation, projected.audit.single().archiveOperation)
+                                assertFalse(cleanDb.trashPhotoRetirement().hasAnyRetirement())
+                            }
+                        } finally { check(afterDeletion.delete()) }
                     } finally { check(portable.delete()) }
                 }
             } finally { check(archive.delete()) }

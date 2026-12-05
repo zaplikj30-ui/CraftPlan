@@ -83,6 +83,9 @@ internal interface TrashPhotoRetirementDao {
     @Query("SELECT EXISTS(SELECT 1 FROM trash_photo_retirement WHERE documentId = :id OR mediaId = :media)")
     suspend fun hasRetiredIdentity(id: String, media: String?): Boolean
 
+    @Query("SELECT EXISTS(SELECT 1 FROM trash_photo_retirement WHERE documentId = :id AND cleanupPhase = $TRASH_MEDIA_COMPLETE)")
+    suspend fun hasCompletedPhotoRetirement(id: String): Boolean
+
     @Query("""UPDATE trash_photo_retirement SET cleanupPhase = :next
         WHERE operationId = :operation AND cleanupPhase = :expected""")
     suspend fun advanceCleanup(operation: String, expected: Int, next: Int): Int

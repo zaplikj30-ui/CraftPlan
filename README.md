@@ -4,6 +4,12 @@
 
 **[Mapa závazků a dalších kroků M2–M5](docs/CRAFTPLAN_MAPA_ZAVAZKU.md)** propojuje hlavní plán, katalog požadavků, schválené UX a skutečné ověření. Je to rozcestník, nikoli nový rozsah vývoje.
 
+### M2: nová záloha už neoživí definitivně smazanou importovanou kopii
+
+**PASS 5. 12. 2026: 93/93 striktních offline JVM, striktní QA APK a runner, 2/2 tablet SM-X936B (2,896 s).** V izolovaném scénáři se importovaná kopie přesunula do Koše, po nedokončeném výmazu se záloha bezpečně odmítla a po prokázaném odstranění souboru se vystavila a obnovila do nové Room. Zůstalo přesně pět ostatních fotek, včetně původní; původní archivní doklad zůstal, smazaná kopie se nevrátila a z dokladu nevzniklo místní oprávnění k mazání. Zkouška JVM pokryla řetězec A→B→C, v němž po výmazu prostřední kopie B přežije C, vazba na B není živá a při dalším obsazeném importu se B neobnoví. Nedoložené zmizení se odmítá; doklad o výmazu se odvozuje ze stejné databázové transakce jako fotky, ne z nepřítomnosti souboru.
+
+QA APK `e95b21ec2e44d887bf8751780177d2bb8ffca20be12d66e1f06d8eaad1653642`, runner `51b9494a41507b2f950aa9f6d49dc62bc4e5d6348d90fb8b9ae8e436be73c85b`. Běžná verze beze změny. **NOT RUN:** V6 záloha s vynecháním Koše, fyzické vyřazení celé větve s vícero přenesenými doklady, skutečné ukončení procesu V6 a uživatelský výběr souboru ve verzi určené k používání. Další krok je promítnout volbu bez Koše bez záměny za trvalé vyřazení a prověřit celý postup přes nabídku izolované aplikace.
+
 ### M2: import nové zálohy vedle existující práce prokázán na tabletu
 
 **PASS 5. 12. 2026: 92/92 striktních offline JVM, striktní QA APK a runner, 3/3 tablet SM-X936B (2,914 s).** Obnova jako kopie v oddělené syntetické Room přidala právě tři další fotky a zachovala všechny tři původní. Zachovala přesné kóty, bajty i archivní doklad, přičemž novou vazbu přiřadila výhradně k nově vložené fotce. Selhání zápisu po přesunu souborů zrušilo všechny nové položky a po bezpečném úklidu nezůstaly ani nové fotografie. Záměrná ztráta odpovědi po zápisu a opakování téhož potvrzení nevytvořily další kopii. Následný export načetl oba doklady odděleně bez oprávnění Galerie či Koše. Dva další běhy prověřily vnořený Koš a kontrolu potvrzení staršího importu.
