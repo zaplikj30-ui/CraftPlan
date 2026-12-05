@@ -15,6 +15,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
@@ -505,9 +506,17 @@ internal fun OrganizationHome(
             Text(stringResource(R.string.document_storage_diagnostic, code))
         }
         var listLayoutRecorded by remember(state.photoListStatus, state.diagnosticsRecording) { mutableStateOf(false) }
+        val grid = rememberLazyGridState()
+        val dragSelect = rememberOrganizationPhotoDragSelect(
+            grid, photoScope, projection, canNavigate && !inBranchSelection,
+        ) { from, to ->
+            selectedIds = projection.addSelectionRange(selectedIds, from, to)
+            moveFailed = false
+        }
         LazyVerticalGrid(
+            state = grid,
             columns = viewMode.minimumTileDp?.let { GridCells.Adaptive(it.dp) } ?: GridCells.Fixed(1),
-            modifier = Modifier.fillMaxWidth().weight(1f).onGloballyPositioned {
+            modifier = Modifier.fillMaxWidth().weight(1f).then(dragSelect).onGloballyPositioned {
                 if (state.diagnosticsRecording && state.photoListStatus == PhotoListStatus.READY && !listLayoutRecorded) {
                     listLayoutRecorded = true
                     state.diagnostics.photoListStage(PhotoListDiagnosticStage.LIST_LAYOUT)
@@ -568,6 +577,7 @@ internal fun OrganizationHome(
                         icon = R.drawable.ic_home_gallery, photo = photo, thumbnails = state.organizationThumbnails,
                         checked = (photo in selected).takeIf { inSelection && photo in eligible },
                         onSelect = { toggle(photo) }.takeIf { !inSelection && photo in eligible },
+                        gridHandlesLongPress = true,
                     )
                 }
             }

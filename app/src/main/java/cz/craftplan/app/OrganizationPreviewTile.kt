@@ -34,6 +34,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -70,6 +71,7 @@ internal fun OrganizationPreviewTile(
     label: String, mode: OrganizationViewMode, enabled: Boolean, open: () -> Unit,
     @DrawableRes icon: Int, photo: PhotoId? = null, thumbnails: OrganizationThumbnails? = null,
     checked: Boolean? = null, onSelect: (() -> Unit)? = null,
+    gridHandlesLongPress: Boolean = false,
 ) {
     val content: @Composable () -> Unit = {
         val title = if (checked == true) "✓  $label" else label
@@ -106,12 +108,19 @@ internal fun OrganizationPreviewTile(
                 else MaterialTheme.colorScheme.surface,
             shape = MaterialTheme.shapes.small,
         ) {
-            val accessible = if (checked == null) Modifier else Modifier.semantics { selected = checked }
+            val accessible = Modifier.semantics {
+                if (checked != null) selected = checked
+                if (enabled && gridHandlesLongPress && onSelect != null) {
+                    onLongClick(label = longClickLabel) { onSelect(); true }
+                }
+            }
+            val physicalLongClick = onSelect.takeUnless { gridHandlesLongPress }
             Box(
                 Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp)
                     .then(accessible)
                     .combinedClickable(enabled = enabled, role = Role.Button, onClick = open,
-                        onLongClick = onSelect, onLongClickLabel = longClickLabel.takeIf { onSelect != null })
+                        onLongClick = physicalLongClick,
+                        onLongClickLabel = longClickLabel.takeIf { physicalLongClick != null })
                     .padding(horizontal = 12.dp, vertical = 6.dp),
                 contentAlignment = Alignment.CenterStart,
             ) { content() }

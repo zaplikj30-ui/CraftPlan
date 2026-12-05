@@ -3,6 +3,10 @@ package cz.craftplan.app
 import android.app.Application
 import android.content.Intent
 import android.os.Build
+import android.graphics.Rect
+import android.view.InputDevice
+import android.view.MotionEvent
+import android.view.ViewConfiguration
 import android.os.Bundle
 import android.os.Debug
 import android.os.Handler
@@ -156,6 +160,53 @@ internal fun checkGalleryDeviceLoad(storage: DocumentStorage, count: Int, first:
             check(sha256(Files.readAllBytes(media)) == digest)
             inst.sendStatus(2, Bundle().apply {
                 putString("stream", "\nCRAFTPLAN_GALLERY_READ_ONLY_MISSING_VERIFIED\n")
+            })
+        }
+        if (InstrumentationRegistry.getArguments().getString("craftplanGalleryDragQa") == "true") {
+            check(count == 10)
+            click(label(mode(modeId)))
+            click(label(app.getString(R.string.organization_view_names)))
+            label(mode(R.string.organization_view_names))
+            val tile3 = app.getString(R.string.import_open_confirmed, 3)
+            fun centerY(value: String) = Rect().also { label(value).getBoundsInScreen(it) }.exactCenterY()
+            val x = Rect().also { label(tile3).getBoundsInScreen(it) }.exactCenterX()
+            val from = centerY(tile3)
+            val to = centerY(tile1)
+            check(from > to)
+            fun swipe(holdMs: Long) {
+                val down = SystemClock.uptimeMillis()
+                fun event(action: Int, y: Float) {
+                    val motion = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, x, y, 0)
+                    try {
+                        motion.source = InputDevice.SOURCE_TOUCHSCREEN
+                        check(automation.injectInputEvent(motion, true))
+                    } finally { motion.recycle() }
+                }
+                event(MotionEvent.ACTION_DOWN, from)
+                try {
+                    SystemClock.sleep(holdMs)
+                    for (step in 1..8) {
+                        event(MotionEvent.ACTION_MOVE, from + (to - from) * step / 8f)
+                        SystemClock.sleep(22)
+                    }
+                } finally { event(MotionEvent.ACTION_UP, to) }
+            }
+            swipe(ViewConfiguration.getLongPressTimeout().toLong() + 180L)
+            label(app.getString(R.string.organization_selection_count, 3))
+            val selectedLabels = nodes().filter { it.isSelected }.mapNotNull { it.text?.toString()?.removePrefix("✓  ") }.toSet()
+            check((1..3).all { app.getString(R.string.import_open_confirmed, it) in selectedLabels })
+            click(label(app.getString(R.string.cancel_value)))
+            label(tile3)
+            swipe(0)
+            SystemClock.sleep(450)
+            check(nodes().none { it.text?.toString()?.startsWith(app.getString(R.string.organization_selection_count, 1)
+                .substringBeforeLast(' ')) == true })
+            check(onMain { state.currentPhoto == null })
+            click(label(mode(R.string.organization_view_names)))
+            click(label(app.getString(R.string.organization_view_large)))
+            label(mode(R.string.organization_view_large))
+            inst.sendStatus(2, Bundle().apply {
+                putString("stream", "\nCRAFTPLAN_GALLERY_HOLD_DRAG_AND_NORMAL_SWIPE_VERIFIED\n")
             })
         }
         click(label(tile1))

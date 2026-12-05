@@ -6,6 +6,16 @@
 
 **Tablet 1270: interní aktualizace prošla.** [Podepsaná instalace, šest původních fotografií a ověření obou způsobů otevření](docs/QA_M2_TABLET_UPGRADE_1267.md#běžný-craftplan-1270-na-fyzickém-tabletu). Podržení jedné fotografie → ⋮ → Prohlédnout fotografii; klepnutí stále otevře editor. Telefon a veřejné vydání mimo rozsah.
 
+### M2: výběr fotografií po podržení a tahu
+
+Podržení způsobilé fotografie přidá první položku a následný tah bez zvednutí prstu přidává další v pořadí aktuálního přehledu. Dříve vybrané položky zůstávají označené i při obrácení tahu. Běžný tah bez podržení dál posouvá seznam; kliknutí a dostupné akce výběru se nemění. U okraje se přehled při aktivním tahu posouvá. Skryté položky, nezpůsobilé fotky a složky se tímto gestem nevyberou; gesto nic nezapisuje.
+
+**PASS:** 4/4 nové JVM regrese rozsahu a dalších 12/12 kontrol přehledů/organizace, strict offline. Android QA pro skutečné podržení, tah a následný běžný posun je zkompilována. **NOT RUN:** fyzický test tohoto gesta, sestavení APK a instalace; změnu spojit s dalšími úpravami ovládání.
+
+### M2: ověření dat není přejímka rozhraní
+
+Verze 1270 zůstává ověřený interní milník ukládání a obnovy. Pro práci s výsledným rozhraním ještě porovnat obrazovky s odsouhlasenými náčrty. Srovnání kódu 1270 s pracovními návrhy 11, Galerie a Zákazník a nová zakázka: čtyři formáty Galerie a oba vstupy do společného nastavení fotek jsou zavedené. Rozložení se liší v panelu Přidat (zatím vyskakovací nabídka místo navrženého panelu odspodu), hlavním menu (zatím malá nabídka místo bočního panelu) a volbě zobrazení Galerie (v záhlaví, ne přímo u výběru zdroje). Výběr zákazníka zatím nemá hledání a zákazníkův formulář nemá samostatný kontakt; nejde jen o vzhled. Náčrty ukazují také karty s počty položek, které dnešní stručné řádky nezobrazují. Nejdřív doladit základní ovládání a případně nové datové pole odděleně, potom stejné související změny ověřit v jedné sestavě na telefonu a tabletu. Neotevírat tím znovu technické testy již doložené pro 1270.
+
 ### M2: náhled fotografie bez úprav a chybějící médium
 
 Krátký dotyk stále otevírá editor. Pro samotnou fotku bez kót a bez úprav podrž jednu fotografii a zvol ⋮ → **Prohlédnout fotografii**. Náhled čte ověřené médium z interního úložiště, nepoužívá zmenšeninu z cache a neotevírá editor, nepotvrzuje import ani nezapisuje revizi. Obrázek pro toto zobrazení má maximální delší stranu 1600 px. Chybějící, nečitelný nebo neodpovídající soubor zobrazí hlášku, neodstraní položku ani kóty.
