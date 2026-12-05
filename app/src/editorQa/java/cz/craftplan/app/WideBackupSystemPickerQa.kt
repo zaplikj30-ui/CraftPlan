@@ -153,7 +153,7 @@ private fun wideBackupSystemDocumentSize(context: Context, document: Uri, name: 
 /** Runs [use] only for a newly allocated synthetic, local, empty destination.
  * The callback never gets a cloud URI or an unexpected file. */
 internal suspend fun <T> withNewWideBackupSystemDocument(
-    context: Context, use: suspend (Uri) -> T,
+    context: Context, ownedConsumed: () -> Boolean = { false }, use: suspend (Uri) -> T,
 ): T {
     val args = InstrumentationRegistry.getArguments()
     val integratedCandidate = context.isolatedM2BackupCandidateQaEnabled() && android.os.Build.MODEL == "SM-X936B" &&
@@ -223,7 +223,7 @@ internal suspend fun <T> withNewWideBackupSystemDocument(
         return use(document)
     } finally {
         try {
-            owned?.let { check(DocumentsContract.deleteDocument(context.contentResolver, it)) }
+            owned?.let { if (!ownedConsumed()) check(DocumentsContract.deleteDocument(context.contentResolver, it)) }
         } finally {
             try {
                 automation.serviceInfo = automation.serviceInfo.apply { flags = originalFlags }

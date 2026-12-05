@@ -12,9 +12,12 @@ import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.ensureActive
 
 /** Extra admission for the large real-Room test only, never for a normal backup. */
-internal class WideQaDiskGuard(private val privateRoot: File, private val cancellation: CoroutineContext) {
-    private val gib = 1024L * 1024 * 1024
-    private val liveFloor = 100L * gib
+internal class WideQaDiskGuard(
+    private val privateRoot: File, private val cancellation: CoroutineContext,
+    private val liveFloor: Long = 100L * 1024 * 1024 * 1024,
+    private val startFloor: Long = 180L * 1024 * 1024 * 1024,
+    private val label: String = "CRAFTPLAN_REAL_ROOM_20GB",
+) {
     // Allow untracked filesystem metadata, archive trailers and small Room writes.
     private val margin = 64L * 1024 * 1024
     @Suppress("DEPRECATION")
@@ -30,20 +33,20 @@ internal class WideQaDiskGuard(private val privateRoot: File, private val cancel
 
     fun begin() {
         val free = sample()
-        check(free >= 180L * gib) { "Real Room 20 GB QA needs at least 180 GiB free, found $free bytes" }
-        println("CRAFTPLAN_REAL_ROOM_20GB_INITIAL freeBytes=$free")
+        check(free >= startFloor) { "$label requires $startFloor free bytes, found $free" }
+        println("${label}_INITIAL freeBytes=$free")
     }
 
     fun checkpoint(upcoming: Long = 0L) {
         val free = sample()
         if (upcoming > free - liveFloor - margin) {
-            throw IOException("Real Room 20 GB QA stopped to preserve 100 GiB: free=$free next=$upcoming")
+            throw IOException("$label stopped to preserve $liveFloor bytes: free=$free next=$upcoming")
         }
     }
 
     fun usable(): Long {
         val free = sample()
-        if (free < liveFloor + margin) throw IOException("Real Room 20 GB QA reached its protected free-space floor")
+        if (free < liveFloor + margin) throw IOException("$label reached its protected free-space floor")
         return free - liveFloor - margin
     }
 
@@ -71,5 +74,45 @@ internal class WideQaDiskGuard(private val privateRoot: File, private val cancel
         }
     }
 
-    fun report() = println("CRAFTPLAN_REAL_ROOM_20GB_MINIMUM freeBytes=$minimum")
+    fun report() = println("${label}_MINIMUM freeBytes=$minimum")
+}
+
+/** Only for a disposable QA archive. Close follows the restore spool's fsync;
+ * verify observed EOF, exact size and digest before releasing the source. */
+internal fun verifiedConsumableQaInput(
+    source: InputStream, expected: BackupHandoffReceipt, consumed: () -> Unit,
+): InputStream = object : FilterInputStream(source) {
+    private val digest = java.security.MessageDigest.getInstance("SHA-256")
+    private var bytesRead = 0L
+    private var complete = false
+    private var closed = false
+
+    override fun read(): Int {
+        val n = source.read()
+        if (n < 0) complete = true else {
+            digest.update(n.toByte())
+            bytesRead++
+        }
+        return n
+    }
+
+    override fun read(bytes: ByteArray, offset: Int, length: Int): Int {
+        val n = source.read(bytes, offset, length)
+        if (n < 0) complete = true else if (n > 0) {
+            digest.update(bytes, offset, n)
+            bytesRead += n
+        }
+        return n
+    }
+
+    override fun close() {
+        if (closed) return
+        closed = true
+        source.close()
+        if (complete) {
+            val actual = digest.digest().joinToString("") { "%02x".format(it) }
+            check(bytesRead == expected.bytes && actual == expected.sha256) { "Synthetic restore spool digest differs" }
+            consumed()
+        }
+    }
 }

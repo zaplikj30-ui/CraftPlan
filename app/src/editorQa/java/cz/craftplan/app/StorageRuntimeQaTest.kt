@@ -4769,6 +4769,145 @@ class StorageRuntimeQaTest {
         viaPicker = false, realRoomExport = true, twentyGb = true,
     )
 
+    /** Capacity rehearsal confined to a distinct test package and fresh nonce workspace.
+     * The synthetic SAF document is consumed only after a complete, synced staging
+     * copy. This exercises the real saver and restore backend without three 90 GB copies. */
+    @Test
+    fun isolatedNinetyGbBackupSavesAndRestoresOnTablet() = isolated(
+        allowIsolatedM2Tablet = true, timeoutMs = 7_200_000,
+        wideNonce = checkNotNull(InstrumentationRegistry.getArguments().getString("craftplanNinetyGbNonce")),
+    ) {
+        val args = InstrumentationRegistry.getArguments()
+        check(args.getString("craftplanNinetyGbQa") == "true" &&
+            args.getString("craftplanWideSystemSaveQa") == "true")
+        val tag = "CRAFTPLAN_90GB"
+        val payload = 90_000_000_000L
+        val guard = WideQaDiskGuard(backupDirectoryForTest(), currentCoroutineContext(),
+            liveFloor = 40_000_000_000L, startFloor = 223_000_000_000L, label = tag)
+        guard.begin()
+        val edge = 3072
+        val bitmap = android.graphics.Bitmap.createBitmap(edge, edge, android.graphics.Bitmap.Config.ARGB_8888)
+        val media = try {
+            val row = IntArray(edge)
+            val random = java.util.Random(417)
+            repeat(edge) { y ->
+                for (x in row.indices) row[x] = random.nextInt() or 0xff000000.toInt()
+                bitmap.setPixels(row, 0, edge, 0, y, edge, 1)
+            }
+            java.io.ByteArrayOutputStream().use { out ->
+                check(bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 98, out))
+                out.toByteArray()
+            }
+        } finally { bitmap.recycle() }
+        val count = (payload / media.size).toInt() + 1
+        check(count in (MAX_BACKUP_DOCUMENTS + 1)..MAX_ZIP64_DOCUMENTS && media.size <= MAX_PHOTO_BYTES)
+        val hash = sha256(media)
+        fun id() = UUID.randomUUID().toString()
+        val customer = OrganizationNode(id(), null, OrganizationKind.CUSTOMER.code, "Cvičný zákazník", "", "", 1)
+        val job = OrganizationNode(id(), customer.id, OrganizationKind.JOB.code, "Cvičná zakázka", "", "", 2)
+        val folder = OrganizationNode(id(), job.id, OrganizationKind.FOLDER.code, "Cvičná složka", "", "", 3)
+        val nodes = listOf(customer, job, folder)
+        val source = newBackupTarget()
+        val expected = LinkedHashMap<PhotoId, Pair<DocumentHead, DocumentSnapshot>>()
+        println("${tag}_PHASE seed_room photos=$count")
+        val exported = source.withDatabase { db ->
+            val (_, imports) = source.organizedImports(db)
+            val tx = RoomDocumentTransactions(db)
+            tx.write {
+                for (node in nodes) db.organization().insertNode(node)
+                repeat(count) { index ->
+                    guard.checkpoint(media.size.toLong())
+                    val photoId = PhotoId(id())
+                    val photo = StoredPhoto.synthetic.copy(id = photoId, mediaId = UUID.randomUUID(),
+                        size = media.size, sha256 = hash, width = edge, height = edge, anchorMapVersion = 2)
+                    val dimension = snapshot("1/3 in").dimensions.single().copy(id = UUID.randomUUID(), photoId = photoId)
+                    val snap = DocumentSnapshot(listOf(dimension), false, photo)
+                    val bytes = SnapshotCodec.encode(snap)
+                    val generation = id()
+                    val revision = id()
+                    val head = DocumentHead(photoId.documentId, generation, revision, null)
+                    val file = File(source.backupDirectoryForTest(), photo.mediaFileName())
+                    check(file.createNewFile())
+                    java.io.FileOutputStream(file).use { out -> out.write(media); out.fd.sync() }
+                    db.photoImports().insert(PhotoImportRow(photoId.documentId,
+                        SnapshotCodec.encode(DocumentSnapshot(emptyList(), true, photo))))
+                    insertRevision(DocumentRevision(revision, photoId.documentId, generation, null,
+                        id(), 1, sha256(bytes), bytes))
+                    insertHead(head)
+                    db.organization().insertPlacement(PhotoPlacement(photoId.documentId, folder.id))
+                    expected[photoId] = head to snap
+                    if ((index + 1) % 512 == 0) println("${tag}_SEED completed=${index + 1}")
+                }
+                syncPrivateDirectory(source.backupDirectoryForTest())
+            }
+            assertEquals(expected.keys, imports.list().confirmed.toSet())
+            println("${tag}_PHASE export_room")
+            source.backupStore(db, imports, wideGuard = guard).exportZip64CandidateToPrivateStage()
+        }
+        val archive = File(backupDirectoryForTest(), "synthetic-90gb-export.zip")
+        val size = exported.length()
+        check(size in payload..91_000_000_000L)
+        Files.move(exported.toPath(), archive.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+        check(source.backupDirectoryForTest().deleteRecursively()) // Only our freshly allocated synthetic source.
+        val target = newBackupTarget()
+        val disposed = java.util.concurrent.atomic.AtomicBoolean(false)
+        println("${tag}_PHASE android_save bytes=$size")
+        withNewWideBackupSystemDocument(context, ownedConsumed = disposed::get) { document ->
+            val resolver = context.contentResolver
+            val receipt = withContext(Dispatchers.IO) {
+                guard.checkpoint(size)
+                saveAndReadBackZip64Candidate(archive, {
+                    guard.output(checkNotNull(resolver.openOutputStream(document, "wt")))
+                }, {
+                    guard.input(checkNotNull(resolver.openInputStream(document)), forCopy = false)
+                })
+            }
+            check(receipt.bytes == size)
+            println("${tag}_SAVED bytes=$size sha256=${receipt.sha256}")
+            Files.delete(archive.toPath())
+            val restore = withContext(Dispatchers.IO) {
+                target.withDatabase { db ->
+                    val (_, imports) = target.organizedImports(db)
+                    val store = target.backupStore(db, imports, wideGuard = guard)
+                    check(!db.backupCatalog().hasNonSyntheticWork())
+                    println("${tag}_PHASE restore_spool")
+                    val cut = store.restoreOrganizationTrashCandidateFromDocument(
+                        PortableBackupRestoreControl(), recordOutcome = true,
+                    ) {
+                        verifiedConsumableQaInput(guard.input(checkNotNull(resolver.openInputStream(document))), receipt) {
+                            // Only the fresh nonce-named synthetic document assigned by the helper.
+                            check(android.provider.DocumentsContract.deleteDocument(resolver, document))
+                            disposed.set(true)
+                            println("${tag}_PHASE restore_publish")
+                        }
+                    }
+                    val result = checkNotNull(store.directRestoreResult())
+                    check(result.photos == count && result.committed == 1 && result.backupId == cut.backupId)
+                    cut
+                }
+            }
+            check(disposed.get())
+            assertEquals(count, restore.documents.size)
+        }
+        println("${tag}_PHASE reopen")
+        target.withDatabase { db ->
+            val (organization, imports) = target.organizedImports(db)
+            assertEquals(nodes.associateBy { it.id }, organization.nodes().associateBy { it.id })
+            assertEquals(expected.keys, imports.list().inOrganization(folder.id).toSet())
+            for ((id, pair) in expected) {
+                guard.checkpoint()
+                val opened = imports.open(id)
+                assertFalse(opened.recovered)
+                assertEquals(DocumentVersion(pair.first.storageGeneration, pair.first.revisionId), opened.version)
+                assertEquals(pair.second, opened.snapshot)
+                assertEquals(hash, sha256(opened.photoBytes))
+                assertEquals(1L, db.documents().revisionCount(id.documentId))
+            }
+        }
+        guard.report()
+        println("${tag}_VERIFIED bytes=$size photos=$count revisions=$count")
+    }
+
     private fun wideTabletRestore(
         viaPicker: Boolean, saveViaPicker: Boolean = false, twentyGb: Boolean = false,
         nearClassicLimit: Boolean = false, aboveClassicLimit: Boolean = false, realRoomExport: Boolean = false,
