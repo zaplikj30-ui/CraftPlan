@@ -77,7 +77,8 @@ internal class PortableBackupStore(
         transactions.write {
             val dao = directRestoreReceipts()
             if (dao.validatedSlot() != expected ||
-                dao.acknowledge(expected.operationId, expected.backupId, expected.snapshotCutId, expected.committed) != 1) {
+                dao.acknowledge(expected.operationId, expected.backupId, expected.snapshotCutId, expected.committed) != 1 ||
+                dao.deleteEvidence(BackupDirectRestoreEvidence.from(expected).fingerprint) != 1) {
                 throw BackupDirectRestoreNeedsReview()
             }
         }
@@ -1513,6 +1514,7 @@ internal class PortableBackupStore(
                     if (backupDao.hasNonSyntheticWork() || hasDetachedHistory() ||
                         !noRecoverableDrafts()) throw BackupTargetNotEmpty()
                     dao.reserve(reserved)
+                    dao.insertEvidence(BackupDirectRestoreEvidence.from(reserved))
                 }
                 reserved
             }
@@ -1609,7 +1611,11 @@ internal class PortableBackupStore(
                     if (journal != null) syncDirectory(stage)
                     context.ensureActive()
                     if (receipt != null) {
-                        if (checkNotNull(receipts).complete(receipt.operationId, receipt.backupId, receipt.snapshotCutId) != 1) {
+                        val dao = checkNotNull(receipts)
+                        val pending = BackupDirectRestoreEvidence.from(receipt)
+                        val published = BackupDirectRestoreEvidence.from(receipt.copy(committed = 1))
+                        if (dao.complete(receipt.operationId, receipt.backupId, receipt.snapshotCutId) != 1 ||
+                            dao.replaceEvidence(pending.fingerprint, published.fingerprint) != 1) {
                             throw BackupDirectRestoreNeedsReview()
                         }
                         candidateCheckpoint(CandidatePublicationPoint.BEFORE_DIRECT_RESTORE_COMMIT)

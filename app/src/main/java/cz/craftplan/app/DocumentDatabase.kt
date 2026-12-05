@@ -407,7 +407,15 @@ internal val BACKUP_DIRECT_RESTORE_RECEIPT_MIGRATION = object : Migration(15, 16
     }
 }
 
-internal const val DOCUMENT_DATABASE_VERSION = 16
+internal val BACKUP_DIRECT_RESTORE_EVIDENCE_MIGRATION = object : Migration(16, 17) {
+    override suspend fun migrate(connection: SQLiteConnection) {
+        connection.executeSQL("""CREATE TABLE backup_direct_restore_evidence (
+            slot INTEGER NOT NULL PRIMARY KEY, fingerprint TEXT NOT NULL)""")
+        // A v16 receipt may be preserved for review, but cannot gain evidence retroactively.
+    }
+}
+
+internal const val DOCUMENT_DATABASE_VERSION = 17
 
 @Database(
     entities = [DocumentHead::class, DocumentRevision::class, PhotoImportRow::class,
@@ -415,7 +423,7 @@ internal const val DOCUMENT_DATABASE_VERSION = 16
         PhotoTrashEntry::class, BackupCopyReceipt::class, OrganizationTrashMarker::class, OrganizationTrashRestoreReceipt::class,
         TrashRetirementWorkspace::class, TrashPhotoRetirementReceipt::class, TrashGroupRetirementReceipt::class,
         TrashNodeRetirement::class, BackupImportHistoryRow::class, BackupArchivedHistoryRow::class,
-        BackupDirectRestoreReceipt::class],
+        BackupDirectRestoreReceipt::class, BackupDirectRestoreEvidence::class],
     version = DOCUMENT_DATABASE_VERSION,
 )
 internal abstract class DocumentDatabase : RoomDatabase() {

@@ -4426,10 +4426,35 @@ class StorageRuntimeQaTest {
                 db.useWriterConnection { writer ->
                     writer.usePrepared("PRAGMA user_version") {
                         assertTrue(it.step())
-                        assertEquals(16L, it.getLong(0))
+                        assertEquals(DOCUMENT_DATABASE_VERSION.toLong(), it.getLong(0))
                     }
                     writer.usePrepared("PRAGMA foreign_key_check") { assertFalse(it.step()) }
                 }
+            }
+        }
+
+    @Test
+    fun legacyV16ReceiptIsNotConfirmationAndOldPhotoSurvives() =
+        isolated(allowStandardM2Tablet = true, timeoutMs = 45_000) {
+            val photo = PhotoId(UUID.randomUUID().toString())
+            val original = seedV2Photo(photo, schemaVersion = 16)
+            BundledSQLiteDriver().open(dbFile.absolutePath).use { sql ->
+                sql.prepare("INSERT INTO backup_direct_restore_receipt VALUES (1, ?, ?, ?, 1, 1, 1)").use {
+                    for (n in 1..3) it.bindText(n, UUID.randomUUID().toString())
+                    assertFalse(it.step())
+                }
+            }
+            withDatabase { db ->
+                val (_, imports) = organizedImports(db)
+                val backup = backupStore(db, imports)
+                assertTrue(runCatching { backup.directRestoreResult() }.exceptionOrNull()
+                    is BackupDirectRestoreNeedsReview)
+                assertEquals(1, db.backupDirectRestoreReceipts().rows().size)
+                assertTrue(db.backupDirectRestoreReceipts().evidenceRows().isEmpty())
+                val reopened = imports.open(photo)
+                assertEquals(original.targetId, reopened.version.revisionId)
+                assertEquals(original.snapshot, reopened.snapshot)
+                assertArrayEquals(photoBytes, reopened.photoBytes)
             }
         }
 
@@ -4477,6 +4502,24 @@ class StorageRuntimeQaTest {
                         assertTrue(runCatching {
                             backup.acknowledgeDirectRestore(result.copy(operationId = UUID.randomUUID().toString()))
                         }.exceptionOrNull() is BackupDirectRestoreNeedsReview)
+                        assertEquals(result, backup.directRestoreResult())
+                        // A plausible but unrelated local claim cannot overwrite the evidence.
+                        db.useWriterConnection { writer ->
+                            writer.usePrepared("UPDATE backup_direct_restore_receipt SET photos = 1 WHERE slot = 1") {
+                                it.step()
+                            }
+                        }
+                        assertTrue(runCatching { backup.directRestoreResult() }.exceptionOrNull()
+                            is BackupDirectRestoreNeedsReview)
+                        assertTrue(runCatching { backup.acknowledgeDirectRestore(result) }.exceptionOrNull()
+                            is BackupDirectRestoreNeedsReview)
+                        assertEquals(if (commit) cut.nodes.map { it.id }.toSet() else emptySet<String>(),
+                            organization.nodes().map { it.id }.toSet())
+                        db.useWriterConnection { writer ->
+                            writer.usePrepared("UPDATE backup_direct_restore_receipt SET photos = 0 WHERE slot = 1") {
+                                it.step()
+                            }
+                        }
                         assertEquals(result, backup.directRestoreResult())
                         assertTrue(runCatching {
                             backup.restoreOrganizationTrashCandidateFromDocument(PortableBackupRestoreControl(),
@@ -5430,7 +5473,7 @@ class StorageRuntimeQaTest {
         }
 
         fun seedV2Photo(id: PhotoId, schemaVersion: Int = 2): DocumentSave {
-            require(schemaVersion in 2..6 || schemaVersion in setOf(10, 13, 15))
+            require(schemaVersion in 2..6 || schemaVersion in setOf(10, 13, 15, 16))
             val document = StoredPhoto.synthetic.copy(id = id, mediaId = UUID.randomUUID())
             PrivatePhotoStore(directory, ::syncPrivateDirectory, photo = document) { photoBytes }.prepareForNewRevision()
             val oldSnapshot = snapshot("1/3 in").let {

@@ -37,6 +37,28 @@ internal data class BackupDirectRestoreReceipt(
     }
 }
 
+/**
+ * A separate local record, written with the reservation and replaced inside
+ * the exact Room transaction that publishes the restored work. This is
+ * consistency evidence, not authentication against a database writer.
+ */
+@Entity(tableName = "backup_direct_restore_evidence")
+internal data class BackupDirectRestoreEvidence(
+    @PrimaryKey val slot: Int,
+    val fingerprint: String,
+) {
+    companion object {
+        fun from(receipt: BackupDirectRestoreReceipt): BackupDirectRestoreEvidence {
+            val r = receipt.validated()
+            // Canonical UUIDs and decimal fields cannot contain the separator.
+            val payload = listOf("craftplan.direct-restore.v1", r.slot, r.operationId, r.backupId,
+                r.snapshotCutId, r.photos, if (r.includesTrash) 1 else 0, r.committed)
+                .joinToString("|").encodeToByteArray()
+            return BackupDirectRestoreEvidence(r.slot, sha256(payload))
+        }
+    }
+}
+
 internal class BackupDirectRestoreNeedsReview : IOException("The previous direct restore result needs review")
 
 @Dao
@@ -46,6 +68,19 @@ internal interface BackupDirectRestoreReceiptDao {
 
     @Insert
     suspend fun reserve(receipt: BackupDirectRestoreReceipt)
+
+    @Query("SELECT * FROM backup_direct_restore_evidence LIMIT 2")
+    suspend fun evidenceRows(): List<BackupDirectRestoreEvidence>
+
+    @Insert
+    suspend fun insertEvidence(evidence: BackupDirectRestoreEvidence)
+
+    @Query("""UPDATE backup_direct_restore_evidence SET fingerprint = :replacement
+        WHERE slot = 1 AND fingerprint = :expected""")
+    suspend fun replaceEvidence(expected: String, replacement: String): Int
+
+    @Query("DELETE FROM backup_direct_restore_evidence WHERE slot = 1 AND fingerprint = :expected")
+    suspend fun deleteEvidence(expected: String): Int
 
     @Query("""UPDATE backup_direct_restore_receipt SET committed = 1
         WHERE slot = 1 AND operationId = :operationId AND backupId = :backupId
@@ -59,7 +94,17 @@ internal interface BackupDirectRestoreReceiptDao {
 }
 
 internal suspend fun BackupDirectRestoreReceiptDao.validatedSlot(): BackupDirectRestoreReceipt? {
-    val entries = rows()
-    if (entries.size > 1) throw BackupDirectRestoreNeedsReview()
-    return entries.singleOrNull()?.validated()
+    return validatedDirectRestoreSlot(rows(), evidenceRows())
+}
+
+internal fun validatedDirectRestoreSlot(
+    receipts: List<BackupDirectRestoreReceipt>,
+    evidence: List<BackupDirectRestoreEvidence>,
+): BackupDirectRestoreReceipt? {
+    if (receipts.isEmpty() && evidence.isEmpty()) return null
+    val receipt = receipts.singleOrNull()?.validated() ?: throw BackupDirectRestoreNeedsReview()
+    if (evidence.singleOrNull() != BackupDirectRestoreEvidence.from(receipt)) {
+        throw BackupDirectRestoreNeedsReview()
+    }
+    return receipt
 }
