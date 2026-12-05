@@ -38,6 +38,7 @@ internal class PortableBackupStore(
     private val availableBytes: (() -> Long)? = null,
     private val scratchDirectory: () -> File = { directory },
     private val candidateCheckpoint: (CandidatePublicationPoint) -> Unit = {},
+    private val trashRetirementQa: TrashPhotoRetirementQa? = null,
     private val verifyPhoto: (StoredPhoto, ByteArray) -> Unit,
 ) {
     private val copyPreparationOwner = Any()
@@ -121,6 +122,14 @@ internal class PortableBackupStore(
      * immutable; reversible trash only changes placement and its journal. Future purge must
      * coordinate an explicit pin before this reader transaction is released. */
     private suspend fun confirmedCut(allowOrganizationTrash: Boolean): BackupCut = transactions.read {
+        readConfirmedCut(allowOrganizationTrash)
+    }
+
+    private suspend fun DocumentDao.readConfirmedCut(
+        allowOrganizationTrash: Boolean,
+        daos: BackupCutDaos = BackupCutDaos(organizationDao, photoDao, backupDao, copyDao, trashDao, organizationTrashDao),
+    ): BackupCut {
+        val (organizationDao, photoDao, backupDao, copyDao, trashDao, organizationTrashDao) = daos
         if (!allowOrganizationTrash && backupDao.hasOrganizationTrash()) throw BackupOrganizationTrashNeedsSupport()
         val organizationTrash = if (allowOrganizationTrash) organizationTrashDao.all() else emptyList()
         if (!noRecoverableDrafts() || copyDao.hasPending()) throw BackupSourceNeedsReview()
@@ -163,7 +172,7 @@ internal class PortableBackupStore(
             BackupCopyOperation(intent, PhotoCopyReceipt(intent.operationId, checkNotNull(row.fingerprint),
                 intent.destination, mapping))
         }
-        BackupCut(UUID.randomUUID().toString(), UUID.randomUUID().toString(), nodes, documents, operations, trashDao.all(),
+        return BackupCut(UUID.randomUUID().toString(), UUID.randomUUID().toString(), nodes, documents, operations, trashDao.all(),
             organizationTrash = organizationTrash)
     }
 
@@ -188,6 +197,86 @@ internal class PortableBackupStore(
                 TrashPurgePreview.Refused(TrashPurgeRefusal.INVALID_CATALOG)
             }
         } ?: TrashPurgePreview.Refused(TrashPurgeRefusal.WORKSPACE_BUSY)
+    }
+
+    /** Callable only by the isolated fixture that injects the QA capability.
+     * The app factory never attaches it and there is no product UI entry point. */
+    internal suspend fun prepareQaTrashPhotoRetirement(
+        entry: PhotoTrashEntry, operation: UUID,
+    ): PreparedTrashPhotoRetirement {
+        checkNotNull(trashRetirementQa)
+        val room = checkNotNull(transactions as? RoomDocumentTransactions)
+        return archiveAccess.tryMaintenance {
+            val prepared = room.writeTrashRetirement { (records, cutDaos) ->
+                verifyQaRetirementJournalsAreClear()
+                if (records.receipt(operation.toString()) != null) throw TrashPhotoRetirementConflict()
+                val scope = currentQaPhotoScope(entry, cutDaos)
+                val workspace = records.workspace() ?: TrashRetirementWorkspace(0, UUID.randomUUID().toString())
+                    .also { records.insertWorkspace(it) }
+                PreparedTrashPhotoRetirement(workspace.workspaceId, operation, entry, scope.singlePhotoRetirementFingerprint())
+            }
+            syncDirectory(directory)
+            prepared
+        } ?: throw TrashPhotoRetirementConflict()
+    }
+
+    /** Catalog-only commit: removing one explicitly trashed test photo is
+     * atomic with the receipt. The original media file is never unlinked. */
+    internal suspend fun commitQaTrashPhotoRetirement(
+        prepared: PreparedTrashPhotoRetirement,
+    ): TrashPhotoRetirementReceipt {
+        val qa = checkNotNull(trashRetirementQa)
+        val room = checkNotNull(transactions as? RoomDocumentTransactions)
+        val editorPermit = qa.editors.tryTrash() ?: throw TrashPhotoRetirementConflict()
+        return editorPermit.use {
+            archiveAccess.tryMaintenance {
+                val operation = prepared.operationId.toString()
+                val requestSha256 = prepared.requestFingerprint()
+                val result = room.writeTrashRetirement { (records, cutDaos) ->
+                    verifyQaRetirementJournalsAreClear()
+                    val workspace = records.workspace() ?: throw TrashPhotoRetirementConflict()
+                    if (workspace.workspaceId != prepared.workspaceId) throw TrashPhotoRetirementConflict()
+                    val prior = records.receipt(operation)
+                    if (prior != null) {
+                        if (prior.workspaceId != prepared.workspaceId || prior.scopeSha256 != prepared.scopeSha256 ||
+                            prior.documentId != prepared.selected.photoId || prior.requestSha256 != requestSha256
+                        ) throw TrashPhotoRetirementConflict()
+                        return@writeTrashRetirement prior
+                    }
+                    val scope = currentQaPhotoScope(prepared.selected, cutDaos)
+                    if (scope.singlePhotoRetirementFingerprint() != prepared.scopeSha256) throw TrashPhotoRetirementConflict()
+                    val photo = scope.documents.single()
+                    val head = photo.head
+                    if (cutDaos.organization.placement(head.documentId) != null ||
+                        cutDaos.photoTrash.clear(head.documentId) != 1 ||
+                        records.retireTrashCatalogEntry(head.documentId) != 1 ||
+                        records.retireTrashRevisions(head.documentId, head.storageGeneration) != photo.revisionDigests.size ||
+                        records.retireTrashHead(head.documentId, head.storageGeneration, checkNotNull(head.revisionId)) != 1
+                    ) throw TrashPhotoRetirementConflict()
+                    TrashPhotoRetirementReceipt(operation, workspace.workspaceId, prepared.scopeSha256, requestSha256,
+                        head.documentId, photo.media.mediaId.toString(), photo.media.sha256, photo.media.size)
+                        .also { records.record(it) }
+                }
+                syncDirectory(directory)
+                if (room.readTrashRetirement { receipt(operation) } != result) throw TrashPhotoRetirementConflict()
+                qa.afterDurableCommit()
+                result
+            } ?: throw TrashPhotoRetirementConflict()
+        }
+    }
+
+    private fun verifyQaRetirementJournalsAreClear() {
+        val restore = PortableBackupRestoreJournal(scratchDirectory(), syncDirectory)
+        if (restore.read() != null || copyJournal().read() != null) throw TrashPhotoRetirementConflict()
+    }
+
+    private suspend fun DocumentDao.currentQaPhotoScope(
+        entry: PhotoTrashEntry, cutDaos: BackupCutDaos,
+    ): TrashPurgePreview.Scope {
+        val selected = TrashPurgeSelection(listOf(entry), emptyList())
+        val scope = previewTrashPurge(readConfirmedCut(allowOrganizationTrash = true, daos = cutDaos), selected,
+            TrashPurgeProtection(false, false, emptySet(), emptySet(), emptySet()))
+        return scope as? TrashPurgePreview.Scope ?: throw TrashPhotoRetirementConflict()
     }
 
     /** Caller owns this private temporary file and must later copy or discard it.

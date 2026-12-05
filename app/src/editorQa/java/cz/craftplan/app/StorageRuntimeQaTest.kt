@@ -228,7 +228,7 @@ class StorageRuntimeQaTest {
             db.useWriterConnection { writer ->
                 writer.usePrepared("PRAGMA user_version") {
                     assertTrue(it.step())
-                    assertEquals(8L, it.getLong(0))
+                    assertEquals(9L, it.getLong(0))
                 }
             }
         }
@@ -446,7 +446,7 @@ class StorageRuntimeQaTest {
             db.useWriterConnection { writer ->
                 writer.usePrepared("PRAGMA user_version") {
                     assertTrue(it.step())
-                    assertEquals(8L, it.getLong(0))
+                    assertEquals(9L, it.getLong(0))
                 }
                 writer.usePrepared("PRAGMA foreign_key_check") { assertFalse(it.step()) }
             }
@@ -909,7 +909,7 @@ class StorageRuntimeQaTest {
             db.useWriterConnection { writer ->
                 writer.usePrepared("PRAGMA user_version") {
                     assertTrue(it.step())
-                    assertEquals(8L, it.getLong(0))
+                    assertEquals(9L, it.getLong(0))
                 }
                 writer.usePrepared("PRAGMA foreign_key_check") { assertFalse(it.step()) }
             }
@@ -1098,7 +1098,7 @@ class StorageRuntimeQaTest {
                 db.useWriterConnection { writer ->
                     writer.usePrepared("PRAGMA user_version") {
                         assertTrue(it.step())
-                        assertEquals(8L, it.getLong(0))
+                        assertEquals(9L, it.getLong(0))
                     }
                     writer.usePrepared("PRAGMA foreign_key_check") { assertFalse(it.step()) }
                 }
@@ -1261,6 +1261,81 @@ class StorageRuntimeQaTest {
             assertArrayEquals(photoBytes, opened.photoBytes)
         }
     }
+
+    @Test
+    fun isolatedTrashCatalogRetirementRollsBackAndAcknowledgesSameReceiptAfterReopen() =
+        isolated(allowIsolatedM2Tablet = true) {
+            check(context.wideBackupEnabled())
+            val photo = PhotoId(UUID.randomUUID().toString())
+            val original = seedV2Photo(photo)
+            val operation = UUID.randomUUID()
+            lateinit var prepared: PreparedTrashPhotoRetirement
+            lateinit var live: PhotoId
+            val media = File(backupDirectoryForTest(), original.snapshot.photo.mediaFileName())
+            withDatabase { db ->
+                val (_, imports) = organizedImports(db, guardTreeTrash = true)
+                val staged = imports.receiveInto(photoBytes.inputStream(), null, PhotoQuality.FULL, null)
+                live = staged.photoId
+                imports.confirm(staged, StoredPhoto.synthetic.copy(id = live, mediaId = UUID.randomUUID()))
+                val editors = TrashEditorAccess()
+                val qa = TrashPhotoRetirementQa.forFixture(context, editors,
+                    afterDurableCommit = { throw IOException("qa lost retirement acknowledgement") })
+                val store = backupStore(db, imports, retirementQa = qa)
+                val trash = trashStore(db, guardTreeTrash = true)
+                trash.trash(mapOf(photo to PhotoTrashLocation(null)), UUID.randomUUID(), 1)
+                val marker = checkNotNull(db.photoTrash().find(photo.name))
+                val old = store.prepareQaTrashPhotoRetirement(marker, UUID.randomUUID())
+                editors.openEditor().use {
+                    assertTrue(runCatching { store.commitQaTrashPhotoRetirement(old) }
+                        .exceptionOrNull() is TrashPhotoRetirementConflict)
+                }
+                trash.restore(listOf(marker))
+                assertTrue(runCatching { store.commitQaTrashPhotoRetirement(old) }
+                    .exceptionOrNull() is TrashPhotoRetirementConflict)
+                assertEquals(original.snapshot, imports.open(photo).snapshot)
+                assertNull(db.trashPhotoRetirement().receipt(old.operationId.toString()))
+
+                trash.trash(mapOf(photo to PhotoTrashLocation(null)), UUID.randomUUID(), 2)
+                val fresh = checkNotNull(db.photoTrash().find(photo.name))
+                prepared = store.prepareQaTrashPhotoRetirement(fresh, operation)
+                db.command("""
+                    CREATE TRIGGER reject_trash_retirement_receipt BEFORE INSERT ON trash_photo_retirement
+                    BEGIN SELECT RAISE(ABORT, 'qa rejects retirement receipt'); END
+                """.trimIndent())
+                assertTrue(generateSequence(runCatching { store.commitQaTrashPhotoRetirement(prepared) }
+                    .exceptionOrNull()) { it.cause }.any { it.message.orEmpty().contains("qa rejects retirement receipt") })
+                assertEquals(fresh, db.photoTrash().find(photo.name))
+                assertEquals(1L, db.documents().revisionCount(photo.name))
+                assertTrue(db.photoImports().exists(photo.name))
+                assertNull(db.trashPhotoRetirement().receipt(operation.toString()))
+                assertArrayEquals(photoBytes, media.readBytes())
+                db.command("DROP TRIGGER reject_trash_retirement_receipt")
+                assertEquals("qa lost retirement acknowledgement",
+                    runCatching { store.commitQaTrashPhotoRetirement(prepared) }.exceptionOrNull()?.message)
+            }
+            withDatabase { db ->
+                val (_, imports) = organizedImports(db, guardTreeTrash = true)
+                val store = backupStore(db, imports,
+                    retirementQa = TrashPhotoRetirementQa.forFixture(context, TrashEditorAccess()))
+                val receipt = store.commitQaTrashPhotoRetirement(prepared)
+                assertEquals(operation.toString(), receipt.operationId)
+                assertEquals(photo.name, receipt.documentId)
+                assertEquals(receipt, db.trashPhotoRetirement().receipt(operation.toString()))
+                assertNull(db.photoTrash().find(photo.name))
+                assertNull(db.documents().head(photo.name))
+                assertEquals(0L, db.documents().revisionCount(photo.name))
+                assertFalse(db.photoImports().exists(photo.name))
+                assertArrayEquals(photoBytes, media.readBytes())
+                assertArrayEquals(photoBytes, imports.open(live).photoBytes)
+                assertTrue(runCatching { store.commitQaTrashPhotoRetirement(
+                    prepared.copy(selected = prepared.selected.copy(token = UUID.randomUUID().toString())))
+                }.exceptionOrNull() is TrashPhotoRetirementConflict)
+                assertTrue(runCatching { store.commitQaTrashPhotoRetirement(prepared.copy(scopeSha256 = "0".repeat(64))) }
+                    .exceptionOrNull() is TrashPhotoRetirementConflict)
+                assertTrue(runCatching { store.commitQaTrashPhotoRetirement(prepared.copy(workspaceId = UUID.randomUUID().toString())) }
+                    .exceptionOrNull() is TrashPhotoRetirementConflict)
+            }
+        }
 
     @Test
     fun organizationTreeTrashSiblingSelectionIsAtomicAndProjectsOneGraph() = isolated(allowIsolatedM2Tablet = true) {
@@ -2695,10 +2770,12 @@ class StorageRuntimeQaTest {
             beforeRename: (File) -> Unit = {},
             publication: (PortableBackupStore.CandidatePublicationPoint) -> Unit = {},
             wideGuard: WideQaDiskGuard? = null,
+            retirementQa: TrashPhotoRetirementQa? = null,
             verify: (StoredPhoto, ByteArray) -> Unit = { photo, bytes ->
                 previewJpeg(ImportCandidate(photo.id, photo.sha256), bytes, photo).bitmap.recycle()
             },
         ): PortableBackupStore {
+            check(retirementQa == null || context.wideBackupEnabled())
             val sync = ::syncPrivateDirectory
             return PortableBackupStore(directory, sync, { stage, final ->
                 beforeRename(final)
@@ -2711,6 +2788,7 @@ class StorageRuntimeQaTest {
                     wideGuard?.checkpoint()
                     publication(it)
                 },
+                trashRetirementQa = retirementQa,
                 verifyPhoto = { photo, bytes ->
                     verify(photo, bytes)
                     wideGuard?.checkpoint(bytes.size.toLong())

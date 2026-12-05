@@ -106,12 +106,25 @@ internal fun openDocumentDatabase(context: Context, file: File): DocumentDatabas
         .setDriver(BundledSQLiteDriver())
         .addMigrations(PHOTO_CATALOG_MIGRATION, ORGANIZATION_MIGRATION, PHOTO_COPY_MIGRATION,
             PHOTO_TRASH_MIGRATION, BACKUP_COPY_RECEIPT_MIGRATION, ORGANIZATION_TREE_TRASH_MIGRATION,
-            ORGANIZATION_TREE_TRASH_RECEIPT_MIGRATION)
+            ORGANIZATION_TREE_TRASH_RECEIPT_MIGRATION, TRASH_PHOTO_RETIREMENT_MIGRATION)
         .setJournalMode(RoomDatabase.JournalMode.TRUNCATE)
         .setQueryCoroutineContext(Dispatchers.IO)
         .build()
 
 internal class RoomDocumentTransactions(private val database: DocumentDatabase) : DocumentTransactions {
+    /** Receipt and document DAOs are derived from this one Room instance,
+     * inside the same transaction. A caller cannot inject a different DAO. */
+    suspend fun <T> writeTrashRetirement(block: suspend DocumentDao.(TrashRetirementDaos) -> T): T =
+        write {
+            block(this, TrashRetirementDaos(database.trashPhotoRetirement(), BackupCutDaos(
+                database.organization(), database.photoImports(), database.backupCatalog(), database.photoCopies(),
+                database.photoTrash(), database.organizationTreeTrash(),
+            )))
+        }
+
+    suspend fun <T> readTrashRetirement(block: suspend TrashPhotoRetirementDao.() -> T): T =
+        read { block(database.trashPhotoRetirement()) }
+
     override suspend fun <T> read(block: suspend DocumentDao.() -> T): T =
         database.useReaderConnection { connection ->
             connection.withTransaction(DEFERRED) { block(database.documents()) }

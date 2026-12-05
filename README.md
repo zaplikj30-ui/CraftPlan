@@ -4,6 +4,12 @@
 
 **[Mapa závazků a dalších kroků M2–M5](docs/CRAFTPLAN_MAPA_ZAVAZKU.md)** propojuje hlavní plán, katalog požadavků, schválené UX a skutečné ověření. Je to rozcestník, nikoli nový rozsah vývoje.
 
+### M2: doklad o vyřazení jedné fotografie z katalogu Koše (jen izolované QA)
+
+**PASS, 5. 12. 2026: 78 cílených JVM testů, 5/5 scénářů na fyzickém SM-X936B (6,543 s).** Jedna výslovně vybraná cvičná fotografie: otevřený editor zablokoval potvrzení, stará značka po obnově neplatila, podvržená jiná značka či prostor se při opakování odmítly. Uměle vyvolaná chyba při zápisu dokladu vrátila celou změnu, včetně katalogu a revizí. Po simulované ztrátě potvrzení se při znovuotevření databáze vrátil původní doklad, bez opakování změny. Bajty vyřazené cvičné fotografie i jiné aktivní fotografie zůstaly shodné. Prošly také starší data a migrace, vratný Koš a přenosná záloha s volitelným vynecháním Koše. APK QA `3d29d19c2418b23caad32201f9b0590ce8f0f27df0d1a2e75554fa0ec1573c4d`; Android QA `a5b4ea188ec7deb985dd25e3e260855ce4d4bee4e556455dd6c7225ee999bc5e`; běžný balíček kontrolním součtem nezměněn.
+
+Doklad i vyřazení řádků jsou v jedné potvrzené transakci téže Room databáze (8→9); ověřený rozsah se čte znovu pod zámky editoru a archivu. Nezávislá statická kontrola odhalila možnost injektovat cizí DAO; odstraněno odvozením všech dotčených DAO ze stejného zapisujícího Room, následná kontrola PASS. Cesta je dostupná jen testovací fixture, běžná továrna jí nepředává oprávnění. **NOT RUN / NEIMPLEMENTOVÁNO:** fyzický úklid obrazového souboru, skutečné usmrcení procesu při úklidu, dávkový výmaz nebo výmaz celých zakázek, produkční UI a automatické čištění. Doklad v této podobě nepovoluje unlink; další krok je trvalý důkaz totožnosti souboru a opakovatelný úklid až po ověření, že žádná živá práce na soubor neodkazuje.
+
 ### M2: běžící záloha blokuje kontrolu připravovaného výmazu
 
 **PASS, 5. 12. 2026: 78 cílených JVM testů a 5/5 fyzických testů na izolovaném SM-X936B (8,085 s).** V ověřeném exportu pozastaveném přímo při čtení cvičné fotografie byla žádost o náhled výmazu odmítnuta jako obsazený prostor. Po dokončení se ZIP dal otevřít, značka zakázky zůstala zachována a náhled byl opět dostupný. Prošly také vratný Koš, obnova přes systémový dialog, volitelné vynechání a opětovné načtení dokladu o kopii. Balíček běžné aplikace zůstal shodný. APK QA `9b3629dbdd53642d2252fbc8322bae134e8290789adc0c6f616a7df92e6ead4c`; Android QA `06bb9a6664dbb1b0a4082af41d31141f0edd7bed8fda2012994a55d5d01cb690`.

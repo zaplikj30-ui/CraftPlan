@@ -189,7 +189,8 @@ internal interface BackupCatalogDao {
         UNION ALL SELECT 1 FROM photo_import UNION ALL SELECT 1 FROM organization_node
         UNION ALL SELECT 1 FROM photo_placement UNION ALL SELECT 1 FROM photo_copy_operation
         UNION ALL SELECT 1 FROM photo_trash UNION ALL SELECT 1 FROM organization_tree_trash
-        UNION ALL SELECT 1 FROM organization_tree_trash_restore_receipt)""")
+        UNION ALL SELECT 1 FROM organization_tree_trash_restore_receipt
+        UNION ALL SELECT 1 FROM trash_photo_retirement)""")
     suspend fun hasNonSyntheticWork(): Boolean
 
     @Query("SELECT EXISTS(SELECT 1 FROM organization_tree_trash)")
@@ -264,11 +265,30 @@ internal val ORGANIZATION_TREE_TRASH_RECEIPT_MIGRATION = object : Migration(7, 8
     }
 }
 
+internal val TRASH_PHOTO_RETIREMENT_MIGRATION = object : Migration(8, 9) {
+    override suspend fun migrate(connection: SQLiteConnection) {
+        storagePhase(StoragePhase.DB_JOURNAL_MODE) {
+            check(connection.prepare("PRAGMA journal_mode").use { it.step() && it.getText(0) == "truncate" })
+        }
+        storagePhase(StoragePhase.DB_SYNC_MODE) {
+            check(connection.prepare("PRAGMA synchronous").use { it.step() && it.getLong(0) == 2L })
+        }
+        connection.executeSQL("""CREATE TABLE `trash_retirement_workspace` (
+            `slot` INTEGER NOT NULL, `workspaceId` TEXT NOT NULL, PRIMARY KEY(`slot`))""")
+        connection.executeSQL("""CREATE TABLE `trash_photo_retirement` (
+            `operationId` TEXT NOT NULL, `workspaceId` TEXT NOT NULL, `scopeSha256` TEXT NOT NULL,
+            `requestSha256` TEXT NOT NULL,
+            `documentId` TEXT NOT NULL, `mediaId` TEXT NOT NULL, `mediaSha256` TEXT NOT NULL,
+            `mediaBytes` INTEGER NOT NULL, PRIMARY KEY(`operationId`))""")
+    }
+}
+
 @Database(
     entities = [DocumentHead::class, DocumentRevision::class, PhotoImportRow::class,
         OrganizationNode::class, PhotoPlacement::class, PhotoCopyOperationRow::class, PhotoCopyOriginRow::class,
-        PhotoTrashEntry::class, BackupCopyReceipt::class, OrganizationTrashMarker::class, OrganizationTrashRestoreReceipt::class],
-    version = 8,
+        PhotoTrashEntry::class, BackupCopyReceipt::class, OrganizationTrashMarker::class, OrganizationTrashRestoreReceipt::class,
+        TrashRetirementWorkspace::class, TrashPhotoRetirementReceipt::class],
+    version = 9,
 )
 internal abstract class DocumentDatabase : RoomDatabase() {
     abstract fun documents(): DocumentDao
@@ -279,4 +299,5 @@ internal abstract class DocumentDatabase : RoomDatabase() {
     abstract fun photoTrash(): PhotoTrashDao
     abstract fun backupCopyReceipts(): BackupCopyReceiptDao
     abstract fun organizationTreeTrash(): OrganizationTreeTrashDao
+    abstract fun trashPhotoRetirement(): TrashPhotoRetirementDao
 }
