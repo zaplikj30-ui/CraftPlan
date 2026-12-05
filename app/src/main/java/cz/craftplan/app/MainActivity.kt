@@ -38,6 +38,7 @@ class MainActivity : ComponentActivity() {
     private var backupStartupState by mutableStateOf(BackupStartupState.READY)
     private var backupStartupJob: Job? = null
     private var deferredCameraState: Bundle? = null
+    private var workspaceWindowAdmitted = true
 
     private fun startBackupStartup() {
         if (backupStartupJob?.isActive == true) return
@@ -165,6 +166,25 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        workspaceWindowAdmitted = editorState.workspaceWindowAdmitted
+        if (!workspaceWindowAdmitted) {
+            setContent {
+                val colors = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()
+                CraftPlanWindowTheme(window, colors, darkCanvas = false) {
+                    AlertDialog(
+                        onDismissRequest = ::finish,
+                        title = { Text(stringResource(R.string.backup_workspace_window_title)) },
+                        text = { Text(stringResource(R.string.backup_workspace_window_body)) },
+                        confirmButton = {
+                            TextButton(onClick = ::finish) {
+                                Text(stringResource(R.string.backup_workspace_window_close))
+                            }
+                        },
+                    )
+                }
+            }
+            return
+        }
         // Consume a user-armed recording before setContent, once per new ViewModel.
         editorState.restorePreferences(getSharedPreferences("editor_preferences", MODE_PRIVATE))
         editorState.diagnosticGripBounds = null
@@ -221,12 +241,14 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        if (!workspaceWindowAdmitted) return
         editorState.setTestProbeForeground(true)
         editorState.setProductDiagnosticsForeground(true)
     }
 
     override fun onResume() {
         super.onResume()
+        if (!workspaceWindowAdmitted) return
         // A previously empty external output may receive bytes after an interruption.
         // Reclassify on foreground return, without deleting or continuously polling it.
         if (backupStartupState == BackupStartupState.READY && !editorState.portableBackup.recoveryBlocked &&
@@ -237,6 +259,10 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
+        if (!workspaceWindowAdmitted) {
+            super.onSaveInstanceState(outState)
+            return
+        }
         if (backupStartupState == BackupStartupState.READY) systemCamera.save(outState)
         else deferredCameraState?.let { outState.putBundle("backup.pendingCamera", it) }
         outState.putBoolean("organization.browsing", editorState.browsingCustomers)
@@ -245,6 +271,10 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        if (!workspaceWindowAdmitted) {
+            super.onDestroy()
+            return
+        }
         val pendingSeries = pendingCameraPermission?.series
         if (pendingSeries != null && pendingSeries === editorState.cameraSeriesSession) editorState.stopCameraSeries()
         systemCamera.unregister()
@@ -283,6 +313,10 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        if (!workspaceWindowAdmitted) {
+            super.onStop()
+            return
+        }
         // Starting our camera naturally stops this Activity; that exact attempt can return.
         // Ordinary backgrounding while reviewing/saving must not queue a future camera launch.
         if (!isChangingConfigurations && editorState.captureInFlight == null && pendingCameraPermission == null) {

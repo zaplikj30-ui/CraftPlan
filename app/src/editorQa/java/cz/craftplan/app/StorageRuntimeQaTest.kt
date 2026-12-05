@@ -1988,6 +1988,54 @@ class StorageRuntimeQaTest {
             assertEquals(placement, organization.placement(placed))
         }
 
+    @Test
+    fun standardBackupSecondWindowCannotOpenSameWorkspace() =
+        isolated(allowStandardM2Tablet = true, timeoutMs = 65_000) {
+            val inst = InstrumentationRegistry.getInstrumentation()
+            val ui = StandardBackupRestartUi(inst.uiAutomation, context)
+            val storage = AppDocumentStorage.get(context)
+            val before = storage.imports.list().confirmed.toSet()
+            check(before.size == 3 && !storage.imports.hasBackupDrafts()) { "Expected isolated restart test photos" }
+            for (id in before) assertArrayEquals(photoBytes, storage.imports.open(id).photoBytes)
+            fun newWindow(): MainActivity = inst.startActivitySync(android.content.Intent(context, MainActivity::class.java)
+                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or
+                    android.content.Intent.FLAG_ACTIVITY_MULTIPLE_TASK)) as MainActivity
+            fun waitForDestroy(activity: MainActivity) {
+                val deadline = android.os.SystemClock.uptimeMillis() + 8_000
+                var destroyed = false
+                while (!destroyed && android.os.SystemClock.uptimeMillis() < deadline) {
+                    inst.runOnMainSync { destroyed = activity.isDestroyed }
+                    if (!destroyed) android.os.SystemClock.sleep(40)
+                }
+                check(destroyed) { "Isolated Activity did not close" }
+            }
+            val first = newWindow()
+            var second: MainActivity? = null
+            var later: MainActivity? = null
+            try {
+                ui.await(R.string.organization_menu)
+                val other = newWindow()
+                second = other
+                assertNotSame(first, other)
+                assertNotEquals(first.taskId, other.taskId)
+                ui.await(R.string.backup_workspace_window_title)
+                ui.assertAbsent(R.string.organization_menu, R.string.organization_add, R.string.backup_settings)
+                ui.click(R.string.backup_workspace_window_close)
+                waitForDestroy(other)
+                ui.await(R.string.organization_menu)
+                ui.click(R.string.organization_menu)
+                ui.click(R.string.editor_settings)
+                ui.click(R.string.backup_settings)
+                ui.await(R.string.backup_prepare)
+                inst.runOnMainSync { first.finish() }
+                waitForDestroy(first)
+                later = newWindow()
+                ui.await(R.string.organization_menu)
+                assertEquals(before, storage.imports.list().confirmed.toSet())
+                println("CRAFTPLAN_STANDARD_SECOND_WINDOW_GUARD_OK")
+            } finally { inst.runOnMainSync { later?.finish(); second?.finish(); first.finish() } }
+        }
+
     /** Run only in the isolated standard package after the three standard
      * UI checks. Use its real filesDir/database; no application test hook. */
     @Test

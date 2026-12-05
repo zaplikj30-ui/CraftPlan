@@ -453,6 +453,9 @@
     <string name="backup_workspace_busy">Dokonči práci s právě otevřenou fotografií.</string>
     <string name="backup_working_prepare">Vytvářím a ověřuji zálohu…</string>
     <string name="backup_working_save">Předávám a ověřuji ZIP…</string>
+    <string name="backup_workspace_window_title">CraftPlan už je otevřený</string>
+    <string name="backup_workspace_window_body">Vraťte se do původního okna CraftPlanu, aby se současně neměnily stejné zakázky nebo fotografie.</string>
+    <string name="backup_workspace_window_close">Zavřít druhé okno</string>
     <string name="backup_startup_title">Kontrola předchozí obnovy</string>
     <string name="backup_startup_checking">Ověřuji výsledek poslední obnovy, než půjde upravovat zakázky nebo fotografie…</string>
     <string name="backup_startup_failed">Výsledek obnovy zatím nelze bezpečně ověřit. CraftPlan nic dalšího nezapíše.</string>

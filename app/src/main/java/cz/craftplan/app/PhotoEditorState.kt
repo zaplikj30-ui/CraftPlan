@@ -38,6 +38,12 @@ internal class PhotoEditorState(
 ) : AndroidViewModel(application) {
     // The ordinary Android ViewModel factory still uses this constructor.
     constructor(application: Application) : this(application, null)
+    // A retained ViewModel keeps the same admission on configuration changes.
+    // The permit is released only after its last child write has actually ended.
+    val workspaceWindowAdmitted: Boolean by lazy(LazyThreadSafetyMode.NONE) {
+        !application.standardBackupTrialEnabled() ||
+            StandardBackupWorkspaceWindow.admit(checkNotNull(viewModelScope.coroutineContext[Job]))
+    }
     private val editorPreferences = EditorPreferences()
     val diagnosticPreferences get() = editorPreferences.preferences
     var currentPhoto by mutableStateOf<StoredPhoto?>(null)

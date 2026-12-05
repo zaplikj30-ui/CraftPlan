@@ -10,9 +10,13 @@ internal fun Context.wideBackupEnabled(): Boolean =
 
 /** Wide backup and reversible Trash can be checked without stress tools or physical deletion.
  * Both packages are isolated from the ordinary CraftPlan installation. */
-internal fun Context.portableBackupTrialEnabled(): Boolean = wideBackupEnabled() ||
-    (BuildConfig.DEBUG && BuildConfig.ENABLE_STANDARD_BACKUP_QA && !BuildConfig.ENABLE_STRESS_TOOLS &&
-        packageName == "cz.craftplan.app.m2standardqa")
+internal fun Context.portableBackupTrialEnabled(): Boolean = wideBackupEnabled() || standardBackupTrialEnabled()
+
+/** Standard QA only; a second window must not open the same writable
+ * workspace while a different ViewModel owns an editor or backup. */
+internal fun Context.standardBackupTrialEnabled(): Boolean =
+    BuildConfig.DEBUG && BuildConfig.ENABLE_STANDARD_BACKUP_QA && !BuildConfig.ENABLE_STRESS_TOOLS &&
+        packageName == "cz.craftplan.app.m2standardqa"
 
 /** Activity startup and restore share a process-wide permit. Every new
  * Activity checks again after any earlier restore or reconciliation has left
