@@ -438,6 +438,7 @@ internal class PortableBackupUiState(
             } catch (error: Exception) {
                 notice = when (error) {
                     is BackupRestoreCancelled -> R.string.backup_restore_cancelled
+                    is BackupProviderReadPending -> R.string.backup_provider_read_pending
                     is BackupTargetNotEmpty -> R.string.backup_target_not_empty
                     is BackupCopyTrashCleanupPending -> R.string.backup_import_copy_trash_cleanup_pending
                     is UnsupportedBackupCopy -> when (error.reason) {

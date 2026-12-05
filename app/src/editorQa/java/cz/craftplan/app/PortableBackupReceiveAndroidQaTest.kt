@@ -6,15 +6,17 @@ import android.os.ParcelFileDescriptor
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FilterInputStream
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import org.junit.Assert.*
 import org.junit.Test
 
 class PortableBackupReceiveAndroidQaTest {
     @Test
     fun boundedFileSliceAndUnknownLengthPipeKeepTheirAndroidSemantics() {
-        val app = InstrumentationRegistry.getInstrumentation().targetContext
-        check(BuildConfig.DEBUG && Build.MODEL == "SM-X936B" && app.packageName == "cz.craftplan.app.m2standardqa")
-        check(InstrumentationRegistry.getArguments().getString("craftplanStandardTabletQa") == "true")
+        val app = requireTablet()
         val file = File.createTempFile("craftplan-receive-", ".bin", app.cacheDir)
         try {
             file.writeBytes(byteArrayOf(21, 22, 23, 24, 25))
@@ -46,5 +48,59 @@ class PortableBackupReceiveAndroidQaTest {
         } finally {
             check(file.delete())
         }
+    }
+
+    @Test
+    fun cancelledRealPipeReleasesReaderWhileWriterIsOpenAndRejectsLateBytes() {
+        requireTablet()
+        val gate = PortableBackupProviderRead()
+        val control = PortableBackupRestoreControl()
+        val entered = CountDownLatch(1)
+        val closed = CountDownLatch(1)
+        val target = ByteArrayOutputStream()
+        val executor = Executors.newSingleThreadExecutor()
+        val (readEnd, writeEnd) = ParcelFileDescriptor.createPipe()
+        try {
+            ParcelFileDescriptor.AutoCloseOutputStream(writeEnd).use { writer ->
+                val result = executor.submit<Throwable?> {
+                    runCatching {
+                        gate.open(control::checkpoint) {
+                            val pipe = AssetFileDescriptor(readEnd, 0L, AssetFileDescriptor.UNKNOWN_LENGTH)
+                                .openPortableBackupSource()
+                            PortableBackupSizedSource(object : FilterInputStream(pipe) {
+                                override fun read(b: ByteArray, off: Int, len: Int): Int {
+                                    entered.countDown()
+                                    return super.read(b, off, len)
+                                }
+                                override fun close() {
+                                    try { super.close() } finally { closed.countDown() }
+                                }
+                            }, pipe.knownBytes)
+                        }.use { receivePortableBackup(it, target, 64L, { Long.MAX_VALUE }, control::checkpoint) }
+                        control.beginPublication()
+                    }.exceptionOrNull()
+                }
+                assertTrue(entered.await(2, TimeUnit.SECONDS))
+                assertTrue(control.requestCancellation())
+                assertTrue(result.get(2, TimeUnit.SECONDS) is BackupRestoreCancelled)
+                assertEquals(1L, closed.count)
+                assertEquals(0, target.size())
+                assertTrue(runCatching { gate.open({}) { error("Second pipe is not allowed") } }
+                    .exceptionOrNull() is BackupProviderReadPending)
+                writer.write(byteArrayOf(91, 92))
+            }
+            assertTrue(closed.await(2, TimeUnit.SECONDS))
+            assertEquals(0, target.size())
+            assertEquals(PortableBackupRestoreControl.Phase.STOPPING, control.phase.value)
+        } finally {
+            executor.shutdownNow()
+        }
+    }
+
+    private fun requireTablet(): android.content.Context {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        check(BuildConfig.DEBUG && Build.MODEL == "SM-X936B" && app.packageName == "cz.craftplan.app.m2standardqa")
+        check(InstrumentationRegistry.getArguments().getString("craftplanStandardTabletQa") == "true")
+        return app
     }
 }

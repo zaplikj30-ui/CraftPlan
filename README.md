@@ -4,6 +4,16 @@
 
 **[Mapa závazků a dalších kroků M2–M5](docs/CRAFTPLAN_MAPA_ZAVAZKU.md)** propojuje hlavní plán, katalog požadavků, schválené UX a skutečné ověření. Je to rozcestník, nikoli nový rozsah vývoje.
 
+### M2: zrušení příjmu při neodpovídajícím zdroji ZIP
+
+Pro otevření, čtení a zavření zdroje z výběru Androidu slouží jediná omezená čtečka na proces. Drží nejvýše jeden 256 KiB blok a nezačne číst před kontrolou známé velikosti. Čtečka sama nemá přístup k databázi, žurnálu ani dočasným výstupům obnovy. Po stisku Zrušit na skončení neodpovídajícího čtení nečeká ukládací část: zrušený pokus se ukončí a běžný úklid uvolní pracovní prostor. Pozdní výsledek se nepřebírá ani neukládá. Nový příjem přes systémový výběr může začít až po zavření předchozího zdroje; nedokončené pokusy se nehromadí. Příjem ze zaseklého zdroje se tím nevynucuje ukončit. Potvrzený zápis se dál nepřerušuje a neobchází se ani ověření dat nebo obnova po pádu.
+
+**PASS 5. 12. 2026: 84/84 cílených strict offline JVM testů bez přeskočení**, z toho 4 nové testy omezené čtečky: zaseklé otevření, zaseklé čtení, pomalý přenos bez změny bajtů a chyby otevření či zavření. Dvanáct pokusů po zrušení nespustilo druhou čtečku; pozdní data zůstala mimo výstup.
+
+**PASS na SM-X936B: 3/3 testy Androidu v oddělené `m2standardqa`**. Dva deskriptorové testy včetně reálné roury (společně 0,063 s): zrušení vrátilo řízení ještě s otevřeným zapisovačem a opožděné bajty se nepropsaly. `StorageRuntimeQaTest#cancelledBlockedBackupProviderReleasesRestoreWorkspaceWithoutPublishing` (0,305 s): skutečný Room a stejný archivový zámek po zrušení nezměnily cílovou databázi ani média, mezitím šla obnovit ověřená syntetická fotka s původní revizí/kótou a pozdní příchod nic nepřidal. Ani jeden test nepoužil neodpovídajícího poskytovatele z nabídky Androidu; simulace používá skutečnou rouru a řízenou blokaci otevření. Otisk APK `178966c7e4a75c9b494dcb2ee9307e275901b533e3e0eb9d0e55d9011a398c63`. Ostatní instalace na tabletu beze změny.
+
+Pro běžnou verzi zatím nezapínat dříve oddělené široké zálohy ani import jako kopii. Nadále zbývá nezávislé cílené posouzení změněného příjmu, ověření skutečného pomalého poskytovatele přes systémovou nabídku a uživatelské potvrzení výsledku přímé čisté obnovy po restartu. Dřívější 20GB ověření je na předchozí implementaci.
+
 ### M2: známá velikost ZIP se ověřuje před čtením
 
 Čistá obnova i příprava importu jako kopie z výběru Androidu teď používají délku ze stejného otevřeného deskriptoru, nikoli údaj z dalšího dotazu na poskytovatele. Známý příliš velký archiv nebo nedostatek místa odmítnou před čtením prvního bajtu. Neznámá délka je přípustná. Android zachová hranice výřezu souboru; skutečné bajty dál podléhají limitům, průběžné kontrole místa i původní validaci archivu. Nejde o rezervaci místa. Krok nemění formát ani hranici nevratného zápisu.

@@ -1989,6 +1989,67 @@ class StorageRuntimeQaTest {
         }
 
     @Test
+    fun cancelledBlockedBackupProviderReleasesRestoreWorkspaceWithoutPublishing() =
+        isolated(allowStandardM2Tablet = true, timeoutMs = 45_000) {
+            val photo = PhotoId(UUID.randomUUID().toString())
+            val original = seedV2Photo(photo)
+            val source = withDatabase { db ->
+                val (_, imports) = organizedImports(db)
+                backupStore(db, imports).exportToPrivateStage()
+            }
+            val target = newBackupTarget()
+            try {
+                target.withDatabase { db ->
+                    val (_, imports) = target.organizedImports(db)
+                    val backup = target.backupStore(db, imports)
+                    val gate = PortableBackupProviderRead()
+                    val control = PortableBackupRestoreControl()
+                    val entered = java.util.concurrent.CountDownLatch(1)
+                    val release = java.util.concurrent.CountDownLatch(1)
+                    val closed = java.util.concurrent.CountDownLatch(1)
+                    val archive = source.readBytes()
+                    kotlinx.coroutines.coroutineScope {
+                        val pending = async(Dispatchers.IO) {
+                            runCatching {
+                                backup.restoreFromDocument(control) {
+                                    gate.open(control::checkpoint) {
+                                        entered.countDown()
+                                        check(release.await(12, java.util.concurrent.TimeUnit.SECONDS))
+                                        PortableBackupSizedSource(object : java.io.ByteArrayInputStream(archive) {
+                                            override fun close() { closed.countDown() }
+                                        }, archive.size.toLong())
+                                    }
+                                }
+                            }.exceptionOrNull()
+                        }
+                        try {
+                            assertTrue(entered.await(4, java.util.concurrent.TimeUnit.SECONDS))
+                            assertTrue(control.requestCancellation())
+                            assertTrue(withTimeout(4_000) { pending.await() } is BackupRestoreCancelled)
+                            assertFalse(db.backupCatalog().hasNonSyntheticWork())
+                            assertFalse(target.hasRestoredMedia())
+                            assertTrue(target.restoreStageNames().isEmpty())
+                            assertEquals(1L, closed.count)
+
+                            // Real Room and the same store can restore an
+                            // independent local source while the provider still waits.
+                            withTimeout(4_000) { archive.inputStream().use { backup.restoreClean(it) } }
+                            assertEquals(listOf(photo), imports.list().confirmed)
+                            assertEquals(original.snapshot, imports.open(photo).snapshot)
+                            assertEquals(1L, closed.count)
+                        } finally {
+                            release.countDown()
+                        }
+                        assertTrue(closed.await(3, java.util.concurrent.TimeUnit.SECONDS))
+                        assertEquals(listOf(photo), imports.list().confirmed)
+                        assertArrayEquals(photoBytes, imports.open(photo).photoBytes)
+                        assertTrue(target.restoreStageNames().isEmpty())
+                    }
+                }
+            } finally { check(source.delete()) }
+        }
+
+    @Test
     fun legacyPhotoTrashWaitsForAnotherEditorUsingTheSameWorkspace() =
         isolated(allowStandardM2Tablet = true, timeoutMs = 45_000) {
             // Gate the device/package through isolated(...) before emulating

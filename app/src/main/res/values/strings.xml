@@ -477,6 +477,7 @@
     <string name="backup_cancel_restore">Zrušit obnovu</string>
     <string name="backup_restore_stopping">Zastavuji obnovu…</string>
     <string name="backup_restore_finalizing">Dokončuji zápis obnovených dat…</string>
+    <string name="backup_provider_read_pending">Předchozí zdroj zálohy ještě neodpovídá nebo se zavírá. Mezitím můžeš v aplikaci dál pracovat.</string>
     <string name="backup_restore_cancelled">Obnova byla zrušena před zápisem dat.</string>
     <string name="backup_target_not_empty">Aplikace už obsahuje práci. Nic se nepřepsalo.</string>
     <string name="backup_pending_photos">Nejdřív dokonči nebo vyřeš rozpracované fotografie.</string>

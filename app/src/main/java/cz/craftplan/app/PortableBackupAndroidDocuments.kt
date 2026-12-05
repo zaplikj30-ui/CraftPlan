@@ -12,6 +12,8 @@ import androidx.core.content.FileProvider
 import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 internal class BackupShareProvider : FileProvider()
@@ -48,21 +50,21 @@ internal class PortableBackupAndroidDocuments(private val context: Context) {
     /** Caller invokes only after a deliberate OpenDocument choice and confirmation. */
     suspend fun restoreFromDocument(
         store: PortableBackupStore, selectedDocument: Uri, control: PortableBackupRestoreControl,
-    ): BackupCut = readSelectedDocument(selectedDocument) { store.restoreFromDocument(control, it) }
+    ): BackupCut = readSelectedDocument(selectedDocument, control) { store.restoreFromDocument(control, it) }
 
     /** Only the separately packaged tablet QA may exercise the wide transport path. */
     internal suspend fun restoreZip64CandidateFromDocument(
         store: PortableBackupStore, selectedDocument: Uri, control: PortableBackupRestoreControl? = null,
     ): BackupCut {
         check(BuildConfig.DEBUG && context.packageName == "cz.craftplan.app.m2qa")
-        return readSelectedDocument(selectedDocument) { store.restoreZip64CandidateFromDocument(control, it) }
+        return readSelectedDocument(selectedDocument, control) { store.restoreZip64CandidateFromDocument(control, it) }
     }
 
     internal suspend fun restoreOrganizationTrashCandidateFromDocument(
         store: PortableBackupStore, selectedDocument: Uri, control: PortableBackupRestoreControl,
     ): BackupCut {
         check(canUseOrganizationTrashCandidate)
-        return readSelectedDocument(selectedDocument) { store.restoreOrganizationTrashCandidateFromDocument(control, it) }
+        return readSelectedDocument(selectedDocument, control) { store.restoreOrganizationTrashCandidateFromDocument(control, it) }
     }
 
     /** Returns the private staged handle on the caller's IO dispatcher, so
@@ -71,25 +73,28 @@ internal class PortableBackupAndroidDocuments(private val context: Context) {
         store: PortableBackupStore, selectedDocument: Uri, control: PortableBackupRestoreControl,
     ): PortableBackupPreparedCopy {
         check(context.portableBackupTrialEnabled())
-        requireSafDocument(selectedDocument)
-        return store.prepareZip64CopyCandidate(control) {
-            openSelectedArchive(selectedDocument)
-        }
+        return store.prepareZip64CopyCandidate(control, openSource = selectedArchiveOpener(selectedDocument, control))
     }
 
     private suspend fun readSelectedDocument(
-        selectedDocument: Uri, restore: suspend (() -> java.io.InputStream) -> BackupCut,
+        selectedDocument: Uri, control: PortableBackupRestoreControl?,
+        restore: suspend (() -> java.io.InputStream) -> BackupCut,
     ): BackupCut = withContext(Dispatchers.IO) {
-        requireSafDocument(selectedDocument)
-        restore {
-            openSelectedArchive(selectedDocument)
-        }
+        restore(selectedArchiveOpener(selectedDocument, control))
     }
 
-    private fun openSelectedArchive(document: Uri): PortableBackupSizedSource {
-        val asset = resolver.openAssetFileDescriptor(document, "r")
-            ?: throw IOException("The selected document is not readable")
-        return asset.openPortableBackupSource()
+    private suspend fun selectedArchiveOpener(document: Uri, control: PortableBackupRestoreControl?): () -> PortableBackupSizedSource {
+        requireSafDocument(document)
+        val current = currentCoroutineContext()
+        val files = resolver
+        val openProvider = {
+            val asset = files.openAssetFileDescriptor(document, "r")
+                ?: throw IOException("The selected document is not readable")
+            asset.openPortableBackupSource()
+        }
+        return {
+            providerRead.open(checkpoint = { current.ensureActive(); control?.checkpoint() }, openProvider)
+        }
     }
 
     /** Caller shows the returned chooser only after the user chose Share.
@@ -114,6 +119,7 @@ internal class PortableBackupAndroidDocuments(private val context: Context) {
     }
 
     companion object {
+        private val providerRead = PortableBackupProviderRead()
         const val ZIP_MIME_TYPE = "application/zip"
     }
 }
