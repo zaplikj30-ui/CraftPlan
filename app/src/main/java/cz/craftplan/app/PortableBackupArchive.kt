@@ -67,6 +67,8 @@ internal data class BackupCut(
 internal data class BackupCopyOperation(
     val intent: OrganizationPhotoCopyIntent,
     val receipt: PhotoCopyReceipt,
+    // These are historical identities, never local file-removal authorizations.
+    val retiredTargetIds: Set<String> = emptySet(),
 )
 
 internal object PortableBackupArchive {
@@ -75,6 +77,8 @@ internal object PortableBackupArchive {
     private const val COPY_PROVENANCE_FORMAT = 2
     private const val PHOTO_TRASH_FORMAT = 3
     private const val ORGANIZATION_TRASH_FORMAT = 4
+    private const val RETIRED_COPY_TARGET_FORMAT = 5
+    private const val MAX_RETIRED_COPY_TARGETS = MAX_BACKUP_DOCUMENTS
     private const val SCOPE_FULL = 0
     private const val SCOPE_WITHOUT_TRASH = 1
     private const val MAX_COPY_INTENT_BYTES = 512 * 1024
@@ -99,6 +103,17 @@ internal object PortableBackupArchive {
         file: File, stageMedia: (StoredPhoto, ByteArray) -> Unit = { _, _ -> },
     ): BackupCut = readWithDirectoryPolicy(file, PortableBackupArchivePolicy.ZIP64_CANDIDATE,
         stageMedia, allowOrganizationTrash = true)
+
+    /** Codec-only retirement records. Deliberately not reachable from a
+     * Room restore/export until that writer can preserve their meaning. */
+    internal fun writeRetiredCopyTargetCandidate(output: File, cut: BackupCut, media: (StoredPhoto) -> ByteArray) =
+        writeWithPolicy(output, cut, PortableBackupArchivePolicy.ZIP64_CANDIDATE,
+            media = media, allowOrganizationTrash = true, allowRetiredCopyTargets = true)
+
+    internal fun readRetiredCopyTargetCandidate(
+        file: File, stageMedia: (StoredPhoto, ByteArray) -> Unit = { _, _ -> },
+    ): BackupCut = readWithDirectoryPolicy(file, PortableBackupArchivePolicy.ZIP64_CANDIDATE,
+        stageMedia, allowOrganizationTrash = true, allowRetiredCopyTargets = true)
 
     internal fun writeOrganizationTrashCandidateForExport(
         output: File, cut: BackupCut, beforeWrite: (Long) -> Unit, checkpoint: () -> Unit,
@@ -132,8 +147,11 @@ internal object PortableBackupArchive {
         beforeWrite: (Long) -> Unit = {}, checkpoint: () -> Unit = {},
         beforeMedia: (Long) -> Unit = {},
         allowOrganizationTrash: Boolean = false,
+        allowRetiredCopyTargets: Boolean = false,
     ) {
         checkpoint()
+        rejectUnless(allowRetiredCopyTargets || cut.copyOperations.none { it.retiredTargetIds.isNotEmpty() },
+            "Copy retirement metadata requires candidate support")
         rejectUnless(allowOrganizationTrash || cut.organizationTrash.isEmpty(), "Unsupported organization Trash")
         val photos = verifyManifest(cut)
         val manifest = encode(cut)
@@ -159,7 +177,7 @@ internal object PortableBackupArchive {
         }
         // Verify the exact finalized file, not just the input records.
         readWithDirectoryPolicy(output, policy, { _, _ -> }, checkpoint = checkpoint,
-            allowOrganizationTrash = allowOrganizationTrash)
+            allowOrganizationTrash = allowOrganizationTrash, allowRetiredCopyTargets = allowRetiredCopyTargets)
     }
 
     /** Reads and verifies the entire archive. The callback may only stage into a
@@ -191,6 +209,7 @@ internal object PortableBackupArchive {
         beforeStagingMedia: (Long) -> Unit = {},
         checkpoint: () -> Unit = {},
         allowOrganizationTrash: Boolean = false,
+        allowRetiredCopyTargets: Boolean = false,
     ): BackupCut {
         try {
             checkpoint()
@@ -209,7 +228,7 @@ internal object PortableBackupArchive {
                 val manifestBytes = zip.readExact(manifest, MAX_MANIFEST_BYTES)
                 val claimedDigest = zip.readExact(digest, 64).toString(Charsets.US_ASCII)
                 rejectUnless(sha256(manifestBytes) == claimedDigest, "Manifest digest differs")
-                val cut = decode(manifestBytes, allowOrganizationTrash)
+                val cut = decode(manifestBytes, allowOrganizationTrash, allowRetiredCopyTargets)
                 val photos = verifyManifest(cut)
                 rejectUnless(byName.keys == (photos.map(::path) + HEADER + MANIFEST_DIGEST).toSet(), "ZIP entries do not match manifest")
                 val mediaBytes = photos.sumOf { it.size.toLong() }
@@ -347,10 +366,12 @@ internal object PortableBackupArchive {
     }
 
     internal fun verifyCopyMetadata(copies: List<BackupCopyOperation>, documents: Set<String>) {
-        rejectUnless(copies.size <= documents.size, "Copy operation count limit")
+        val retiredCount = copies.sumOf { it.retiredTargetIds.size.toLong() }
+        rejectUnless(retiredCount <= MAX_RETIRED_COPY_TARGETS && copies.size <= documents.size + retiredCount,
+            "Copy operation or retired target count limit")
         val operationIds = hashSetOf<UUID>()
         val targetIds = hashSetOf<String>()
-        for ((intent, receipt) in copies) {
+        for ((intent, receipt, retired) in copies) {
             OrganizationPhotoCopyIntentCodec.encode(intent)
             rejectUnless(receipt.operationId == intent.operationId && operationIds.add(receipt.operationId) &&
                 receipt.destination == intent.destination && receipt.fingerprint.length == 64 &&
@@ -358,8 +379,13 @@ internal object PortableBackupArchive {
             val sourceIds = intent.sources.mapTo(hashSetOf()) { it.head.documentId }
             val versions = intent.sources.map { it.head.documentId to it.head.revisionId }
             rejectUnless(receipt.origins.map { it.sourceId to it.sourceRevision } == versions, "Copy source list differs")
+            rejectUnless(receipt.origins.mapTo(hashSetOf()) { it.targetId }.containsAll(retired),
+                "Unclaimed retired copy target")
             for (origin in receipt.origins) {
-                rejectUnless(origin.targetId in documents && origin.targetId !in sourceIds &&
+                requireUuid(origin.targetId)
+                val present = origin.targetId in documents
+                val wasRetired = origin.targetId in retired
+                rejectUnless(present != wasRetired && origin.targetId !in sourceIds &&
                     targetIds.add(origin.targetId), "Missing, reused or self-referencing copy target")
             }
         }
@@ -381,6 +407,7 @@ internal object PortableBackupArchive {
         DataOutputStream(this).use { d ->
             d.writeInt(MAGIC)
             val format = when {
+                cut.copyOperations.any { it.retiredTargetIds.isNotEmpty() } -> RETIRED_COPY_TARGET_FORMAT
                 cut.organizationTrash.isNotEmpty() -> ORGANIZATION_TRASH_FORMAT
                 cut.trashEntries.isNotEmpty() -> PHOTO_TRASH_FORMAT
                 cut.copyOperations.isNotEmpty() -> COPY_PROVENANCE_FORMAT
@@ -410,12 +437,15 @@ internal object PortableBackupArchive {
             }
             if (format >= COPY_PROVENANCE_FORMAT) {
                 d.writeInt(cut.copyOperations.size)
-                for ((intent, receipt) in cut.copyOperations) {
+                for ((intent, receipt, retired) in cut.copyOperations) {
                     val encoded = OrganizationPhotoCopyIntentCodec.encode(intent)
                     d.writeInt(encoded.size)
                     d.write(encoded)
                     d.writeUTF(receipt.fingerprint)
-                    for (origin in receipt.origins) d.writeUTF(origin.targetId)
+                    for (origin in receipt.origins) {
+                        d.writeUTF(origin.targetId)
+                        if (format >= RETIRED_COPY_TARGET_FORMAT) d.writeByte(if (origin.targetId in retired) 1 else 0)
+                    }
                 }
             }
             if (format >= PHOTO_TRASH_FORMAT) {
@@ -440,10 +470,15 @@ internal object PortableBackupArchive {
         }
     }.toByteArray().also { rejectUnless(it.size <= MAX_MANIFEST_BYTES, "Manifest size limit") }
 
-    private fun decode(bytes: ByteArray, allowOrganizationTrash: Boolean): BackupCut = DataInputStream(ByteArrayInputStream(bytes)).use { d ->
+    private fun decode(bytes: ByteArray, allowOrganizationTrash: Boolean, allowRetiredCopyTargets: Boolean): BackupCut =
+        DataInputStream(ByteArrayInputStream(bytes)).use { d ->
         rejectUnless(d.readInt() == MAGIC, "Unsupported backup format")
         val format = d.readInt()
-        val maximum = if (allowOrganizationTrash) ORGANIZATION_TRASH_FORMAT else PHOTO_TRASH_FORMAT
+        val maximum = when {
+            allowRetiredCopyTargets -> RETIRED_COPY_TARGET_FORMAT
+            allowOrganizationTrash -> ORGANIZATION_TRASH_FORMAT
+            else -> PHOTO_TRASH_FORMAT
+        }
         rejectUnless(format in LEGACY_FORMAT..maximum && d.readInt() == MEASUREMENT_ENCODING,
             "Unsupported backup format")
         val backupId = d.readUTF()
@@ -481,22 +516,34 @@ internal object PortableBackupArchive {
             BackupDocument(head, placement, rows)
         }
         val operations = if (format == LEGACY_FORMAT) emptyList() else {
-            val n = d.count(documents.size).also {
+            val maxTargets = documents.size + if (format >= RETIRED_COPY_TARGET_FORMAT) MAX_RETIRED_COPY_TARGETS else 0
+            val n = d.count(maxTargets).also {
                 rejectUnless(format >= PHOTO_TRASH_FORMAT || it > 0, "Empty copy operation metadata")
             }
             var origins = 0
+            var retiredTargets = 0
             List(n) {
                 val size = d.count(MAX_COPY_INTENT_BYTES)
                 val encoded = d.readNBytes(size)
                 rejectUnless(encoded.size == size, "Truncated copy operation")
                 val intent = OrganizationPhotoCopyIntentCodec.decode(encoded)
                 origins += intent.sources.size
-                rejectUnless(origins <= documents.size, "Copy target count limit")
+                rejectUnless(origins <= maxTargets, "Copy target count limit")
                 val fingerprint = d.readUTF()
+                val retired = hashSetOf<String>()
                 val mapping = intent.sources.map { pin ->
-                    PhotoCopyOrigin(d.readUTF(), pin.head.documentId, checkNotNull(pin.head.revisionId))
+                    val target = d.readUTF()
+                    if (format >= RETIRED_COPY_TARGET_FORMAT) {
+                        val state = d.readUnsignedByte()
+                        rejectUnless(state in 0..1, "Invalid copy target state")
+                        if (state == 1) rejectUnless(++retiredTargets <= MAX_RETIRED_COPY_TARGETS && retired.add(target),
+                            "Repeated or excessive retired copy target")
+                    }
+                    PhotoCopyOrigin(target, pin.head.documentId, checkNotNull(pin.head.revisionId))
                 }
-                BackupCopyOperation(intent, PhotoCopyReceipt(intent.operationId, fingerprint, intent.destination, mapping))
+                BackupCopyOperation(intent, PhotoCopyReceipt(intent.operationId, fingerprint, intent.destination, mapping), retired)
+            }.also {
+                rejectUnless(format != RETIRED_COPY_TARGET_FORMAT || retiredTargets > 0, "Empty copy retirement metadata")
             }
         }
         val trash = if (format < PHOTO_TRASH_FORMAT) emptyList() else {
@@ -514,7 +561,9 @@ internal object PortableBackupArchive {
             }
         }
         val organizationTrash = if (format < ORGANIZATION_TRASH_FORMAT) emptyList() else {
-            val n = d.count(nodes.size).also { rejectUnless(it > 0, "Empty organization trash metadata") }
+            val n = d.count(nodes.size).also {
+                rejectUnless(format != ORGANIZATION_TRASH_FORMAT || it > 0, "Empty organization trash metadata")
+            }
             List(n) { OrganizationTrashMarker(d.readUTF(), d.readUTF(), d.readUTF(), d.readLong()) }
         }
         rejectUnless(d.read() == -1, "Unexpected manifest bytes")

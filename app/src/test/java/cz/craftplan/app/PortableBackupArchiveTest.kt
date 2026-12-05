@@ -446,6 +446,99 @@ class PortableBackupArchiveTest {
     }
 
     @Test
+    fun retiredCopyTargetsRoundTripWithUnchangedReceiptsAndNoRetiredMedia() {
+        val original = cut()
+        val destination = original.nodes.single { it.kind == OrganizationKind.FOLDER }
+        val plan = planOrganizationPhotoCopy(original.documents, destination)
+        val links = plan.photos.map { row ->
+            PhotoCopyOrigin(row.target.head.documentId, row.source.head.documentId,
+                checkNotNull(row.source.head.revisionId))
+        }.sortedBy { it.sourceId }
+        val receipt = PhotoCopyReceipt(plan.intent.operationId, sha256(sample), destination.id, links)
+        val operation = BackupCopyOperation(plan.intent, receipt)
+        for (retired in listOf(setOf(links.first().targetId), links.mapTo(hashSetOf()) { it.targetId })) {
+            val surviving = plan.photos.map { it.target }.filterNot { it.head.documentId in retired }
+            val source = original.copy(documents = surviving,
+                copyOperations = listOf(operation.copy(retiredTargetIds = retired)))
+            val file = folder.newFile()
+            PortableBackupArchive.writeRetiredCopyTargetCandidate(file, source) { photo ->
+                assertFalse(photo.id.documentId in retired)
+                sample
+            }
+            assertEquals(5, formatVersion(file))
+            val restored = PortableBackupArchive.readRetiredCopyTargetCandidate(file)
+            assertEquals(source.copyOperations, restored.copyOperations)
+            assertEquals(surviving.map { it.head }, restored.documents.map { it.head })
+            assertEquals(surviving.map { it.nodeId }, restored.documents.map { it.nodeId })
+            restored.documents.zip(surviving).forEach { (a, b) ->
+                a.revisions.zip(b.revisions).forEach { (l, r) -> assertArrayEquals(r.snapshot, l.snapshot) }
+            }
+            assertThrows(InvalidPortableBackup::class.java) { PortableBackupArchive.read(file) }
+            assertThrows(InvalidPortableBackup::class.java) { PortableBackupArchive.readOrganizationTrashCandidate(file) }
+            assertEquals(UnsupportedBackupCopyReason.COPY_PROVENANCE,
+                assertThrows(UnsupportedBackupCopy::class.java) { planPortableBackupCopy(restored) }.reason)
+            assertThrows(InvalidPortableBackup::class.java) {
+                PortableBackupArchive.writeOrganizationTrashCandidate(folder.newFile(), source) { sample }
+            }
+        }
+        val full = original.copy(documents = plan.photos.map { it.target }, copyOperations = listOf(operation))
+        val legacy = folder.newFile()
+        PortableBackupArchive.writeOrganizationTrashCandidate(legacy, full) { sample }
+        assertEquals(2, formatVersion(legacy))
+        assertEquals(full.copyOperations, PortableBackupArchive.readRetiredCopyTargetCandidate(legacy).copyOperations)
+    }
+
+    @Test
+    fun invalidCopyTargetRetirementCannotHideCorruptionOrStageMedia() {
+        val original = cut()
+        val destination = original.nodes.single { it.kind == OrganizationKind.FOLDER }
+        val plan = planOrganizationPhotoCopy(original.documents.take(1), destination)
+        val item = plan.photos.single()
+        val target = item.target.head.documentId
+        val origin = PhotoCopyOrigin(target, item.source.head.documentId, checkNotNull(item.source.head.revisionId))
+        val receipt = PhotoCopyReceipt(plan.intent.operationId, sha256(sample), destination.id, listOf(origin))
+        val operation = BackupCopyOperation(plan.intent, receipt, setOf(target))
+        val retired = original.copy(copyOperations = listOf(operation))
+        val badCuts = listOf(
+            retired.copy(copyOperations = listOf(operation.copy(retiredTargetIds = emptySet()))),
+            retired.copy(copyOperations = listOf(operation.copy(retiredTargetIds = setOf(id())))),
+            retired.copy(documents = retired.documents + item.target),
+        )
+        for (bad in badCuts) {
+            val f = folder.newFile()
+            assertThrows(InvalidPortableBackup::class.java) {
+                PortableBackupArchive.writeRetiredCopyTargetCandidate(f, bad) { error("must not access media") }
+            }
+            assertEquals(0L, f.length())
+        }
+        val file = folder.newFile()
+        PortableBackupArchive.writeRetiredCopyTargetCandidate(file, retired) { sample }
+        val originalBytes = ZipFile(file).use { zip ->
+            zip.getInputStream(zip.getEntry("craftplan-backup.bin")).use { it.readBytes() }
+        }
+        val needle = target.toByteArray(Charsets.UTF_8)
+        val hit = (0..originalBytes.size - needle.size).single { i ->
+            needle.indices.all { j -> originalBytes[i + j] == needle[j] }
+        } + needle.size
+        assertEquals(1, originalBytes[hit].toInt())
+        for (state in listOf(0, 2)) {
+            val changed = originalBytes.copyOf().apply { this[hit] = state.toByte() }
+            val forged = rezip(file) { name, bytes ->
+                when (name) {
+                    "craftplan-backup.bin" -> changed
+                    "craftplan-backup.sha256" -> sha256(changed).toByteArray(Charsets.US_ASCII)
+                    else -> bytes
+                }
+            }
+            var staged = false
+            assertThrows(InvalidPortableBackup::class.java) {
+                PortableBackupArchive.readRetiredCopyTargetCandidate(forged) { _, _ -> staged = true }
+            }
+            assertFalse(staged)
+        }
+    }
+
+    @Test
     fun consumesLegacyArchiveAndRoundTripsCompletedCopyProvenanceOnlyInVersionTwo() {
         val original = cut()
         val legacy = folder.newFile()

@@ -4,6 +4,12 @@
 
 **[Mapa závazků a dalších kroků M2–M5](docs/CRAFTPLAN_MAPA_ZAVAZKU.md)** propojuje hlavní plán, katalog požadavků, schválené UX a skutečné ověření. Je to rozcestník, nikoli nový rozsah vývoje.
 
+### M2: ověřený prototyp ZIP evidence vyřazených cílových kopií
+
+**PASS 5. 12. 2026: 88/88 cílených JVM, nezávislá statická kontrola bez blokujícího nálezu v samotném kodeku.** Izolovaný manifest v5 ukládá u každého původního cíle dokončené kopírovací operace přesný stav. Při smazání jedné i všech kopií zůstává původní doklad stejný; archiv neobsahuje jejich média a přeživší dokumenty zachovají přesný obsah, revize a umístění. Chybějící nedoložený cíl, současně živý a označený cíl, nepřiřazený příznak a neznámý stav se odmítnou před prací s fotografiemi. Staré verze v1–v4 se čtou stejně a pro zálohu bez vyřazených cílů se dál zapisuje dosavadní formát. Návrh nemění stávající limity ZIP a nepřenáší žádné místní oprávnění k mazání.
+
+**Pouze kodek.** Běžný čtenář a současné napojení na Room v5 odmítají; zatím není možné smazat cílovou kopii a její zakázku touto cestou. Další krok je uložit stav historické identity společně s původním dokladem v Room, bez jakéhokoli importu místního oprávnění k fyzickému smazání; teprve poté test exportu, čisté obnovy, opakování a výmazu v testovací aplikaci. ROZ-44 obsazený cíl zůstává přísně odmítnutý, pokud obsahuje takovou historii. **NOT RUN:** Android a testovací APK se v tomto kroku neměnily.
+
 ### M2: bezpečné ruční smazání historického zdroje při zachování samostatných kopií
 
 **PASS 5. 12. 2026: 86 cílených JVM bez chyb, selhání či přeskočení; 4/4 zkoušky na SM-X936B (4,566 s).** Nový scénář v oddělené Room ověřil odmítnutí chybějící cílové kopie před potvrzením. Po potvrzení a znovuotevření databáze odstranění zdrojového souboru odmítlo jak nahrazený cílový soubor se shodnými bajty, tak poškození souboru původního. Po návratu původního neporušeného cíle Koš dokončil pouze potvrzené odstranění zdrojové fotky. Samostatná kopie, její aktuální kóty a vazby zůstaly přesné i po vytvoření nové zálohy a obnově do čisté Room databáze. Opakování potvrzené kopírovací operace nezaložilo druhou kopii. JVM navíc odmítlo záměnu majitele revize a pokus zahrnout samotnou cílovou kopii.
