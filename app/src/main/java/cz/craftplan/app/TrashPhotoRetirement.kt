@@ -20,7 +20,7 @@ internal data class TrashRetirementWorkspace(@PrimaryKey val slot: Int, val work
 
 /** Atomic evidence of catalog retirement only. Files are not removed here.
  * No normal app caller is given the QA capability. */
-@Entity(tableName = "trash_photo_retirement")
+@Entity(tableName = "trash_photo_retirement", indices = [androidx.room3.Index("batchOperation")])
 internal data class TrashPhotoRetirementReceipt(
     @PrimaryKey val operationId: String,
     val workspaceId: String,
@@ -33,6 +33,7 @@ internal data class TrashPhotoRetirementReceipt(
     val cleanupName: String? = null,
     val cleanupFileKey: String? = null,
     val cleanupPhase: Int? = null,
+    val batchOperation: String? = null,
 ) {
     fun mediaProof(): PortableBackupRestoreJournal.Media {
         val name = cleanupName ?: throw TrashPhotoRetirementConflict()
@@ -51,6 +52,8 @@ private val TRASH_MEDIA_NAME = Regex(
 internal const val TRASH_MEDIA_PENDING = 0
 internal const val TRASH_MEDIA_ARMED = 1
 internal const val TRASH_MEDIA_COMPLETE = 2
+// Batch members may only be advanced by the future batch cleanup protocol.
+internal const val TRASH_MEDIA_BATCH_DEFERRED = 3
 
 @Dao
 internal interface TrashPhotoRetirementDao {
@@ -84,6 +87,24 @@ internal interface TrashPhotoRetirementDao {
 
     @Insert
     suspend fun record(receipt: TrashPhotoRetirementReceipt)
+
+    @Query("SELECT * FROM trash_group_retirement WHERE operationId = :operation")
+    suspend fun groupReceipt(operation: String): TrashGroupRetirementReceipt?
+
+    @Query("SELECT * FROM trash_photo_retirement WHERE batchOperation = :operation ORDER BY documentId")
+    suspend fun groupPhotos(operation: String): List<TrashPhotoRetirementReceipt>
+
+    @Query("SELECT * FROM trash_node_retirement WHERE operationId = :operation ORDER BY nodeId")
+    suspend fun groupNodes(operation: String): List<TrashNodeRetirement>
+
+    @Insert
+    suspend fun recordGroup(receipt: TrashGroupRetirementReceipt)
+
+    @Insert
+    suspend fun retireNode(node: TrashNodeRetirement)
+
+    @Query("DELETE FROM organization_node WHERE id = :id AND parentId IS :parentId")
+    suspend fun deleteRetiredNode(id: String, parentId: String?): Int
 }
 
 internal data class BackupCutDaos(

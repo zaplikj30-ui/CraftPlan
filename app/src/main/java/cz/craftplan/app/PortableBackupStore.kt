@@ -235,7 +235,9 @@ internal class PortableBackupStore(
         return archiveAccess.tryMaintenance {
             val prepared = room.writeTrashRetirement(directory) { (records, cutDaos) ->
                 verifyQaRetirementJournalsAreClear()
-                if (records.receipt(operation.toString()) != null) throw TrashPhotoRetirementConflict()
+                if (records.receipt(operation.toString()) != null || records.groupReceipt(operation.toString()) != null) {
+                    throw TrashPhotoRetirementConflict()
+                }
                 val scope = currentQaPhotoScope(entry, cutDaos)
                 val workspace = records.workspace() ?: TrashRetirementWorkspace(0, UUID.randomUUID().toString())
                     .also { records.insertWorkspace(it) }
@@ -262,9 +264,11 @@ internal class PortableBackupStore(
                     verifyQaRetirementJournalsAreClear()
                     val workspace = records.workspace() ?: throw TrashPhotoRetirementConflict()
                     if (workspace.workspaceId != prepared.workspaceId) throw TrashPhotoRetirementConflict()
+                    if (records.groupReceipt(operation) != null) throw TrashPhotoRetirementConflict()
                     val prior = records.receipt(operation)
                     if (prior != null) {
-                        if (prior.workspaceId != prepared.workspaceId || prior.scopeSha256 != prepared.scopeSha256 ||
+                        if (prior.batchOperation != null || prior.workspaceId != prepared.workspaceId ||
+                            prior.scopeSha256 != prepared.scopeSha256 ||
                             prior.documentId != prepared.selected.photoId || prior.requestSha256 != requestSha256
                         ) throw TrashPhotoRetirementConflict()
                         return@writeTrashRetirement prior
@@ -297,6 +301,154 @@ internal class PortableBackupStore(
                 result
             } ?: throw TrashPhotoRetirementConflict()
         }
+    }
+
+    /** Isolated fixture only. Re-read inside the same writer used by commit;
+     * callers cannot turn a read-only UI preview into authority to delete. */
+    internal suspend fun prepareQaTrashGroupRetirement(
+        selection: TrashPurgeSelection, operation: UUID,
+    ): PreparedTrashGroupRetirement {
+        checkNotNull(trashRetirementQa).checkFixtureDirectory(directory)
+        val room = checkNotNull(transactions as? RoomDocumentTransactions)
+        val selected = selection.canonicalGroupSelection()
+        return archiveAccess.tryMaintenance {
+            val result = room.writeTrashRetirement(directory) { (records, cut) ->
+                val key = operation.toString()
+                if (records.groupReceipt(key) != null || records.receipt(key) != null) {
+                    throw TrashPhotoRetirementConflict()
+                }
+                val scope = currentQaGroupScope(selected, cut)
+                val space = records.workspace() ?: TrashRetirementWorkspace(0, UUID.randomUUID().toString())
+                    .also { records.insertWorkspace(it) }
+                PreparedTrashGroupRetirement(space.workspaceId, operation, scope.selection, scope.groupRetirementFingerprint())
+            }
+            syncDirectory(directory)
+            result
+        } ?: throw TrashPhotoRetirementConflict()
+    }
+
+    /** Catalog retirement and all per-member proofs use one Room commit;
+     * media remains intact and no operation from the regular app can invoke this. */
+    internal suspend fun commitQaTrashGroupRetirement(
+        prepared: PreparedTrashGroupRetirement,
+    ): TrashGroupRetirementReceipt {
+        val frozen = prepared.copy(selected = prepared.selected.canonicalGroupSelection())
+        val qa = checkNotNull(trashRetirementQa).also { it.checkFixtureDirectory(directory) }
+        val room = checkNotNull(transactions as? RoomDocumentTransactions)
+        val editorPermit = qa.editors.tryTrash() ?: throw TrashPhotoRetirementConflict()
+        return editorPermit.use {
+            archiveAccess.tryMaintenance {
+                val key = frozen.operationId.toString()
+                val fingerprint = frozen.requestFingerprint()
+                val result = room.writeTrashRetirement(directory) { (records, cut) ->
+                    requireQaGroupJournalsAbsent()
+                    if (records.workspace()?.workspaceId != frozen.workspaceId || records.receipt(key) != null) {
+                        throw TrashPhotoRetirementConflict()
+                    }
+                    val prior = records.groupReceipt(key)
+                    if (prior != null) {
+                        if (prior.workspaceId != frozen.workspaceId || prior.scopeSha256 != frozen.scopeSha256 ||
+                            prior.requestSha256 != fingerprint
+                        ) throw TrashPhotoRetirementConflict()
+                        records.requireQaGroupMemberProofs(prior)
+                        return@writeTrashRetirement prior
+                    }
+
+                    val scope = currentQaGroupScope(frozen.selected, cut)
+                    if (scope.groupRetirementFingerprint() != frozen.scopeSha256) throw TrashPhotoRetirementConflict()
+                    val nodeProofs = scope.nodes.map { TrashNodeRetirement(it.id, key) }
+                    val memberProofs = scope.documents.map { item ->
+                        currentCoroutineContext().ensureActive()
+                        val id = item.head.documentId
+                        val mediaId = item.media.mediaId.toString()
+                        if (records.hasRetiredIdentity(id, mediaId) || cut.copies.originExists(id) ||
+                            cut.copies.refersToSourcePhoto(id)
+                        ) throw TrashPhotoRetirementConflict()
+                        val name = item.media.mediaFileName()
+                        val file = File(directory, name)
+                        val proof = PortableBackupRestoreJournal.mediaForStage(name, item.media.size, file)
+                        requireExactQaTrashMedia(file, proof)
+                        TrashPhotoRetirementReceipt(UUID.randomUUID().toString(), frozen.workspaceId, frozen.scopeSha256,
+                            fingerprint, id, mediaId, item.media.sha256, item.media.size,
+                            name, proof.fileKey, TRASH_MEDIA_BATCH_DEFERRED, key).also { it.mediaProof() }
+                    }
+                    val selectedPhotoIds = scope.selection.photos.mapTo(hashSetOf()) { it.photoId }
+                    for (item in scope.documents) {
+                        currentCoroutineContext().ensureActive()
+                        val head = item.head
+                        val id = head.documentId
+                        if (id in selectedPhotoIds) {
+                            if (cut.photoTrash.clear(id) != 1) throw TrashPhotoRetirementConflict()
+                        } else if (item.placement == null || cut.organization.deletePlacement(id) != 1 ||
+                            cut.photoTrash.find(id) != null
+                        ) throw TrashPhotoRetirementConflict()
+                        if (records.retireTrashCatalogEntry(id) != 1 ||
+                            records.retireTrashRevisions(id, head.storageGeneration) != item.revisionDigests.size ||
+                            records.retireTrashHead(id, head.storageGeneration, checkNotNull(head.revisionId)) != 1
+                        ) throw TrashPhotoRetirementConflict()
+                    }
+                    for (marker in scope.selection.branches) {
+                        if (cut.organizationTrash.clear(marker.rootId, marker.token) != 1) {
+                            throw TrashPhotoRetirementConflict()
+                        }
+                    }
+                    for (node in scope.nodes.trashLeavesFirst()) {
+                        currentCoroutineContext().ensureActive()
+                        records.retireNode(TrashNodeRetirement(node.id, key))
+                        if (records.deleteRetiredNode(node.id, node.parentId) != 1) throw TrashPhotoRetirementConflict()
+                    }
+                    for (member in memberProofs) {
+                        if (member.operationId == key || records.groupReceipt(member.operationId) != null) {
+                            throw TrashPhotoRetirementConflict()
+                        }
+                        records.record(member)
+                    }
+                    TrashGroupRetirementReceipt(key, frozen.workspaceId, frozen.scopeSha256, fingerprint,
+                        nodeProofs.size, memberProofs.size, trashGroupMembersFingerprint(nodeProofs, memberProofs))
+                        .also { records.recordGroup(it) }
+                }
+                syncDirectory(directory)
+                room.readTrashRetirement {
+                    if (groupReceipt(key) != result) throw TrashPhotoRetirementConflict()
+                    requireQaGroupMemberProofs(result)
+                }
+                qa.afterDurableCommit()
+                result
+            } ?: throw TrashPhotoRetirementConflict()
+        }
+    }
+
+    private fun requireQaGroupJournalsAbsent() {
+        if (!PortableBackupRestoreJournal.definitelyAbsentForTrashPreview(publicationJournalDirectory)) {
+            throw TrashPhotoRetirementConflict()
+        }
+    }
+
+    private suspend fun DocumentDao.currentQaGroupScope(
+        selected: TrashPurgeSelection, cut: BackupCutDaos,
+    ): TrashPurgePreview.Scope {
+        requireQaGroupJournalsAbsent()
+        val snapshot = readConfirmedCut(allowOrganizationTrash = true, daos = cut)
+        val scope = previewTrashPurge(snapshot, selected,
+            TrashPurgeProtection(false, false, emptySet(), emptySet(), emptySet()))
+            as? TrashPurgePreview.Scope ?: throw TrashPhotoRetirementConflict()
+        val affected = scope.nodes.mapTo(hashSetOf()) { it.id }
+        if (affected.isNotEmpty() && cut.organization.pendingPlacements().any { it.nodeId in affected }) {
+            throw TrashPhotoRetirementConflict()
+        }
+        return scope
+    }
+
+    private suspend fun TrashPhotoRetirementDao.requireQaGroupMemberProofs(group: TrashGroupRetirementReceipt) {
+        val photos = groupPhotos(group.operationId)
+        val nodes = groupNodes(group.operationId)
+        if (nodes.size != group.nodeCount || photos.size != group.photoCount ||
+            trashGroupMembersFingerprint(nodes, photos) != group.membersSha256 || photos.any {
+                it.workspaceId != group.workspaceId || it.scopeSha256 != group.scopeSha256 ||
+                    it.requestSha256 != group.requestSha256 || it.cleanupPhase != TRASH_MEDIA_BATCH_DEFERRED
+            }
+        ) throw TrashPhotoRetirementConflict()
+        photos.forEach { it.mediaProof() }
     }
 
     /** QA fixture only. Persist permission to attempt unlink *after* verifying
@@ -372,7 +524,8 @@ internal class PortableBackupStore(
         verifyQaRetirementJournalsAreClear()
         val receipt = records.receipt(prepared.operationId.toString()) ?: throw TrashPhotoRetirementConflict()
         val id = prepared.selected.photoId
-        if (records.workspace()?.workspaceId != prepared.workspaceId || receipt.workspaceId != prepared.workspaceId ||
+        if (receipt.batchOperation != null || records.workspace()?.workspaceId != prepared.workspaceId ||
+            receipt.workspaceId != prepared.workspaceId ||
             receipt.scopeSha256 != prepared.scopeSha256 || receipt.requestSha256 != prepared.requestFingerprint() ||
             receipt.documentId != id || head(id) != null || hasRevisions(id) || cut.photos.exists(id) ||
             cut.organization.placement(id) != null || cut.photoTrash.find(id) != null ||
@@ -573,6 +726,7 @@ internal class PortableBackupStore(
                     while (queue.isNotEmpty()) {
                         context.ensureActive()
                         val node = queue.removeFirst()
+                        if (organizationDao.isRetiredNode(node.id)) throw BackupCopyTargetChanged()
                         organizationDao.insertNode(node)
                         queue.addAll(children[node.id].orEmpty())
                     }

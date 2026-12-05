@@ -228,7 +228,7 @@ class StorageRuntimeQaTest {
             db.useWriterConnection { writer ->
                 writer.usePrepared("PRAGMA user_version") {
                     assertTrue(it.step())
-                    assertEquals(10L, it.getLong(0))
+                    assertEquals(11L, it.getLong(0))
                 }
             }
         }
@@ -446,7 +446,7 @@ class StorageRuntimeQaTest {
             db.useWriterConnection { writer ->
                 writer.usePrepared("PRAGMA user_version") {
                     assertTrue(it.step())
-                    assertEquals(10L, it.getLong(0))
+                    assertEquals(11L, it.getLong(0))
                 }
                 writer.usePrepared("PRAGMA foreign_key_check") { assertFalse(it.step()) }
             }
@@ -909,7 +909,7 @@ class StorageRuntimeQaTest {
             db.useWriterConnection { writer ->
                 writer.usePrepared("PRAGMA user_version") {
                     assertTrue(it.step())
-                    assertEquals(10L, it.getLong(0))
+                    assertEquals(11L, it.getLong(0))
                 }
                 writer.usePrepared("PRAGMA foreign_key_check") { assertFalse(it.step()) }
             }
@@ -1098,7 +1098,7 @@ class StorageRuntimeQaTest {
                 db.useWriterConnection { writer ->
                     writer.usePrepared("PRAGMA user_version") {
                         assertTrue(it.step())
-                        assertEquals(10L, it.getLong(0))
+                        assertEquals(11L, it.getLong(0))
                     }
                     writer.usePrepared("PRAGMA foreign_key_check") { assertFalse(it.step()) }
                 }
@@ -1342,6 +1342,158 @@ class StorageRuntimeQaTest {
                 assertTrue(runCatching { store.commitQaTrashPhotoRetirement(prepared.copy(scopeSha256 = "0".repeat(64))) }
                     .exceptionOrNull() is TrashPhotoRetirementConflict)
                 assertTrue(runCatching { store.commitQaTrashPhotoRetirement(prepared.copy(workspaceId = UUID.randomUUID().toString())) }
+                    .exceptionOrNull() is TrashPhotoRetirementConflict)
+            }
+        }
+
+    @Test
+    fun isolatedMixedTrashRetirementIsAtomicAcrossRollbackAndReopen() =
+        isolated(allowIsolatedM2Tablet = true) {
+            val childPhoto = PhotoId(UUID.randomUUID().toString())
+            val original = seedV2Photo(childPhoto, schemaVersion = 10)
+            lateinit var standalone: PhotoId
+            lateinit var separatelyTrashed: PhotoId
+            lateinit var live: PhotoId
+            lateinit var job: OrganizationNode
+            lateinit var folder: OrganizationNode
+            lateinit var activeJob: OrganizationNode
+            lateinit var branch: OrganizationTrashMarker
+            lateinit var independentMarker: PhotoTrashEntry
+            lateinit var prepared: PreparedTrashGroupRetirement
+            lateinit var files: Map<PhotoId, File>
+            val operation = UUID.randomUUID()
+            withDatabase { db ->
+                val (organization, imports) = organizedImports(db, guardTreeTrash = true)
+                val tree = OrganizationTreeTrashStore(RoomDocumentTransactions(db), db.organization(),
+                    db.organizationTreeTrash(), db.photoCopies(), db.photoTrash(),
+                    { !imports.hasBackupDrafts() }, { syncPrivateDirectory(backupDirectoryForTest()) })
+                val (customer, first) = organization.createJobWithCustomer(UUID.randomUUID().toString(),
+                    listOf("Cvičný", "", ""), UUID.randomUUID().toString(), "Cvičná zakázka", "", "")
+                job = first
+                folder = organization.create(UUID.randomUUID().toString(), OrganizationKind.FOLDER,
+                    job.id, "Cvičná složka", "", "")
+                activeJob = organization.create(UUID.randomUUID().toString(), OrganizationKind.JOB,
+                    customer.id, "Ponechat", "", "")
+                organization.moveConfirmedPhotos(mapOf(childPhoto to null), folder.id)
+                suspend fun photo(node: String?): PhotoId {
+                    val stage = imports.receiveInto(photoBytes.inputStream(), null, PhotoQuality.FULL, node)
+                    imports.confirm(stage, StoredPhoto.synthetic.copy(id = stage.photoId, mediaId = UUID.randomUUID()))
+                    return stage.photoId
+                }
+                standalone = photo(null)
+                separatelyTrashed = photo(folder.id)
+                live = photo(activeJob.id)
+                files = listOf(childPhoto, standalone, separatelyTrashed, live).associateWith { id ->
+                    val catalog = checkNotNull(db.photoImports().find(id.name))
+                    mediaFile(SnapshotCodec.decode(catalog.metadata).photo)
+                }
+                val trash = trashStore(db, guardTreeTrash = true)
+                trash.trash(mapOf(separatelyTrashed to PhotoTrashLocation(folder.id)), UUID.randomUUID(), 1)
+                independentMarker = checkNotNull(db.photoTrash().find(separatelyTrashed.name))
+                trash.trash(mapOf(standalone to PhotoTrashLocation(null)), UUID.randomUUID(), 2)
+                val selected = checkNotNull(db.photoTrash().find(standalone.name))
+                branch = tree.put(job, UUID.randomUUID(), 3)
+                val selection = TrashPurgeSelection(listOf(selected), listOf(branch))
+                val editors = TrashEditorAccess()
+                val store = backupStore(db, imports, retirementQa = TrashPhotoRetirementQa.forFixture(context,
+                    editors, afterDurableCommit = { throw IOException("qa lost group acknowledgement") }))
+                val stale = store.prepareQaTrashGroupRetirement(selection, UUID.randomUUID())
+                tree.restore(branch)
+                assertTrue(runCatching { store.commitQaTrashGroupRetirement(stale) }
+                    .exceptionOrNull() is TrashPhotoRetirementConflict)
+                assertEquals(original.snapshot, imports.open(childPhoto).snapshot)
+                assertNull(db.trashPhotoRetirement().groupReceipt(stale.operationId.toString()))
+                branch = tree.put(job, UUID.randomUUID(), 4)
+                prepared = store.prepareQaTrashGroupRetirement(selection.copy(branches = listOf(branch)), operation)
+                editors.openEditor().use {
+                    assertTrue(runCatching { store.commitQaTrashGroupRetirement(prepared) }
+                        .exceptionOrNull() is TrashPhotoRetirementConflict)
+                }
+                db.command("""
+                    CREATE TRIGGER reject_trash_group BEFORE INSERT ON trash_group_retirement
+                    BEGIN SELECT RAISE(ABORT, 'qa rejects group receipt'); END
+                """.trimIndent())
+                assertTrue(generateSequence(runCatching { store.commitQaTrashGroupRetirement(prepared) }
+                    .exceptionOrNull()) { it.cause }.any { it.message.orEmpty().contains("qa rejects group receipt") })
+                assertEquals(branch, db.organizationTreeTrash().marker(job.id))
+                assertEquals(folder, db.organization().node(folder.id))
+                assertEquals(folder.id, db.organization().placement(childPhoto.name))
+                assertEquals(selected, db.photoTrash().find(standalone.name))
+                assertTrue(db.photoImports().exists(childPhoto.name))
+                assertEquals(1L, db.documents().revisionCount(childPhoto.name))
+                assertTrue(db.trashPhotoRetirement().groupPhotos(operation.toString()).isEmpty())
+                assertTrue(db.trashPhotoRetirement().groupNodes(operation.toString()).isEmpty())
+                files.values.forEach { assertArrayEquals(photoBytes, it.readBytes()) }
+                db.command("DROP TRIGGER reject_trash_group")
+                assertEquals("qa lost group acknowledgement",
+                    runCatching { store.commitQaTrashGroupRetirement(prepared) }.exceptionOrNull()?.message)
+            }
+            withDatabase { db ->
+                val (organization, imports) = organizedImports(db, guardTreeTrash = true)
+                val store = backupStore(db, imports,
+                    retirementQa = TrashPhotoRetirementQa.forFixture(context, TrashEditorAccess()))
+                val receipt = store.commitQaTrashGroupRetirement(prepared)
+                assertEquals(receipt, db.trashPhotoRetirement().groupReceipt(operation.toString()))
+                assertEquals(2, receipt.nodeCount)
+                assertEquals(2, receipt.photoCount)
+                assertNull(db.organizationTreeTrash().marker(job.id))
+                assertNull(db.organization().node(job.id))
+                assertNull(db.organization().node(folder.id))
+                val proofs = db.trashPhotoRetirement().groupPhotos(operation.toString())
+                assertEquals(setOf(childPhoto.name, standalone.name), proofs.map { it.documentId }.toSet())
+                for (id in listOf(childPhoto, standalone)) {
+                    assertNull(db.documents().head(id.name))
+                    assertEquals(0L, db.documents().revisionCount(id.name))
+                    assertFalse(db.photoImports().exists(id.name))
+                    assertNull(db.photoTrash().find(id.name))
+                    assertNull(db.organization().placement(id.name))
+                    val proof = proofs.single { it.documentId == id.name }
+                    assertEquals(files.getValue(id).name, proof.cleanupName)
+                    assertEquals(TRASH_MEDIA_BATCH_DEFERRED, proof.cleanupPhase)
+                }
+                assertEquals(independentMarker, db.photoTrash().find(separatelyTrashed.name))
+                assertEquals(activeJob.id, organization.placement(live))
+                assertArrayEquals(photoBytes, imports.open(live).photoBytes)
+                assertTrue(runCatching {
+                    organization.create(folder.id, OrganizationKind.FOLDER, activeJob.id, "Nepoužít znovu", "", "")
+                }.exceptionOrNull() is OrganizationTreeTrashConflict)
+                assertTrue(runCatching {
+                    store.commitQaTrashGroupRetirement(prepared.copy(selected = prepared.selected.copy(photos = emptyList())))
+                }.exceptionOrNull() is TrashPhotoRetirementConflict)
+                trashStore(db, guardTreeTrash = true).restore(listOf(independentMarker))
+                assertTrue(checkNotNull(db.photoTrash().find(separatelyTrashed.name)).restoredToRecovery)
+                files.values.forEach { assertArrayEquals(photoBytes, it.readBytes()) }
+            }
+        }
+
+    @Test
+    fun isolatedEmptyFolderRetirementHasDurableProofWithoutPhotoRows() =
+        isolated(allowIsolatedM2Tablet = true) {
+            withDatabase { db ->
+                val (organization, imports) = organizedImports(db, guardTreeTrash = true)
+                val (_, job) = organization.createJobWithCustomer(UUID.randomUUID().toString(),
+                    listOf("Cvičný", "", ""), UUID.randomUUID().toString(), "Cvičná zakázka", "", "")
+                val folder = organization.create(UUID.randomUUID().toString(), OrganizationKind.FOLDER,
+                    job.id, "Prázdná", "", "")
+                val tree = OrganizationTreeTrashStore(RoomDocumentTransactions(db), db.organization(),
+                    db.organizationTreeTrash(), db.photoCopies(), db.photoTrash(),
+                    { !imports.hasBackupDrafts() }, { syncPrivateDirectory(backupDirectoryForTest()) })
+                val marker = tree.put(folder, UUID.randomUUID(), 1)
+                val store = backupStore(db, imports,
+                    retirementQa = TrashPhotoRetirementQa.forFixture(context, TrashEditorAccess()))
+                val prepared = store.prepareQaTrashGroupRetirement(
+                    TrashPurgeSelection(emptyList(), listOf(marker)), UUID.randomUUID())
+                val first = store.commitQaTrashGroupRetirement(prepared)
+                assertEquals(0, first.photoCount)
+                assertEquals(1, first.nodeCount)
+                assertEquals(first, store.commitQaTrashGroupRetirement(prepared))
+                assertEquals(listOf(TrashNodeRetirement(folder.id, first.operationId)),
+                    db.trashPhotoRetirement().groupNodes(first.operationId))
+                assertEquals(job, db.organization().node(job.id))
+                assertNull(db.organization().node(folder.id))
+                // Same count and a valid-looking replacement ID are not proof.
+                db.command("UPDATE trash_node_retirement SET nodeId = '${UUID.randomUUID()}'")
+                assertTrue(runCatching { store.commitQaTrashGroupRetirement(prepared) }
                     .exceptionOrNull() is TrashPhotoRetirementConflict)
             }
         }
@@ -3196,7 +3348,7 @@ class StorageRuntimeQaTest {
         }
 
         fun seedV2Photo(id: PhotoId, schemaVersion: Int = 2): DocumentSave {
-            require(schemaVersion in 2..6)
+            require(schemaVersion in 2..6 || schemaVersion == 10)
             val document = StoredPhoto.synthetic.copy(id = id, mediaId = UUID.randomUUID())
             PrivatePhotoStore(directory, ::syncPrivateDirectory, photo = document) { photoBytes }.prepareForNewRevision()
             val oldSnapshot = snapshot("1/3 in").let {

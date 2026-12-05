@@ -54,6 +54,9 @@ internal interface OrganizationDao {
     @Query("SELECT * FROM organization_node WHERE id = :id")
     suspend fun node(id: String): OrganizationNode?
 
+    @Query("SELECT EXISTS(SELECT 1 FROM trash_node_retirement WHERE nodeId = :id)")
+    suspend fun isRetiredNode(id: String): Boolean
+
     @Insert
     suspend fun insertNode(node: OrganizationNode)
 
@@ -132,6 +135,7 @@ internal class OrganizationStore(
         val node = OrganizationNode(id, parentId, kind.code,
             name.trim().takeIf(String::isNotEmpty), address.trim().takeIf(String::isNotEmpty),
             note.trim().takeIf(String::isNotEmpty), existing?.createdAt ?: System.currentTimeMillis())
+        if (dao.isRetiredNode(id)) throw OrganizationTreeTrashConflict()
         if (existing == null) dao.insertNode(node) else check(existing == node)
         return node
     }

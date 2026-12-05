@@ -4,6 +4,14 @@
 
 **[Mapa závazků a dalších kroků M2–M5](docs/CRAFTPLAN_MAPA_ZAVAZKU.md)** propojuje hlavní plán, katalog požadavků, schválené UX a skutečné ověření. Je to rozcestník, nikoli nový rozsah vývoje.
 
+### M2: atomické vyřazení smíšené dávky z katalogu Koše (jen izolované QA)
+
+**PASS 5. 12. 2026: 83 cílených JVM testů bez chyb, selhání či přeskočení; 5/5 zkoušek na fyzickém SM-X936B (7,48 s).** Po migraci Room 10→11 ověřena společná cvičná zakázka se složkou a fotografií spolu se samostatnou fotografií. Zastaralá značka i otevřený editor zablokovaly akci. Vynucená chyba při zápisu potvrzení vrátila celý výmaz katalogu včetně revizí, značek Koše i přidělení. Po simulované ztrátě potvrzení a znovuotevření Room vrátilo opakování stejný doklad. Zvlášť vyhozená fotografie zůstala v Koši a po obnovení byla dohledatelná v Obnovené z koše. Aktivní zakázka a všechny obrazové soubory zůstaly beze změny. Prošla i prázdná složka a odmítnutí dokladu s podvrženou identitou při nezměněném počtu členů.
+
+V jediné transakci se znovu ověří úplný výběr a kontext, vazby a všechny potvrzené revize. Doklad váže přesné identity a místní důkazy souborů; zapisuje jej stejná Room jako vyřazení. ID vyřazených složek jsou v tomto testovacím katalogu chráněná před opětovným použitím. Cílená nezávislá statická kontrola ověřila opravené zmrazení výběru a vazbu dokladu na konkrétní členy.
+
+QA APK `14d82c011dfcd6f891c3ff246f158c0b01c0ba4eab7772399802481fe2f69f8c`, runner `4325544b195a687b15809551395b55ef5286c5113c63761b5dac552383ce0ab4`. Běžný APK beze změny. **NOT RUN:** fyzický úklid smíšené dávky a jeho obnova po přerušení, uživatelské potvrzení a produkční aktivace. Aktuální uživatelské rozhraní zůstává u náhledu; automatický úklid se nezapíná.
+
 ### M2: smíšený výběr a náhled výmazu ve společném Koši (jen izolované QA)
 
 **PASS 5. 12. 2026: 64 cílených JVM testů bez chyb, selhání nebo přeskočení; 3/3 fyzické zkoušky na SM-X936B (7,409 s).** V dotykovém scénáři uživatel označil cvičnou zakázku a samostatnou fotografii; QA náhled správně ukázal jednu zakázku a dvě fotografie včetně obsahu zakázky. Po návratu obě označení zůstala. Hromadná obnova fotografií vrátila samostatnou fotku, zatímco označená zakázka zůstala v Koši. Samostatnou volbou se následně bezpečně vrátila i první zakázka, s původní fotkou a kótou `597 mm`; druhá zakázka zůstala v Koši. Testy pokryly také souběh otevřeného editoru, uzamčení při záloze a obnovu s Košem i jeho výslovným vynecháním.
