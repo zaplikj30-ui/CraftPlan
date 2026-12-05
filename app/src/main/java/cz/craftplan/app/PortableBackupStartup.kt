@@ -37,13 +37,19 @@ internal fun Context.isolatedM2BackupCandidateQaEnabled(): Boolean =
 internal fun Context.isolatedM2BackupRecoveryOnlyQaEnabled(): Boolean =
     isolatedM2BackupCandidateQaEnabled() && BuildConfig.ENABLE_M2_BACKUP_RECOVERY_ONLY_QA
 
+/** Unsigned ordinary-identity candidate prepared for an isolated upgrade rehearsal.
+ * Result review must not activate any test-only backup writers or Trash tools. */
+internal fun Context.internalM2RecoveryEnabled(): Boolean =
+    BuildConfig.ENABLE_M2_INTERNAL_RECOVERY && !BuildConfig.DEBUG && !BuildConfig.ENABLE_STRESS_TOOLS &&
+        packageName == "cz.craftplan.app"
+
 // Reconciliation protects any writer that can see the same files, independently of
 // which backup features are visible in this build's menus.
 internal fun Context.backupStartupProtectionEnabled(): Boolean =
-    portableBackupTrialEnabled() || isolatedM2StartupQaEnabled()
+    portableBackupTrialEnabled() || isolatedM2StartupQaEnabled() || internalM2RecoveryEnabled()
 
 internal fun Context.backupSingleWritableWindowEnabled(): Boolean =
-    standardBackupTrialEnabled() || isolatedM2StartupQaEnabled()
+    standardBackupTrialEnabled() || isolatedM2StartupQaEnabled() || internalM2RecoveryEnabled()
 
 /** Activity startup and restore share a process-wide permit. Every new
  * Activity checks again after any earlier restore or reconciliation has left

@@ -67,6 +67,17 @@ require(!isolatedM2TabletQa || (androidQaEnabled && !configureM1 && !releaseChec
     "M2 tablet QA is a separate unsigned-for-distribution debug package with opt-in Android QA."
 }
 
+// An unsigned ordinary-package rehearsal only. Never uses the historical M1 signer
+// or debug sources. The version is explicit and must also pass the APK preflight.
+val m2InternalVersion = providers.gradleProperty("craftplanM2InternalVersionCode").orNull?.let {
+    require(!configureM1 && !androidQaEnabled && !jvmCoverageEnabled && !releaseCheck) {
+        "M2 internal rehearsal cannot be combined with M1 signing, release check, coverage or Android QA."
+    }
+    requireNotNull(it.toIntOrNull()?.takeIf { code -> code in 1267..2_100_000_000 }) {
+        "M2 internal versionCode must be greater than 1266 and within Android range."
+    }
+}
+
 android {
     namespace = "cz.craftplan.app"
     compileSdk {
@@ -88,9 +99,18 @@ android {
         buildConfigField("boolean", "ENABLE_M2_BACKUP_CANDIDATE_QA", "false")
         buildConfigField("boolean", "ENABLE_M2_BACKUP_RECOVERY_ONLY_QA", "false")
         buildConfigField("boolean", "ENABLE_M1_M2_UPGRADE_QA", "false")
+        buildConfigField("boolean", "ENABLE_M2_INTERNAL_RECOVERY", "false")
         if (isolatedM1M2UpgradeQa) versionCode = 1267
         buildConfigField("boolean", "USE_LEGACY_EDITOR_DEFAULTS", "false")
         buildConfigField("int", "M1_BUILD_NUMBER", "0")
+    }
+
+    if (m2InternalVersion != null) {
+        buildTypes.getByName("release") {
+            signingConfig = null
+            versionNameSuffix = "-internal-recovery"
+            buildConfigField("boolean", "ENABLE_M2_INTERNAL_RECOVERY", "true")
+        }
     }
 
     if (releaseCheck) {
@@ -193,6 +213,12 @@ android {
 }
 
 androidComponents {
+    if (m2InternalVersion != null) {
+        beforeVariants(selector().withBuildType("debug")) { it.enable = false }
+        onVariants(selector().withBuildType("release")) { variant ->
+            variant.outputs.forEach { it.versionCode.set(m2InternalVersion) }
+        }
+    }
     if (verifiedM1VersionCode != null) {
         onVariants(selector().withBuildType("m1")) { variant ->
             variant.outputs.forEach { it.versionCode.set(verifiedM1VersionCode) }

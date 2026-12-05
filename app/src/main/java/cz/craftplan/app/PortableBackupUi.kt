@@ -59,11 +59,15 @@ internal class PortableBackupUiState(
     val hasCopyOption: Boolean = false,
     private val copyCheckpointOverride: PortableBackupCopyAttempt? = null,
     val newOperationsEnabled: Boolean = true,
+    private val reviewOnly: Boolean = false,
 ) {
     private val documents = PortableBackupAndroidDocuments(context.applicationContext)
     private var archive: File? = null
     val hasTrashOption: Boolean get() = wideCandidate && newOperationsEnabled
-    val hasCopyReview: Boolean get() = hasCopyOption || (wideCandidate && !newOperationsEnabled)
+    init {
+        require(!reviewOnly || (!newOperationsEnabled && !hasCopyOption && !wideCandidate))
+    }
+    val hasCopyReview: Boolean get() = hasCopyOption || (wideCandidate && !newOperationsEnabled) || reviewOnly
     val settingsLabel: Int get() = if (newOperationsEnabled) R.string.backup_settings else R.string.backup_recovery_results
     private val backupPreferences = if (wideCandidate)
         trashOptionsOverride ?: context.applicationContext.getSharedPreferences("portable_backup_options", Context.MODE_PRIVATE)
@@ -201,7 +205,8 @@ internal class PortableBackupUiState(
         }
     }
 
-    val hasDirectRestoreReceipt: Boolean get() = wideCandidate && documents.canRecordDirectRestoreOutcome
+    val hasDirectRestoreReceipt: Boolean get() =
+        reviewOnly || (wideCandidate && documents.canRecordDirectRestoreOutcome)
     var directRestoreResult by mutableStateOf<BackupDirectRestoreReceipt?>(null)
         private set
     var directRestoreChecking by mutableStateOf(false)
@@ -258,7 +263,7 @@ internal class PortableBackupUiState(
     }
 
     private val copyCheckpoint by lazy {
-        check(hasCopyReview && context.portableBackupTrialEnabled())
+        check(hasCopyReview && (reviewOnly || context.portableBackupTrialEnabled()))
         copyCheckpointOverride ?: PortableBackupCopyAttempt(context.applicationContext.filesDir, ::syncPrivateDirectory)
     }
     private var copyCandidate: PortableBackupPreparedCopy? = null
