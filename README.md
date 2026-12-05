@@ -2,6 +2,8 @@
 
 ## Aktuální stav a další krok
 
+**M2: interní milník 1270 ověřen na tabletu i telefonu.** Stejná podepsaná aktualizace běžné aplikace prošla na obou zařízeních bez odinstalace a bez mazání dat. [Přejímka na fyzickém telefonu](docs/QA_M2_TABLET_UPGRADE_1267.md#běžný-craftplan-1270-na-fyzickém-telefonu). Milník je interní, nikoli veřejné vydání; doklady o záloze, obnově a samostatných chybových testech níže platí v uvedeném rozsahu.
+
 **Tablet 1270: interní aktualizace prošla.** [Podepsaná instalace, šest původních fotografií a ověření obou způsobů otevření](docs/QA_M2_TABLET_UPGRADE_1267.md#běžný-craftplan-1270-na-fyzickém-tabletu). Podržení jedné fotografie → ⋮ → Prohlédnout fotografii; klepnutí stále otevře editor. Telefon a veřejné vydání mimo rozsah.
 
 ### M2: náhled fotografie bez úprav a chybějící médium

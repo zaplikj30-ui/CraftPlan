@@ -52,3 +52,10 @@
 - Aktualizace původní aplikace `cz.craftplan.app` z 1269 na 1270 bez odinstalace a mazání dat. Datum první instalace `2026-12-04 13:49:32` zůstalo stejné.
 - V přehledu před i po aktualizaci šest původních zkušebních fotek. Podržení jedné fotky a ⋮ → **Prohlédnout fotografii** načetlo náhled bez úprav; krátké klepnutí otevřelo editor se stavem **ULOŽENO**. Po návratu bylo stále všech šest položek. Výstup `TABLET_1270_PREVIEW_AND_EDITOR_VERIFIED_PHOTOS_6_BEFORE_AFTER`.
 - Zkoušky chyb včetně dočasně chybějícího vlastního média a simulovaného nedostatku místa proběhly předem v oddělené testovací aplikaci, [ověření 5/5](https://github.com/zaplikj30-ui/CraftPlan/commit/2e1e2c6eb85e68ce6195aff5b7b4c2ddee0e7359). V běžném APK se tyto chyby záměrně nevyvolávaly. Telefon, veřejné vydání a změny hlavní větve nebyly provedeny.
+
+
+## Běžný CraftPlan 1270 na fyzickém telefonu
+
+**PASS, 6. 12. 2026, Samsung Galaxy S24 Ultra (SM-S928B), profil 0.** Běžná instalace byla přímo aktualizována z původního podepsaného M1 1266 na interní M2 1270. Použilo se přesně stejné APK jako na tabletu, bez nového sestavení a podpisu. Nainstalovaný SHA-256 byl 3faddec2109175bdb8d3b0a24b2171d52350bfab66a3c050527fa353717686a0. Původní datum první instalace zůstalo stejné; žádná odinstalace ani vymazání dat.
+
+Po aktualizaci bylo v přehledu vidět 13 uložených fotografií. Před aktualizací se na úvodní obrazovce M1 soupis fotek neověřoval, takže nejde o srovnání kompletních počtů před a po. Podržení první fotky a volba Prohlédnout fotografii otevřely náhled bez úprav; krátké klepnutí otevřelo tutéž fotku v editoru se stavem ULOŽENO. Po zkoušce návrat do přehledu. Výstup PHONE_PREVIEW_EDITOR_PASS. Na telefonu se nevyvolávala chyba úložiště, znovu se netestovala 90GB záloha a neprovádělo veřejné vydání.
