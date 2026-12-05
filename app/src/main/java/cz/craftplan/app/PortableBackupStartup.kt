@@ -9,8 +9,12 @@ internal fun Context.wideBackupEnabled(): Boolean =
     BuildConfig.DEBUG && BuildConfig.ENABLE_STRESS_TOOLS && packageName == "cz.craftplan.app.m2qa"
 
 /** Wide backup and reversible Trash can be checked without stress tools or physical deletion.
- * Both packages are isolated from the ordinary CraftPlan installation. */
-internal fun Context.portableBackupTrialEnabled(): Boolean = wideBackupEnabled() || standardBackupTrialEnabled()
+ * These profiles are isolated from the ordinary CraftPlan installation. */
+internal fun Context.portableBackupTrialEnabled(): Boolean =
+    wideBackupEnabled() || standardBackupTrialEnabled() || isolatedM2BackupCandidateQaEnabled()
+
+internal fun Context.backupDirectRestoreEvidenceEnabled(): Boolean =
+    standardBackupTrialEnabled() || isolatedM2BackupCandidateQaEnabled()
 
 /** Standard QA only; a second window must not open the same writable
  * workspace while a different ViewModel owns an editor or backup. */
@@ -21,6 +25,9 @@ internal fun Context.standardBackupTrialEnabled(): Boolean =
 internal fun Context.isolatedM2StartupQaEnabled(): Boolean =
     BuildConfig.DEBUG && BuildConfig.ENABLE_M2_STARTUP_QA && !BuildConfig.ENABLE_STRESS_TOOLS &&
         packageName == "cz.craftplan.app.m2startupqa"
+
+internal fun Context.isolatedM2BackupCandidateQaEnabled(): Boolean =
+    isolatedM2StartupQaEnabled() && BuildConfig.ENABLE_M2_BACKUP_CANDIDATE_QA
 
 // Reconciliation protects any writer that can see the same files, independently of
 // which backup features are visible in this build's menus.

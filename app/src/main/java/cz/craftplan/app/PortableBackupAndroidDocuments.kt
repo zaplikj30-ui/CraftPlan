@@ -23,7 +23,7 @@ internal class BackupShareProvider : FileProvider()
 internal class PortableBackupAndroidDocuments(private val context: Context) {
     private val resolver: ContentResolver get() = context.contentResolver
     internal val canUseOrganizationTrashCandidate: Boolean get() = context.portableBackupTrialEnabled()
-    internal val canRecordDirectRestoreOutcome: Boolean get() = context.standardBackupTrialEnabled()
+    internal val canRecordDirectRestoreOutcome: Boolean get() = context.backupDirectRestoreEvidenceEnabled()
 
     /** [createdDocument] comes ONLY from the user's CreateDocument result. */
     suspend fun saveNewDocument(privateZip: File, createdDocument: Uri): BackupHandoffReceipt =

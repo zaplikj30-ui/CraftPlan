@@ -38,6 +38,7 @@ internal suspend fun exerciseWideBackupCopyTouch(
     beforeRestore: suspend () -> Unit = {},
     saveAndInspect: ((File) -> Unit)? = null,
     useRealMainActivity: Boolean = false,
+    retainedLocalBackup: QaLocalBackupFile? = null,
     beforeCopy: suspend () -> Unit = {},
     checkCopied: suspend () -> Unit,
 ) {
@@ -54,8 +55,9 @@ internal suspend fun exerciseWideBackupCopyTouch(
         check(checkpoint.read() != null)
     }
     val resolver = app.contentResolver
-    val name = "CraftPlan-QA-" + UUID.randomUUID().toString() + ".zip"
-    var media = if (archive == null) null else checkNotNull(resolver.insert(MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),
+    check(retainedLocalBackup == null || useRealMainActivity)
+    val name = retainedLocalBackup?.name ?: "CraftPlan-QA-" + UUID.randomUUID().toString() + ".zip"
+    var media = if (archive == null || retainedLocalBackup != null) null else checkNotNull(resolver.insert(MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),
         ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, name)
             put(MediaStore.MediaColumns.MIME_TYPE, PortableBackupAndroidDocuments.ZIP_MIME_TYPE)
@@ -67,7 +69,7 @@ internal suspend fun exerciseWideBackupCopyTouch(
     val prefs = saveAndInspect?.let { app.getSharedPreferences("portable_backup_options", 0) }
     val originalChoice = prefs?.takeIf { it.contains("include_trash") }?.getBoolean("include_trash", true)
     try {
-        if (archive != null) {
+        if (archive != null && media != null) {
             val row = checkNotNull(media)
             android.os.ParcelFileDescriptor.AutoCloseOutputStream(
                 checkNotNull(resolver.openFileDescriptor(row, "w"))
@@ -131,6 +133,7 @@ internal suspend fun exerciseWideBackupCopyTouch(
                     }
                     val picker = QaLocalDocumentPicker(app)
                     picker.enterDownloads()
+                    retainedLocalBackup?.let { picker.enterExactDownloadsFolder(it.folder) }
                     picker.click(picker.waitNode("exact synthetic ZIP missing") { picker.exact(it, name) })
                 } finally {
                     automation.serviceInfo = automation.serviceInfo.apply { flags = originalFlags }
@@ -176,7 +179,8 @@ internal suspend fun exerciseWideBackupCopyTouch(
             find(app.getString(R.string.backup_prepared))
             val local = File.createTempFile("verified-save-qa-", ".zip", app.cacheDir)
             try {
-                saveExactLocalQaDocument(app, name, local, launch = { tapLabel(R.string.backup_save) }) {
+                saveExactLocalQaDocument(app, retainedLocalBackup ?: QaLocalBackupFile(name), local,
+                    retain = retainedLocalBackup != null, launch = { tapLabel(R.string.backup_save) }) {
                     find(app.getString(R.string.backup_saved_verified))
                 }
                 saveAndInspect(local)
@@ -199,7 +203,7 @@ internal suspend fun exerciseWideBackupCopyTouch(
                 tapLabel(R.string.backup_restore_now)
                 find(app.getString(notice))
                 checkCopied()
-                if (app.standardBackupTrialEnabled() &&
+                if (app.backupDirectRestoreEvidenceEnabled() &&
                     (notice == R.string.backup_restored || notice == R.string.backup_restored_without_trash)) {
                     tapLabel(R.string.backup_direct_restore_acknowledge)
                 }
@@ -228,8 +232,10 @@ internal suspend fun exerciseWideBackupCopyTouch(
             beforeCopy()
             // Preflight already owns a verified private copy. Remove the exact
             // temporary public row before a test can kill this process.
-            check(resolver.delete(checkNotNull(media), null, null) == 1)
-            media = null
+            if (retainedLocalBackup == null) {
+                check(resolver.delete(checkNotNull(media), null, null) == 1)
+                media = null
+            }
             tapLabel(R.string.backup_import_copy_confirm)
         }
         if (restartedWithCommit == false) {
@@ -263,20 +269,35 @@ internal suspend fun exerciseWideBackupCopyTouch(
     }
 }
 
-/** New local Downloads subdirectory, unique name, no overwrite or cloud provider. */
-private fun saveExactLocalQaDocument(
-    app: Application, name: String, local: File, launch: () -> Unit, awaitSaved: () -> Unit,
-) {
-    check(name.matches(Regex("CraftPlan-QA-[a-f0-9-]{36}[.]zip")))
-    val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
+/** Owns exactly one synthetic local document. Never removes other directory contents. */
+internal class QaLocalBackupFile(val name: String = "CraftPlan-QA-" + UUID.randomUUID() + ".zip") {
+    init { check(name.matches(Regex("CraftPlan-QA-[a-f0-9-]{36}[.]zip"))) }
     val folder = name.removeSuffix(".zip")
-    val directory = "/sdcard/Download/$folder"
+    private val directory = "/sdcard/Download/$folder"
     val path = "$directory/$name"
     fun shell(command: String): String = ParcelFileDescriptor.AutoCloseInputStream(
-        automation.executeShellCommand(command)).use { it.bufferedReader().readText().trim() }
-    check(shell("stat -c %F $directory").isEmpty())
-    shell("mkdir $directory")
-    check(shell("stat -c %F $directory") == "directory") { "Could not create isolated Downloads folder" }
+        InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(command)
+    ).use { it.bufferedReader().readText().trim() }
+    fun createDirectory() {
+        check(shell("stat -c %F $directory").isEmpty())
+        shell("mkdir $directory")
+        check(shell("stat -c %F $directory") == "directory") { "Could not create isolated Downloads folder" }
+    }
+    fun cleanUp() {
+        shell("rm -f $path")
+        shell("rmdir $directory")
+        check(shell("stat -c %F $directory").isEmpty()) { "Isolated Downloads cleanup did not finish" }
+    }
+}
+
+/** New local Downloads subdirectory, unique name, no overwrite or cloud provider. */
+private fun saveExactLocalQaDocument(
+    app: Application, backup: QaLocalBackupFile, local: File, retain: Boolean,
+    launch: () -> Unit, awaitSaved: () -> Unit,
+) {
+    val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
+    val (folder, name, path) = Triple(backup.folder, backup.name, backup.path)
+    if (!retain) backup.createDirectory()
     val originalFlags = automation.serviceInfo.flags
     try {
         automation.serviceInfo = automation.serviceInfo.apply {
@@ -285,7 +306,7 @@ private fun saveExactLocalQaDocument(
         val picker = QaLocalDocumentPicker(app)
         launch()
         picker.enterDownloads()
-        picker.click(picker.waitNode("exact QA directory missing") { root -> picker.exact(root, folder) })
+        picker.enterExactDownloadsFolder(folder)
         val editor = picker.waitNode("file name field unavailable") { root ->
             picker.nodes(root).firstOrNull { it.isVisibleToUser && it.isEditable &&
                 it.text?.toString()?.startsWith("CraftPlan-zaloha-") == true }
@@ -307,7 +328,7 @@ private fun saveExactLocalQaDocument(
                 .firstOrNull { it.isVisibleToUser && it.isEnabled && it.isClickable }
         })
         awaitSaved()
-        val length = checkNotNull(shell("stat -c %s $path").toLongOrNull())
+        val length = checkNotNull(backup.shell("stat -c %s $path").toLongOrNull())
         check(length in 1..16L * 1024 * 1024)
         ParcelFileDescriptor.AutoCloseInputStream(automation.executeShellCommand("cat $path")).use { input ->
             val bytes = input.readNBytes(length.toInt() + 1)
@@ -316,9 +337,7 @@ private fun saveExactLocalQaDocument(
         }
     } finally {
         try {
-            shell("rm -f $path")
-            shell("rmdir $directory")
-            check(shell("stat -c %F $directory").isEmpty()) { "Isolated Downloads cleanup did not finish" }
+            if (!retain) backup.cleanUp()
         } finally {
             automation.serviceInfo = automation.serviceInfo.apply { flags = originalFlags }
         }
@@ -391,6 +410,26 @@ internal class QaLocalDocumentPicker(private val app: Application) {
             it.contentDescription?.toString() in setOf("Show roots", "Open navigation drawer",
                 "Zobrazit kořeny", "Zobrazit umístění", "Otevřít navigační nabídku",
                 "Otevřít navigační panel", "Zobrazit další umístění"))
+    }
+
+    fun enterExactDownloadsFolder(folder: String) {
+        fun breadcrumb(root: AccessibilityNodeInfo, value: (String) -> Boolean) = nodes(root).firstOrNull {
+            it.isVisibleToUser && it.viewIdResourceName?.endsWith(":id/breadcrumb_text") == true &&
+                it.text?.toString()?.let(value) == true
+        }
+        val destination = waitNode("exact Downloads directory unavailable") { root ->
+            breadcrumb(root) { it == folder } ?: exact(root, folder) ?: run {
+                val nested = breadcrumb(root) { it !in downloadsLabels }
+                if (nested == null) null else breadcrumb(root) { it in downloadsLabels }
+            }
+        }
+        if (destination.text?.toString() == folder &&
+            destination.viewIdResourceName?.endsWith(":id/breadcrumb_text") == true) return
+        if (destination.text?.toString() in downloadsLabels) {
+            click(destination)
+            click(waitNode("exact QA directory missing") { root -> exact(root, folder) })
+        } else click(destination)
+        waitNode("exact Downloads directory not entered") { root -> breadcrumb(root) { it == folder } }
     }
 
     fun enterDownloads() {

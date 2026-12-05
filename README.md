@@ -16,6 +16,14 @@ V oddělené standardní zkoušce čekají zobrazení editoru, první kontrola k
 
 **Před běžným zapojením:** aktivaci velké zálohy a importu kopie ověřit společně s ochranou startu na stejné předprodukční sestavě. U přímé čisté obnovy a importu kopie se musí zachovat dosavadní kompatibilita, jasně oddělené chování vůči neprázdné databázi, řízené zastavení a doklad po přerušení. Samotné rozdělení obrazovky s jinou aplikací není druhé zapisující okno CraftPlanu. Trvalý výmaz zůstává oddělený.
 
+### M2: společná oddělená sestava záloh a importu
+
+Volba `-PcraftplanAndroidQa=true -PcraftplanM2StartupQa=true -PcraftplanM2BackupCandidateQa=true` aktualizuje jen pomocný balíček `cz.craftplan.app.m2startupqa`. Přidává funkce přenosné zálohy ZIP64, vratného Koše a výslovného importu kopie k povinné kontrole žurnálu a ochraně jediného zapisujícího okna. Nemění výchozí sestavení, běžnou instalaci ani trvalý výmaz.
+
+**Ověření tohoto sestavení:** na fyzickém SM-X936B prošel kapacitní průchod 1/1 za 209,377 s: 4 311 898 129 B (ZIP64 > 4 GiB), 376 fotografií a 376 revizí. Export vedl do souboru zvoleného přes systémový dialog Uložit, prošel zpětným čtením a ověřením SHA-256 `dbc437ddd44268083a3b590274d440a47f22da2486010733982c8fcf2b32e985`; čistá obnova četla totéž Android URI přímo, bez druhého výběru souboru. Vyšla přesná shoda obsahů fotek, revizí, kót a zařazení. SHA-256 APK `503167602c8b4932cdad294fcae02a3aa7dc1a8e912de7330b75a38d278c2b15`, testovacího APK tohoto kapacitního průchodu `b2998189348aacb05628ce9d2cdd253e883b9d8e163020b115aec396224e5d0f`. Starší 20GB průchod není důkaz tohoto sestavení.
+
+**Společný malý průchod zatím není ověřený:** první průchod po opravě parametrů ověřil systémové uložení a obsah archivu; následný výběr kopie v Downloads neprošel. Další průchod se zastavil při automatizované navigaci do vyhrazené složky v systémovém dialogu, před testem obnovy a importu (SHA-256 testovacího APK `266af3c6bb927b6ccdc5117b29e1fb58a64894186cf3e8d29fa8ffcc6d1e9c25`, 13,235 s). Nepotvrzuje chybu importu ani jeho správnou funkci na tomto sestavení. Další průchod má použít izolovaný zdroj v systémovém výběru dokumentu nezávislý na obsahu Downloads. Běžná instalace zůstala beze změny.
+
 ### M2: výsledek přímé obnovy v nabídce Zálohování
 
 Pouze oddělený balíček `m2standardqa` v Zálohování načte trvalý výsledek po kontrole žurnálu. Zobrazí ověřený dokončený nebo nedokončený pokus, bez automatického přehrání obnovy. Při nejasném dokladu nabídne ověření znovu a netvrdí úspěch. Při nejistotě samotného úložiště platí stávající ochrana před dalším zápisem. Z nabídky lze odejít i s nepřečteným výsledkem; až do potvrzení přesného pokusu se nepovolí další přímá obnova. Tlačítko **Rozumím výsledku obnovy** odloží pouze místní výsledek, ne fotky, zakázky nebo samotnou zálohu.

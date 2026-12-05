@@ -37,6 +37,11 @@ require(!isolatedM2StartupQa || (androidQaEnabled && !isolatedM2TabletQa && !iso
     !configureM1 && !jvmCoverageEnabled)) {
     "M2 startup QA is an isolated instrumentation build without other QA profiles."
 }
+// Explicit integrated trial, updating the same ordinary-style QA package.
+val isolatedM2BackupCandidateQa = providers.gradleProperty("craftplanM2BackupCandidateQa").orNull == "true"
+require(!isolatedM2BackupCandidateQa || isolatedM2StartupQa) {
+    "The integrated M2 backup candidate requires isolated startup QA."
+}
 // The SAF fixture should not appear in the system picker during other QA.
 val slowBackupProviderQa = providers.gradleProperty("craftplanSlowBackupProviderQa").orNull == "true"
 require(!slowBackupProviderQa || isolatedM2StandardQa) {
@@ -70,6 +75,7 @@ android {
         buildConfigField("boolean", "ENABLE_STRESS_TOOLS", "false")
         buildConfigField("boolean", "ENABLE_STANDARD_BACKUP_QA", "false")
         buildConfigField("boolean", "ENABLE_M2_STARTUP_QA", "false")
+        buildConfigField("boolean", "ENABLE_M2_BACKUP_CANDIDATE_QA", "false")
         buildConfigField("boolean", "USE_LEGACY_EDITOR_DEFAULTS", "false")
         buildConfigField("int", "M1_BUILD_NUMBER", "0")
     }
@@ -88,6 +94,11 @@ android {
             versionNameSuffix = "-m2-startup-qa"
             manifestPlaceholders["craftplanLauncherLabel"] = "CraftPlan M2 (kontrola startu)"
             buildConfigField("boolean", "ENABLE_M2_STARTUP_QA", "true")
+            if (isolatedM2BackupCandidateQa) {
+                versionNameSuffix = "-m2-backup-candidate-qa"
+                manifestPlaceholders["craftplanLauncherLabel"] = "CraftPlan M2 (ověření obnovy)"
+                buildConfigField("boolean", "ENABLE_M2_BACKUP_CANDIDATE_QA", "true")
+            }
         }
         if (isolatedM2StandardQa) {
             applicationIdSuffix = ".m2standardqa"
@@ -104,7 +115,7 @@ android {
     if (isolatedM2TabletQa) {
         sourceSets.getByName("debug").manifest.srcFile("src/m2TabletQa/AndroidManifest.xml")
     }
-    if (isolatedM2StandardQa) {
+    if (isolatedM2StandardQa || isolatedM2BackupCandidateQa) {
         sourceSets.getByName("debug").manifest.srcFile("src/m2StandardQa/AndroidManifest.xml")
     }
     sourceSets.getByName("debug").assets.srcDir("src/stress/assets")

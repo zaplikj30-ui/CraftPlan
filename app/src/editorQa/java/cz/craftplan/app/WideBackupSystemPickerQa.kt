@@ -156,7 +156,9 @@ internal suspend fun <T> withNewWideBackupSystemDocument(
     context: Context, use: suspend (Uri) -> T,
 ): T {
     val args = InstrumentationRegistry.getArguments()
-    check(BuildConfig.DEBUG && context.packageName == "cz.craftplan.app.m2qa" &&
+    val integratedCandidate = context.isolatedM2BackupCandidateQaEnabled() && android.os.Build.MODEL == "SM-X936B" &&
+        args.getString("craftplanStartupOnlyQa") == "true"
+    check(BuildConfig.DEBUG && (context.packageName == "cz.craftplan.app.m2qa" || integratedCandidate) &&
         args.getString("craftplanWideSystemSaveQa") == "true")
     val inst = InstrumentationRegistry.getInstrumentation()
     val name = "CraftPlan-QA-" + UUID.randomUUID().toString() + ".zip"
