@@ -8,6 +8,7 @@ import java.util.zip.CRC32
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -504,6 +505,79 @@ class PortableBackupArchiveTest {
             assertThrows(InvalidPortableBackup::class.java) { PortableBackupArchive.write(file, broken) { sample } }
             assertEquals(0L, file.length())
         }
+    }
+
+    @Test
+    fun copyPreflightPinsExactlyOneProviderReadAndPreservesMeasurements() = runBlocking {
+        val original = cut()
+        val zip = zip64Fixture(original).first
+        val scratch = folder.newFolder()
+        var opens = 0
+        val prepared = PortableBackupPreparedCopy.prepare(scratch, { Long.MAX_VALUE },
+            { photo, bytes -> assertEquals(photo.sha256, sha256(bytes)) }) {
+            opens++
+            zip.inputStream()
+        }
+        assertEquals(PortableBackupCopyPreview(1, 1, 1, 2, 4, 0, true, 8,
+            prepared.preview.revisionBytes), prepared.preview)
+        assertTrue(prepared.preview.revisionBytes > 0)
+        zip.writeBytes(byteArrayOf(0)) // A provider can change after the preview.
+        assertEquals("published", prepared.consume { graph, files ->
+            assertTrue(original.documents.map { it.head.documentId }.intersect(
+                graph.documents.map { it.head.documentId }.toSet()).isEmpty())
+            for (file in files.values) assertArrayEquals(sample, file.readBytes())
+            assertEquals(original.documents.map { SnapshotCodec.decode(it.revisions.first().snapshot).dimensions.single().measurement },
+                graph.documents.map { SnapshotCodec.decode(it.revisions.first().snapshot).dimensions.single().measurement })
+            assertEquals(1, opens)
+            // Closing the dialog concurrently cannot delete a claimed stage.
+            prepared.close()
+            assertTrue(files.values.all { it.isFile })
+            "published"
+        })
+        try {
+            prepared.consume { _, _ -> error("consumed twice") }
+            fail("a second attempt must not reach its writer")
+        } catch (expected: IllegalStateException) {
+            assertTrue(expected.message.orEmpty().contains("already used"))
+        }
+        assertTrue(scratch.listFiles()!!.isEmpty())
+    }
+
+    @Test
+    fun copyPreflightDiscardsOnCancelSpaceFailureAndExplicitClose() {
+        val archive = zip64Fixture(cut()).first
+        val scratch = folder.newFolder()
+        val control = PortableBackupRestoreControl()
+        assertThrows(BackupRestoreCancelled::class.java) {
+            PortableBackupPreparedCopy.prepare(scratch, { Long.MAX_VALUE }, { _, _ ->
+                assertTrue(control.requestCancellation())
+            }, control) { archive.inputStream() }
+        }
+        assertTrue(scratch.listFiles()!!.isEmpty())
+        assertThrows(PhotoSpaceUnavailable::class.java) {
+            PortableBackupPreparedCopy.prepare(scratch, { 0L }, { _, _ -> fail() }) { archive.inputStream() }
+        }
+        assertTrue(scratch.listFiles()!!.isEmpty())
+        PortableBackupPreparedCopy.prepare(scratch, { Long.MAX_VALUE }, { _, _ -> }) { archive.inputStream() }.close()
+        assertTrue(scratch.listFiles()!!.isEmpty())
+    }
+
+    @Test
+    fun copyPreflightDoesNotPublishAfterItsPrivateMediaChanges() = runBlocking {
+        val archive = zip64Fixture(cut()).first
+        val scratch = folder.newFolder()
+        val prepared = PortableBackupPreparedCopy.prepare(scratch, { Long.MAX_VALUE }, { _, _ -> }) {
+            archive.inputStream()
+        }
+        val staged = scratch.listFiles()!!.single().listFiles()!!.first()
+        staged.writeBytes(byteArrayOf(5, 6, 7, 8)) // Same size, different content.
+        try {
+            prepared.consume { _, _ -> fail("changed stage reached writer") }
+            fail("changed stage must fail")
+        } catch (expected: InvalidPortableBackup) {
+            assertTrue(expected.message.orEmpty().contains("stage changed"))
+        }
+        assertTrue(scratch.listFiles()!!.isEmpty())
     }
 
     private fun rezip(file: File, extra: Boolean = false, stored: Boolean = true,

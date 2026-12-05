@@ -749,6 +749,46 @@ class StorageRuntimeQaTest {
     }
 
     @Test
+    fun candidateCopyPreviewLeavesExistingRoomDocumentsUntouched() = isolated(allowIsolatedM2Tablet = true) {
+        val existingId = PhotoId(UUID.randomUUID().toString())
+        val saved = seedV2Photo(existingId)
+        withDatabase { db ->
+            val (_, imports) = organizedImports(db)
+            val backup = backupStore(db, imports)
+            val zip = backup.exportZip64CandidateToPrivateStage()
+            try {
+                var opens = 0
+                backup.prepareZip64CopyCandidate {
+                    opens++
+                    zip.inputStream()
+                }.use { prepared ->
+                    assertEquals(1, prepared.preview.photos)
+                    assertEquals(1, prepared.preview.revisions)
+                    assertEquals(photoBytes.size.toLong(), prepared.preview.mediaBytes)
+                    assertTrue(prepared.preview.includesTrash)
+                    assertEquals(listOf(existingId), imports.list().confirmed)
+                    prepared.consume { graph, files ->
+                        val candidate = graph.documents.single()
+                        assertNotEquals(existingId.name, candidate.head.documentId)
+                        assertArrayEquals(photoBytes, files.values.single().readBytes())
+                        assertEquals(saved.snapshot.dimensions.map { it.measurement },
+                            SnapshotCodec.decode(candidate.revisions.single().snapshot).dimensions.map { it.measurement })
+                        assertEquals(1, opens)
+                        assertNull(db.documents().head(candidate.head.documentId))
+                    }
+                }
+                val reopened = imports.open(existingId)
+                assertEquals(saved.version, reopened.version)
+                assertEquals(saved.snapshot, reopened.snapshot)
+                assertArrayEquals(photoBytes, reopened.photoBytes)
+                assertEquals(listOf(existingId), imports.list().confirmed)
+            } finally {
+                check(zip.delete())
+            }
+        }
+    }
+
+    @Test
     fun candidateExportKeepsOneRoomCutDuringMoveAndRevision() = isolated(allowIsolatedM2Tablet = true) {
         val id = PhotoId(UUID.randomUUID().toString())
         val old = seedV2Photo(id)

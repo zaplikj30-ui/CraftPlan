@@ -176,6 +176,24 @@ internal class PortableBackupStore(
             openSource().use(receive)
         }
 
+    /** Candidate preflight only. No target transaction or mutable UI action
+     * is exposed until an occupied-workspace publisher can recover after a crash.
+     * When dispatching, take ownership inside the IO block and close on
+     * cancellation before delivery; a discarded coroutine result is not closed automatically. */
+    internal suspend fun prepareZip64CopyCandidate(
+        control: PortableBackupRestoreControl? = null,
+        openSource: () -> InputStream,
+    ): PortableBackupPreparedCopy {
+        val context = currentCoroutineContext()
+        val scratch = scratchDirectory()
+        return PortableBackupPreparedCopy.prepare(scratch,
+            availableBytes = { availableBytes?.invoke() ?: StatFs(scratch.absolutePath).availableBytes },
+            verifyPhoto = verifyPhoto,
+            control = control,
+            checkpoint = { context.ensureActive() },
+            openSource = openSource)
+    }
+
     private suspend fun restoreClean(
         policy: PortableBackupArchivePolicy,
         control: PortableBackupRestoreControl?,

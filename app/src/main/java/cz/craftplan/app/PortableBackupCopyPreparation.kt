@@ -1,0 +1,159 @@
+package cz.craftplan.app
+
+import java.io.Closeable
+import java.io.File
+import java.io.FileOutputStream
+import java.io.InputStream
+import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
+import java.security.MessageDigest
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+
+internal data class PortableBackupCopyPreview(
+    val customers: Int,
+    val jobs: Int,
+    val folders: Int,
+    val photos: Int,
+    val revisions: Int,
+    val photosInTrash: Int,
+    val includesTrash: Boolean,
+    val mediaBytes: Long,
+    val revisionBytes: Long,
+)
+
+/** Only private, verified data crosses the confirmation boundary. This object
+ * neither publishes to Room nor accepts a second provider read on confirmation. */
+internal class PortableBackupPreparedCopy private constructor(
+    private val stage: File,
+    private val plan: PortableBackupCopyPlan,
+    private val media: Map<UUID, File>,
+    val preview: PortableBackupCopyPreview,
+) : Closeable {
+    private val claimed = AtomicBoolean(false)
+
+    /** Provides the verified private stage exactly once. The publisher must
+     * enforce its own durable journal, live collision checks and space checks.
+     * Call on the storage dispatcher: this streams the media through SHA-256. */
+    internal suspend fun <T> consume(
+        checkpoint: () -> Unit = {},
+        use: suspend (BackupCut, Map<StoredPhoto, File>) -> T,
+    ): T {
+        check(claimed.compareAndSet(false, true)) { "Backup candidate was already used or discarded" }
+        try {
+            val context = currentCoroutineContext()
+            fun checkActive() {
+                context.ensureActive()
+                checkpoint()
+            }
+            checkActive()
+            val files = plan.photosBySourceMediaId.map { (id, photo) ->
+                val file = media.getValue(id)
+                if (!verified(file, photo, ::checkActive)) throw InvalidPortableBackup("Private copy stage changed")
+                photo to file
+            }.toMap()
+            checkActive()
+            return use(plan.remapped, files)
+        } finally {
+            clean(stage, media.values)
+        }
+    }
+
+    override fun close() {
+        if (claimed.compareAndSet(false, true)) clean(stage, media.values)
+    }
+
+    companion object {
+        internal fun prepare(
+            scratch: File,
+            availableBytes: () -> Long,
+            verifyPhoto: (StoredPhoto, ByteArray) -> Unit,
+            control: PortableBackupRestoreControl? = null,
+            checkpoint: () -> Unit = {},
+            openSource: () -> InputStream,
+        ): PortableBackupPreparedCopy {
+            fun checkActive() {
+                checkpoint()
+                control?.checkpoint()
+            }
+            checkActive()
+            // The caller supplies the existing leased, app-private backup
+            // scratch area. Same name/contents as restore so its existing
+            // process-death cleanup recognizes this disposable stage.
+            val stage = Files.createTempDirectory(scratch.toPath(), ".craftplan-restore-").toFile()
+            val zip = File(stage, "incoming.zip")
+            val media = linkedMapOf<UUID, File>()
+            var retained = false
+            try {
+                openSource().use { source ->
+                    FileOutputStream(zip).use { output ->
+                        receivePortableBackup(source, output, PortableBackupArchivePolicy.ZIP64_CANDIDATE.maxBytes,
+                            availableBytes, ::checkActive) { control?.reportReceived(it) }
+                    }
+                }
+                control?.beginValidation()
+                val original = PortableBackupArchive.readZip64CandidateForRestore(zip, { bytes ->
+                    checkActive()
+                    if (availableBytes() < bytes + 16L * 1024 * 1024) throw PhotoSpaceUnavailable()
+                }) { photo, bytes ->
+                    checkActive()
+                    verifyPhoto(photo, bytes)
+                    checkActive()
+                    val file = File(stage, photo.mediaId.toString())
+                    check(media.put(photo.mediaId, file) == null)
+                    FileOutputStream(file).use { output ->
+                        output.write(bytes)
+                        output.fd.sync()
+                    }
+                }
+                Files.delete(zip.toPath())
+                checkActive()
+                val plan = planPortableBackupCopy(original, checkpoint = ::checkActive)
+                val remapped = plan.remapped
+                val preview = PortableBackupCopyPreview(
+                    customers = remapped.nodes.count { it.kind == OrganizationKind.CUSTOMER },
+                    jobs = remapped.nodes.count { it.kind == OrganizationKind.JOB },
+                    folders = remapped.nodes.count { it.kind == OrganizationKind.FOLDER },
+                    photos = remapped.documents.size,
+                    revisions = remapped.documents.sumOf { it.revisions.size },
+                    photosInTrash = remapped.trashEntries.count { !it.restoredToRecovery },
+                    includesTrash = remapped.includesTrash,
+                    mediaBytes = plan.photosBySourceMediaId.values.sumOf { it.size.toLong() },
+                    revisionBytes = remapped.documents.sumOf { it.revisions.sumOf { row -> row.snapshot.size.toLong() } },
+                )
+                checkActive()
+                return PortableBackupPreparedCopy(stage, plan, media.toMap(), preview).also { retained = true }
+            } finally {
+                if (!retained) clean(stage, media.values + zip)
+            }
+        }
+
+        private fun clean(stage: File, files: Collection<File>) {
+            // Do not turn a verified publication into a reported failure if
+            // temporary cleanup fails. The next scratch lease retries it.
+            files.forEach { it.delete() }
+            stage.delete()
+        }
+
+        private fun verified(file: File, photo: StoredPhoto, checkpoint: () -> Unit): Boolean {
+            val path = file.toPath()
+            if (!Files.isRegularFile(path, NOFOLLOW_LINKS) || Files.size(path) != photo.size.toLong()) return false
+            val hash = MessageDigest.getInstance("SHA-256")
+            val buffer = ByteArray(64 * 1024)
+            var remaining = photo.size
+            Files.newInputStream(path, NOFOLLOW_LINKS).use { input ->
+                while (remaining > 0) {
+                    checkpoint()
+                    val n = input.read(buffer, 0, minOf(remaining, buffer.size))
+                    if (n <= 0) return false
+                    hash.update(buffer, 0, n)
+                    remaining -= n
+                }
+                if (input.read() != -1) return false
+            }
+            return hash.digest().joinToString("") { "%02x".format(it) } == photo.sha256
+        }
+    }
+}

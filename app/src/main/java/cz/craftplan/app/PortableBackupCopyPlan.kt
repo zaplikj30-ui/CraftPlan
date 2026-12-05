@@ -17,6 +17,7 @@ internal class UnsupportedBackupCopy(val reason: UnsupportedBackupCopyReason) :
 internal fun planPortableBackupCopy(
     source: BackupCut,
     nextIdentity: () -> UUID = UUID::randomUUID,
+    checkpoint: () -> Unit = {},
 ): PortableBackupCopyPlan {
     // A completed copy fingerprint commits the original source and target snapshots.
     // The full historical inputs are not required to be in the archive. Without
@@ -32,18 +33,21 @@ internal fun planPortableBackupCopy(
         it.originalNodeId?.let(existingIds::add)
     }
     for (photo in sourcePhotos) {
+        checkpoint()
         existingIds += photo.id.name
         existingIds += photo.mediaId.toString()
     }
     for (document in source.documents) {
         existingIds += document.head.storageGeneration
         for (row in document.revisions) {
+            checkpoint()
             existingIds += row.revisionId
             existingIds += row.saveOperationId
             SnapshotCodec.decode(row.snapshot).dimensions.forEach { existingIds += it.id.toString() }
         }
     }
     fun newId(): String {
+        checkpoint()
         repeat(128) {
             val value = nextIdentity().toString()
             if (existingIds.add(value)) return value
