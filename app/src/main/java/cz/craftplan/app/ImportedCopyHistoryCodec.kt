@@ -1,0 +1,226 @@
+package cz.craftplan.app
+
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.DataInputStream
+import java.io.DataOutputStream
+import java.io.IOException
+import java.security.MessageDigest
+import java.util.UUID
+
+/** Separate local evidence, never a request, live Gallery receipt or Trash authority. */
+internal data class ImportedCopyHistoryEvidence(
+    val importOperation: UUID,
+    val archiveId: String,
+    val archiveCutId: String,
+    val archiveSha256: String,
+    val audit: List<ImportedBackupCopyAudit>,
+    // IDs were once allocated here, unlike targets already missing in the source.
+    val locallyRetiredTargets: Set<String> = emptySet(),
+) {
+    companion object {
+        fun fromPlan(operation: UUID, plan: PortableBackupHistoryImportPlan) =
+            ImportedCopyHistoryEvidence(operation, plan.archiveId, plan.archiveCutId, plan.archiveSha256, plan.audit)
+    }
+}
+
+/** Internal envelope prototype. Both encoding and decoding are bounded. The
+ * checksum detects damaged storage; it does not authenticate a backup provider. */
+internal object ImportedCopyHistoryCodec {
+    private const val MAGIC = 0x43504845 // CPHE; distinct from Gallery CPCI
+    private const val VERSION = 1
+    private const val MAX_BYTES = 4 * 1024 * 1024
+    private const val MAX_INTENT = 512 * 1024
+    private const val SHA_BYTES = 32
+    private const val MAX_ORIGINS = MAX_BACKUP_DOCUMENTS + MAX_BACKUP_RETIRED_COPY_TARGETS
+
+    fun encode(evidence: ImportedCopyHistoryEvidence): ByteArray = checked {
+        val records = validate(evidence)
+        val buffer = ByteArrayOutputStream()
+        DataOutputStream(buffer).use { out ->
+            out.writeInt(MAGIC)
+            out.writeInt(VERSION)
+            out.writeId(evidence.importOperation.toString())
+            out.writeId(evidence.archiveId)
+            out.writeId(evidence.archiveCutId)
+            out.writeUTF(evidence.archiveSha256)
+            out.writeInt(evidence.audit.size)
+            for ((index, item) in evidence.audit.withIndex()) {
+                val operation = item.archiveOperation
+                out.writeInt(records[index].size)
+                out.write(records[index])
+                out.writeUTF(operation.receipt.fingerprint)
+                out.writeOptionalId(item.localDestinationId)
+                for (link in item.links) {
+                    out.writeId(link.archiveTargetId)
+                    out.writeByte(when {
+                        link.archiveTargetId in operation.retiredTargetIds -> 0
+                        link.localTargetId in evidence.locallyRetiredTargets -> 2
+                        else -> 1
+                    })
+                    if (link.localTargetId != null) out.writeId(link.localTargetId)
+                    out.writeOptionalId(link.localSourceId)
+                    out.writeOptionalId(link.localSourceRevisionId)
+                }
+                checkFormat(buffer.size() <= MAX_BYTES - SHA_BYTES, "Imported history is too large")
+            }
+        }
+        val payload = buffer.toByteArray()
+        payload + digest(payload)
+    }
+
+    /** Caller supplies the original, locally recorded import operation and
+     * source SHA. Never accepts an envelope as proof of a new import. */
+    fun decode(encoded: ByteArray, expectedOperation: UUID, expectedArchiveSha256: String): ImportedCopyHistoryEvidence =
+        checked {
+            checkFormat(encoded.size in (SHA_BYTES + 1)..MAX_BYTES, "History size differs")
+            val payload = encoded.copyOf(encoded.size - SHA_BYTES)
+            checkFormat(MessageDigest.isEqual(digest(payload), encoded.copyOfRange(payload.size, encoded.size)),
+                "History checksum differs")
+            DataInputStream(ByteArrayInputStream(payload)).use { input ->
+                checkFormat(input.readInt() == MAGIC && input.readInt() == VERSION, "Unknown history envelope")
+                val operation = UUID.fromString(input.readId())
+                val archiveId = input.readId()
+                val cutId = input.readId()
+                val archiveSha = input.readUTF()
+                checkFormat(operation == expectedOperation && archiveSha == expectedArchiveSha256,
+                    "History belongs to another import")
+                val retiredLocally = hashSetOf<String>()
+                var origins = 0
+                val count = input.readInt()
+                checkFormat(count in 1..MAX_ORIGINS, "Wrong history operation count")
+                val audit = List(count) {
+                    val bytes = input.readInt()
+                    checkFormat(bytes in 1..MAX_INTENT && bytes <= input.available(), "Invalid history intent length")
+                    val intent = OrganizationPhotoCopyIntentCodec.decode(input.readNBytes(bytes))
+                    origins += intent.sources.size
+                    checkFormat(origins <= MAX_ORIGINS, "Wrong history origin count")
+                    val fingerprint = input.readUTF()
+                    val destination = input.readOptionalId()
+                    val retiredAtSource = hashSetOf<String>()
+                    val receiptLinks = mutableListOf<PhotoCopyOrigin>()
+                    val links = intent.sources.map { pin ->
+                        val archiveTarget = input.readId()
+                        val localTarget = when (input.readUnsignedByte()) {
+                            0 -> { retiredAtSource += archiveTarget; null }
+                            1 -> input.readId()
+                            2 -> input.readId().also {
+                                checkFormat(retiredLocally.add(it), "Repeated locally retired target")
+                            }
+                            else -> invalid("Unknown history target state")
+                        }
+                        receiptLinks += PhotoCopyOrigin(archiveTarget, pin.head.documentId, checkNotNull(pin.head.revisionId))
+                        ImportedBackupCopyLink(archiveTarget, localTarget, input.readOptionalId(), input.readOptionalId())
+                    }
+                    val receipt = PhotoCopyReceipt(intent.operationId, fingerprint, intent.destination, receiptLinks)
+                    ImportedBackupCopyAudit(BackupCopyOperation(intent, receipt, retiredAtSource), destination, links)
+                }
+                checkFormat(input.read() == -1, "Trailing history data")
+                ImportedCopyHistoryEvidence(operation, archiveId, cutId, archiveSha, audit, retiredLocally)
+                    .also(::validate)
+            }
+        }
+
+    private fun validate(evidence: ImportedCopyHistoryEvidence): List<ByteArray> {
+        uuid(evidence.archiveId); uuid(evidence.archiveCutId)
+        checkFormat(evidence.archiveSha256.length == 64 &&
+            evidence.archiveSha256.all { it in "0123456789abcdef" }, "Invalid source checksum")
+        checkFormat(evidence.audit.size in 1..MAX_ORIGINS, "Wrong history operation count")
+        val archivedIds = hashSetOf(evidence.archiveId, evidence.archiveCutId, evidence.importOperation.toString())
+        val declared = hashSetOf<String>()
+        val copies = ArrayList<BackupCopyOperation>(evidence.audit.size)
+        val encoded = ArrayList<ByteArray>(evidence.audit.size)
+        var origins = 0
+        for (item in evidence.audit) {
+            val op = item.archiveOperation
+            val intentBytes = OrganizationPhotoCopyIntentCodec.encode(op.intent)
+            origins += op.intent.sources.size
+            checkFormat(origins <= MAX_ORIGINS && item.links.size == op.intent.sources.size &&
+                op.receipt.origins.size == item.links.size, "Wrong history origin count")
+            archivedIds += op.intent.operationId.toString()
+            archivedIds += op.intent.destination
+            for (pin in op.intent.sources) {
+                archivedIds += pin.head.documentId
+                archivedIds += pin.head.storageGeneration
+                pin.head.revisionId?.let(archivedIds::add)
+                pin.head.previousRevisionId?.let(archivedIds::add)
+                pin.placement?.let(archivedIds::add)
+            }
+            for (origin in op.receipt.origins) {
+                archivedIds += origin.targetId
+                if (origin.targetId !in op.retiredTargetIds) declared += origin.targetId
+            }
+            copies += op
+            encoded += intentBytes
+        }
+        PortableBackupArchive.verifyCopyMetadata(copies, declared)
+        checkFormat(declared.size <= MAX_BACKUP_DOCUMENTS, "Too many live archive targets")
+
+        val forward = hashMapOf<Pair<String, String>, String?>()
+        val reverse = hashMapOf<String, Pair<String, String>>()
+        fun bind(type: String, archiveId: String, localId: String?) {
+            val key = type to archiveId
+            checkFormat(!forward.containsKey(key) || forward[key] == localId, "Inconsistent local history mapping")
+            forward[key] = localId
+            if (localId != null) {
+                uuid(localId)
+                checkFormat(localId !in archivedIds, "Archived ID cannot be local history")
+                val previous = reverse.putIfAbsent(localId, key)
+                checkFormat(previous == null || previous == key, "Reused local history identity")
+            }
+        }
+        val retired = hashSetOf<String>()
+        val live = hashSetOf<String>()
+        for (item in evidence.audit) {
+            val op = item.archiveOperation
+            bind("node", op.intent.destination, item.localDestinationId)
+            for ((origin, link) in op.receipt.origins.zip(item.links)) {
+                checkFormat(origin.targetId == link.archiveTargetId, "History target order differs")
+                val retiredAtSource = origin.targetId in op.retiredTargetIds
+                checkFormat(retiredAtSource == (link.localTargetId == null), "Wrong target state")
+                checkFormat(link.localSourceRevisionId == null || link.localSourceId != null,
+                    "Source revision has no local photo")
+                bind("photo", origin.sourceId, link.localSourceId)
+                bind("revision", origin.sourceRevision, link.localSourceRevisionId)
+                bind("photo", origin.targetId, link.localTargetId)
+                link.localTargetId?.let {
+                    if (it in evidence.locallyRetiredTargets) retired += it else live += it
+                }
+            }
+        }
+        checkFormat(retired == evidence.locallyRetiredTargets && live.intersect(retired).isEmpty(),
+            "Unmatched retired local targets")
+        return encoded
+    }
+
+    private fun uuid(value: String): UUID = UUID.fromString(value).also {
+        checkFormat(it.toString() == value, "Invalid history identity")
+    }
+    private fun DataOutputStream.writeId(value: String) {
+        val id = uuid(value)
+        writeLong(id.mostSignificantBits)
+        writeLong(id.leastSignificantBits)
+    }
+    private fun DataInputStream.readId() = UUID(readLong(), readLong()).toString()
+    private fun DataOutputStream.writeOptionalId(value: String?) {
+        writeBoolean(value != null)
+        if (value != null) writeId(value)
+    }
+    private fun DataInputStream.readOptionalId(): String? = when (readUnsignedByte()) {
+        0 -> null
+        1 -> readId()
+        else -> invalid("Unknown optional history identifier")
+    }
+    private fun digest(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes)
+    private fun checkFormat(condition: Boolean, reason: String) { if (!condition) invalid(reason) }
+    private fun invalid(reason: String): Nothing = throw InvalidPortableBackup(reason)
+    private inline fun <T> checked(block: () -> T): T = try {
+        block()
+    } catch (error: InvalidPortableBackup) {
+        throw error
+    } catch (error: IllegalArgumentException) {
+        throw InvalidPortableBackup("Invalid imported history evidence", error)
+    } catch (error: IOException) {
+        throw InvalidPortableBackup("Invalid imported history evidence", error)
+    }
+}

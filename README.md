@@ -4,6 +4,12 @@
 
 **[Mapa závazků a dalších kroků M2–M5](docs/CRAFTPLAN_MAPA_ZAVAZKU.md)** propojuje hlavní plán, katalog požadavků, schválené UX a skutečné ověření. Je to rozcestník, nikoli nový rozsah vývoje.
 
+### M2: samostatný záznam přenesené historie kopií
+
+**PASS 5. 12. 2026: 87/87 striktních offline JVM testů.** Binarizovaný prototyp zpětně přesně načte původní doklad i oddělené lokální odkazy. Rozlišuje živou kopii, kopii vyřazenou už ve zdroji a kopii vyřazenou až místně. Vždy vyžaduje shodu s očekávaným místním ID importu a SHA-256 zdroje, kontroluje délky, počty, integritu a jednoznačnost lokálních vazeb. Testy pokryly poškození, zkrácení, nepodporovanou verzi a neúnosný počet i se správným kontrolním součtem, cizí import, nejednoznačné mapování a odlišnost od spustitelného záznamu Galerie. Kontrolní součet není podpis ani oprávnění k mazání.
+
+Tato evidence nemění formát přenosného ZIPu, Room ani uživatelskou cestu. **NOT RUN:** fyzický test, skutečný zápis nebo export historie. Další krok je uložit evidenci ve stejné transakci jako importované položky a jeho místní doklad, bez odeslání do živé Galerie či do Koše; ověřit čtení po restartu a rollback. Před zapnutím je dále nutný opakovaný přenos historie s kompatibilitou a ověření opravdového místního výmazu bez opětovného vytvoření fotky.
+
 ### M2: bezzápisový prototyp přenosu historie starších kopií
 
 **PASS 5. 12. 2026: 83/83 striktních offline JVM testů.** Prototyp ponechává původní archivní doklad včetně nezměněného otisku, identity zálohy a záznamu o již vyřazených kopiích. Vedle něj tvoří oddělené vazby na nově přidělená ID existujících fotek a přesných revizí. V5 po odebrání zdroje i jedné staré kopie zachovala celou historii a nevytvořila náhradu za odstraněné položky. Na syntetickém starším archivu byl prokázán rozdíl mezi chybějící historickou revizí (zůstává jen archivní informace) a přítomnou revizí patřící jiné fotce (odmítnutí). Do plánovaných lokálních fotek se nevkládá spustitelný galerijní doklad ani místní oprávnění k mazání.
