@@ -34,8 +34,16 @@ internal class PortableBackupAndroidDocuments(private val context: Context) {
         return saveDocument(privateZip, createdDocument, wideQa = true)
     }
 
+    internal suspend fun saveWithProgress(
+        privateZip: File, createdDocument: Uri, wide: Boolean, onProgress: (BackupSaveProgress) -> Unit,
+    ): BackupHandoffReceipt {
+        check(!wide || canUseOrganizationTrashCandidate)
+        return saveDocument(privateZip, createdDocument, wide, onProgress)
+    }
+
     private suspend fun saveDocument(
         privateZip: File, createdDocument: Uri, wideQa: Boolean,
+        onProgress: ((BackupSaveProgress) -> Unit)? = null,
     ): BackupHandoffReceipt = withContext(Dispatchers.IO) {
         requireSafDocument(createdDocument)
         val write: () -> java.io.OutputStream = {
@@ -44,7 +52,8 @@ internal class PortableBackupAndroidDocuments(private val context: Context) {
         val read: () -> java.io.InputStream = {
             resolver.openInputStream(createdDocument) ?: throw BackupHandoffUnverified()
         }
-        if (wideQa) saveAndReadBackZip64Candidate(privateZip, write, read)
+        if (onProgress != null) saveAndReadBackWithProgress(privateZip, wideQa, write, read, onProgress)
+        else if (wideQa) saveAndReadBackZip64Candidate(privateZip, write, read)
         else saveAndReadBackPortableBackup(privateZip, write, read)
     }
 

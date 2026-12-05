@@ -103,4 +103,43 @@ class PortableBackupHandoffTest {
         }
     }
 
+    @Test
+    fun progressCountsSuccessfulWritesAndVerifiesOnlyAfterClosingTheDestination() = runBlocking {
+        val privateStage = folder.newFile().also { it.writeBytes(source) }
+        val events = mutableListOf<BackupSaveProgress>()
+        var closed = false
+        val out = object : ByteArrayOutputStream() {
+            override fun close() { closed = true; super.close() }
+        }
+        val receipt = saveAndReadBackWithProgress(privateStage, true, { out }, {
+            assertTrue(closed)
+            assertEquals(BackupSaveProgress.Verifying, events.last())
+            out.toByteArray().inputStream()
+        }) { progress ->
+            if (progress is BackupSaveProgress.Writing) assertEquals(out.size().toLong(), progress.written)
+            events += progress
+        }
+        val total = source.size.toLong()
+        assertEquals(BackupSaveProgress.Writing(0, total), events.first())
+        assertEquals(BackupSaveProgress.Writing(total, total), events[events.lastIndex - 1])
+        assertEquals(BackupSaveProgress.Verifying, events.last())
+        assertEquals(total, receipt.bytes)
+    }
+
+    @Test
+    fun failedCloseNeverAnnouncesVerificationOrReturnsAReceipt() = runBlocking {
+        val privateStage = folder.newFile().also { it.writeBytes(source) }
+        val events = mutableListOf<BackupSaveProgress>()
+        val broken = object : ByteArrayOutputStream() {
+            override fun close() { throw IOException("close failed") }
+        }
+        val result = runCatching {
+            saveAndReadBackWithProgress(privateStage, false, { broken }, {
+                error("Must not reopen failed destination")
+            }) { events += it }
+        }
+        assertEquals("close failed", result.exceptionOrNull()?.message)
+        assertFalse(events.contains(BackupSaveProgress.Verifying))
+    }
+
 }

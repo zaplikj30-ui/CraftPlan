@@ -13,6 +13,19 @@ internal class BackupHandoffUnverified : IOException("The new copy could not be 
 
 internal data class BackupHandoffReceipt(val bytes: Long, val sha256: String)
 
+internal sealed interface BackupSaveProgress {
+    data class Writing(val written: Long, val total: Long) : BackupSaveProgress
+    data object Verifying : BackupSaveProgress
+}
+
+internal suspend fun saveAndReadBackWithProgress(
+    privateStage: File, wide: Boolean, openNewDestination: () -> OutputStream,
+    reopenDestination: () -> InputStream, onProgress: (BackupSaveProgress) -> Unit,
+): BackupHandoffReceipt = copyAndReadBackPortableBackup(
+    privateStage, if (wide) PortableBackupArchivePolicy.ZIP64_CANDIDATE.maxBytes else MAX_BACKUP_FILE_BYTES,
+    openNewDestination, reopenDestination, onProgress,
+)
+
 /** Only for a NEW destination selected using Android CreateDocument. No append,
  * update, rename, delete, sharing, or claim about the provider's cloud upload.
  * The verified private source belongs to the caller and is not modified here. */
@@ -30,10 +43,13 @@ internal suspend fun saveAndReadBackZip64Candidate(
 
 private suspend fun copyAndReadBackPortableBackup(
     privateStage: File, maxBytes: Long, openNewDestination: () -> OutputStream, reopenDestination: () -> InputStream,
+    onProgress: ((BackupSaveProgress) -> Unit)? = null,
 ): BackupHandoffReceipt {
     val context = currentCoroutineContext()
     val expectedLength = privateStage.length()
     require(privateStage.isFile && expectedLength in 22..maxBytes)
+    onProgress?.invoke(BackupSaveProgress.Writing(0, expectedLength))
+    var lastProgressNanos = System.nanoTime()
     val digest = MessageDigest.getInstance("SHA-256")
     privateStage.inputStream().use { source ->
         val buffer = ByteArray(64 * 1024)
@@ -47,6 +63,13 @@ private suspend fun copyAndReadBackPortableBackup(
                 target.write(buffer, 0, count)
                 digest.update(buffer, 0, count)
                 remaining -= count
+                if (onProgress != null) {
+                    val now = System.nanoTime()
+                    if (remaining == 0L || now - lastProgressNanos >= 200_000_000L) {
+                        onProgress(BackupSaveProgress.Writing(expectedLength - remaining, expectedLength))
+                        lastProgressNanos = now
+                    }
+                }
             }
             if (source.read() != -1) throw BackupHandoffUnverified()
             target.flush()
@@ -56,6 +79,7 @@ private suspend fun copyAndReadBackPortableBackup(
     val expected = digest.digest()
     val actual = MessageDigest.getInstance("SHA-256")
     context.ensureActive()
+    onProgress?.invoke(BackupSaveProgress.Verifying)
     DigestInputStream(reopenDestination(), actual).use { readBack ->
         val buffer = ByteArray(64 * 1024)
         var remaining = expectedLength

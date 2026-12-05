@@ -1110,16 +1110,25 @@ internal class PortableBackupStore(
             allowOrganizationTrash = true, allowDetachedHistory = true)
     }
 
+    internal suspend fun exportForSettings(
+        wide: Boolean, includeTrash: Boolean, organizationTrash: Boolean,
+    ): PreparedSettingsBackup = archiveAccess.archive {
+        exportToPrivateStageLocked(
+            wide, if (wide) includeTrash else true, organizationTrash,
+            allowDetachedHistory = organizationTrash && allowCopyHistoryForFixture,
+        )
+    }
+
     private suspend fun exportToPrivateStage(
         wide: Boolean, includeTrash: Boolean = true, allowOrganizationTrash: Boolean = false,
         allowDetachedHistory: Boolean = false,
     ): File = archiveAccess.archive {
-        exportToPrivateStageLocked(wide, includeTrash, allowOrganizationTrash, allowDetachedHistory)
+        exportToPrivateStageLocked(wide, includeTrash, allowOrganizationTrash, allowDetachedHistory).file
     }
 
     private suspend fun exportToPrivateStageLocked(
         wide: Boolean, includeTrash: Boolean, allowOrganizationTrash: Boolean, allowDetachedHistory: Boolean,
-    ): File {
+    ): PreparedSettingsBackup {
         val policy = if (wide) PortableBackupArchivePolicy.ZIP64_CANDIDATE else PortableBackupArchivePolicy.CLASSIC
         val backup = capturedBackup(allowOrganizationTrash, includeTrash, allowDetachedHistory, policy)
         val cut = backup.cut
@@ -1147,7 +1156,7 @@ internal class PortableBackupStore(
                 checkpoint = { context.ensureActive() }, media = readMedia)
             context.ensureActive()
             completed = true
-            return stage
+            return PreparedSettingsBackup(stage, cut.documents.size, cut.includesTrash)
         } finally {
             if (!completed) stage.delete()
         }

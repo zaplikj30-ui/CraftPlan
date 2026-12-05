@@ -183,6 +183,20 @@ internal suspend fun exerciseWideBackupCopyTouch(
                     retain = retainedLocalBackup != null, launch = { tapLabel(R.string.backup_save) }) {
                     find(app.getString(R.string.backup_saved_verified))
                 }
+                val manifest = PortableBackupArchive.readImportedHistoryCandidate(local).cut
+                val persisted = checkNotNull(VerifiedBackupSummary.decode(
+                    app.getSharedPreferences("portable_backup_verified_save", 0)
+                        .getString("last_verified_save", null),
+                ))
+                check(persisted.bytes == local.length() && persisted.photos == manifest.documents.size &&
+                    persisted.includesTrash == manifest.includesTrash)
+                val date = java.util.Date(persisted.verifiedAtMillis)
+                val time = android.text.format.DateFormat.getDateFormat(app).format(date) + " " +
+                    android.text.format.DateFormat.getTimeFormat(app).format(date)
+                find(app.getString(R.string.backup_last_verified_summary, time,
+                    android.text.format.Formatter.formatFileSize(app, persisted.bytes), persisted.photos))
+                find(app.getString(if (persisted.includesTrash) R.string.backup_summary_with_trash
+                    else R.string.backup_summary_without_trash))
                 saveAndInspect(local)
                 checkCopied()
             } finally {

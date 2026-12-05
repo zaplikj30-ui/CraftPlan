@@ -33,6 +33,8 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import android.text.format.Formatter
 import java.util.UUID
+import java.util.Date
+import kotlinx.coroutines.flow.MutableStateFlow
 import java.io.File
 import java.time.LocalDate
 import kotlinx.coroutines.CancellationException
@@ -41,6 +43,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+private const val VERIFIED_BACKUP_KEY = "last_verified_save"
 
 private class BackupCopyRecoveryFailed(cause: Exception) : IllegalStateException(cause)
 
@@ -62,7 +66,16 @@ internal class PortableBackupUiState(
     private val reviewOnly: Boolean = false,
 ) {
     private val documents = PortableBackupAndroidDocuments(context.applicationContext)
-    private var archive: File? = null
+    private var archive: PreparedSettingsBackup? = null
+    private val summaryPreferences = context.applicationContext.getSharedPreferences(
+        "portable_backup_verified_save", Context.MODE_PRIVATE,
+    )
+    var lastVerifiedBackup by mutableStateOf(
+        VerifiedBackupSummary.decode(summaryPreferences.all[VERIFIED_BACKUP_KEY] as? String),
+    )
+        private set
+    var saveProgress by mutableStateOf<MutableStateFlow<BackupSaveProgress?>?>(null)
+        private set
     val hasTrashOption: Boolean get() = wideCandidate && newOperationsEnabled
     init {
         require(!reviewOnly || (!newOperationsEnabled && !hasCopyOption && !wideCandidate))
@@ -122,16 +135,14 @@ internal class PortableBackupUiState(
         if (archive != null || savingTrashChoice) return
         val withTrash = includeTrash
         start(R.string.backup_working_prepare) {
-            var generated: File? = null
+            var generated: PreparedSettingsBackup? = null
             try {
                 val shareable = withContext(Dispatchers.IO) {
-                    val store = backupStore()
-                    val file = if (documents.canUseOrganizationTrashCandidate && wideCandidate)
-                        store.exportOrganizationTrashCandidateToPrivateStage(withTrash)
-                    else if (wideCandidate) store.exportZip64CandidateToPrivateStage(withTrash)
-                        else store.exportToPrivateStage()
-                    generated = file
-                    file.length() <= MAX_BACKUP_FILE_BYTES
+                    val staged = backupStore().exportForSettings(
+                        wideCandidate, withTrash, wideCandidate && documents.canUseOrganizationTrashCandidate,
+                    )
+                    generated = staged
+                    staged.file.length() <= MAX_BACKUP_FILE_BYTES
                 }
                 archive = generated
                 canSharePrepared = shareable
@@ -139,7 +150,7 @@ internal class PortableBackupUiState(
                 notice = if (shareable) R.string.backup_prepared else R.string.backup_share_too_large
             } finally {
                 val abandoned = generated?.takeIf { it != archive }
-                if (abandoned != null) withContext(NonCancellable + Dispatchers.IO) { abandoned.delete() }
+                if (abandoned != null) withContext(NonCancellable + Dispatchers.IO) { abandoned.file.delete() }
             }
         }
     }
@@ -161,9 +172,23 @@ internal class PortableBackupUiState(
             return
         }
         start(R.string.backup_working_save) {
-            if (wideCandidate) documents.saveZip64CandidateDocument(source, uri)
-            else documents.saveNewDocument(source, uri)
-            notice = R.string.backup_saved_verified
+            val progress = MutableStateFlow<BackupSaveProgress?>(null)
+            saveProgress = progress
+            try {
+                val receipt = documents.saveWithProgress(source.file, uri, wideCandidate) {
+                    progress.value = it
+                }
+                val summary = VerifiedBackupSummary(
+                    System.currentTimeMillis(), receipt.bytes, source.photos, source.includesTrash,
+                )
+                val recorded = withContext(Dispatchers.IO) {
+                    summaryPreferences.edit().putString(VERIFIED_BACKUP_KEY, summary.encode()).commit()
+                }
+                if (recorded) lastVerifiedBackup = summary
+                notice = if (recorded) R.string.backup_saved_verified else R.string.backup_summary_write_failed
+            } finally {
+                saveProgress = null
+            }
         }
     }
 
@@ -172,7 +197,7 @@ internal class PortableBackupUiState(
         val source = archive ?: return
         if (!canSharePrepared) return
         start(R.string.backup_working_save) {
-            chooser = documents.prepareShareChooser(source, title)
+            chooser = documents.prepareShareChooser(source.file, title)
             notice = R.string.backup_share_waiting
         }
     }
@@ -491,7 +516,7 @@ internal class PortableBackupUiState(
         archive = null
         prepared = false
         canSharePrepared = false
-        if (old != null) scope.launch(Dispatchers.IO) { old.delete() }
+        if (old != null) scope.launch(Dispatchers.IO) { old.file.delete() }
     }
 
     private fun start(
@@ -584,6 +609,7 @@ internal fun PortableBackupDialog(state: PortableBackupUiState, onDismiss: () ->
     }
     val phase = state.restoreControl?.phase?.collectAsState()?.value
     val progress = state.restoreControl?.progress?.collectAsState()?.value
+    val saveProgress = state.saveProgress?.collectAsState()?.value
     val currentNotice = when (phase) {
         PortableBackupRestoreControl.Phase.FINALIZING -> R.string.backup_restore_finalizing
         PortableBackupRestoreControl.Phase.STOPPING -> R.string.backup_restore_stopping
@@ -698,7 +724,14 @@ internal fun PortableBackupDialog(state: PortableBackupUiState, onDismiss: () ->
                         }
                     }
                 }
-                currentNotice?.takeUnless { state.hasDirectRestoreReceipt &&
+                when (saveProgress) {
+                    is BackupSaveProgress.Writing -> Text(stringResource(R.string.backup_save_bytes,
+                        Formatter.formatFileSize(context, saveProgress.written),
+                        Formatter.formatFileSize(context, saveProgress.total)))
+                    BackupSaveProgress.Verifying -> Text(stringResource(R.string.backup_save_verifying))
+                    null -> Unit
+                }
+                currentNotice?.takeUnless { saveProgress != null }?.takeUnless { state.hasDirectRestoreReceipt &&
                     it == R.string.backup_direct_restore_check_failed && state.needsDirectRestoreReview
                 }?.let { Text(stringResource(it)) }
                 if (phase == PortableBackupRestoreControl.Phase.PREPARING && progress?.validating == false &&
@@ -707,6 +740,18 @@ internal fun PortableBackupDialog(state: PortableBackupUiState, onDismiss: () ->
                 }
                 if (phase == PortableBackupRestoreControl.Phase.PREPARING) {
                     TextButton(onClick = state::cancelRestore) { Text(stringResource(R.string.backup_cancel_restore)) }
+                }
+                if (state.newOperationsEnabled) {
+                    state.lastVerifiedBackup?.let { summary ->
+                        val time = android.text.format.DateFormat.getDateFormat(context)
+                            .format(Date(summary.verifiedAtMillis)) + " " +
+                            android.text.format.DateFormat.getTimeFormat(context).format(Date(summary.verifiedAtMillis))
+                        Text(stringResource(R.string.backup_last_verified_summary, time,
+                            Formatter.formatFileSize(context, summary.bytes), summary.photos))
+                        Text(stringResource(if (summary.includesTrash) R.string.backup_summary_with_trash
+                            else R.string.backup_summary_without_trash))
+                        Text(stringResource(R.string.backup_summary_scope))
+                    }
                 }
             }
         },
