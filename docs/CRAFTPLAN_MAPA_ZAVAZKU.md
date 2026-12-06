@@ -44,6 +44,10 @@ Potvrzení nyní vybraný ZIP uvolní až po skutečném přijetí obnovy. V odd
 - **Pozdější rozšíření, neblokuje M2:** ukázat, co přibylo nebo se změnilo oproti přesnému stavu poslední ověřené zálohy (fotografie, kóty, zařazení a Koš podle rozsahu). Přesný počet slibovat až po spolehlivém porovnání; pokud stav není známý, neukazovat nulu.
 - Rozsah určen po dohodě, že pořadí rozhodne Elizabeth. Průběh a přehled poslední ověřené zálohy spojit do jedné změny a ověřit v závěrečném interním sestavení M2. Počítadlo změn neblokuje uzavření; samotný záznam není implementace, výsledek testu ani povolení k vydání.
 
+### Otevřené: samostatný Kontakt zákazníka
+
+Pole telefonu nebo e-mailu z pracovního návrhu formuláře není součástí verze 1271. Při doplnění musí být nepovinné, uložené odděleně od adresy a poznámky, podporované při úpravě zákazníka a zachované v přenosné záloze, obnově i importu kopie. Starší zálohy musí zůstat čitelné a chybějící hodnotu doplnit jako prázdnou. Tento záznam není implementace ani změna datového schématu.
+
 ## Další etapy a jejich závislosti
 
 | Etapa | Nezapomenout před návrhem a při přejímce |
