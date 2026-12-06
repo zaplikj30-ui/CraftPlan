@@ -166,15 +166,15 @@ internal fun OrganizationHome(
         formId = UUID.randomUUID().toString()
         formKind = kind
     }
-    fun createTransferJob() {
+    fun createTransferCustomer() {
         createForTransfer = true
-        selectCustomer = true
+        create(OrganizationKind.CUSTOMER, null)
     }
 
     if (moveDialog && inSelection && !createForTransfer) {
         OrganizationMoveDialog(nodes, selected.size, state.organizationBusy, moveFailed,
             loadFailed = state.organizationFailed, onRetryLoad = state::refreshOrganization,
-            onCreateDestination = ::createTransferJob,
+            onCreateDestination = ::createTransferCustomer,
             onDismiss = { if (!state.organizationBusy) { moveDialog = false; moveFailed = false } },
             onMove = { destination ->
                 state.moveOrganizationPhotos(selected, destination) { succeeded ->
@@ -188,10 +188,7 @@ internal fun OrganizationHome(
     if (copyDialog && inSelection && !createForTransfer) {
         OrganizationMoveDialog(nodes, selected.size, state.organizationBusy, copyFailed,
             loadFailed = state.organizationFailed, onRetryLoad = state::refreshOrganization,
-            onCreateDestination = {
-                createForTransfer = true
-                create(OrganizationKind.CUSTOMER, null)
-            },
+            onCreateDestination = ::createTransferCustomer,
             onDismiss = { if (!state.organizationBusy) { copyDialog = false; copyFailed = false } },
             onMove = { destination ->
                 state.copyOrganizationPhotos(selected, destination) {

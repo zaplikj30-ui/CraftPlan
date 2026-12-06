@@ -262,14 +262,13 @@
     <string name="organization_trash_restored">Fotografie se vrátily na původní místo.</string>
     <string name="organization_trash_recovered">Obnovené z koše</string>
     <string name="organization_trash_restored_recovery">Fotografie, jejichž původní místo už neexistuje, najdeš v přehledu Obnovené z koše.</string>
-    <string name="organization_move_photos">Přesunout do zakázky nebo složky</string>
+    <string name="organization_move_photos">Přesunout fotky</string>
     <string name="organization_move_confirm">Přesunout</string>
     <string name="organization_move_destination">Cíl: %1$s</string>
-    <string name="organization_move_no_destinations">Není tu žádná dostupná zakázka. Založ novou a výběr fotek zůstane označený.</string>
     <string name="organization_move_failed">Přesun se nepodařilo potvrdit. Zkontroluj, kde fotky jsou, a zkus to znovu.</string>
     <string name="organization_copy_photos">Kopírovat fotky</string>
     <string name="organization_copy_confirm">Kopírovat</string>
-    <string name="organization_copy_no_destinations">Není tu žádný cíl. Založ zákazníka a výběr fotek zůstane označený.</string>
+    <string name="organization_transfer_no_destinations">Není tu žádný cíl. Založ zákazníka a výběr fotek zůstane označený.</string>
     <string name="organization_copy_start_failed">Kopírování se nepodařilo zahájit. Zkontroluj výběr, cíl a volné místo.</string>
     <string name="organization_copy_pending">Nedokončené kopírování</string>
     <string name="organization_copy_committed">Kopírování dokončeno</string>

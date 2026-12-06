@@ -37,6 +37,12 @@ internal data class OrganizationNode(
     val kind get() = OrganizationKind.entries.single { it.code == kindCode }
 }
 
+/** Both transfers may target the already-supported customer-level unassigned placement. */
+internal fun OrganizationNode.acceptsPhotoTransfer(): Boolean = when (kind) {
+    OrganizationKind.CUSTOMER -> parentId == null
+    OrganizationKind.JOB, OrganizationKind.FOLDER -> true
+}
+
 // Written before the source is handed to another app or staged. The first
 // durable document publication makes it visible, not this reservation.
 @Entity(
@@ -176,7 +182,7 @@ internal class OrganizationStore(
             val hidden = hiddenNodesInTransaction()
             if (destination in hidden) throw OrganizationTreeTrashConflict()
             val node = checkNotNull(dao.node(destination))
-            require(node.kind == OrganizationKind.JOB || node.kind == OrganizationKind.FOLDER)
+            require(node.acceptsPhotoTransfer())
             val actual = expectedSources.keys.associateWith { id ->
                 check(id != PhotoId.SYNTHETIC_WORKBENCH && head(id.documentId)?.revisionId != null)
                 if (photoTrash?.isTrashed(id.documentId) == true) throw PhotoTrashConflict()

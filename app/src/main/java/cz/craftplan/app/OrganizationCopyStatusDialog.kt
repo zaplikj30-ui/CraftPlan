@@ -27,7 +27,7 @@ internal fun OrganizationCopyStatusDialog(
 ) {
     val completed = work.receipt != null
     val path = remember(nodes, work.intent.destination) {
-        moveDestinationPaths(nodes, includeCustomers = true).firstOrNull { it.last().id == work.intent.destination }
+        photoDestinationPaths(nodes).firstOrNull { it.last().id == work.intent.destination }
     }
     AlertDialog(
         onDismissRequest = { if (!busy) onClose() },

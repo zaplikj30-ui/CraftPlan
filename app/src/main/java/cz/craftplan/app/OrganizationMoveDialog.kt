@@ -71,7 +71,7 @@ internal fun OrganizationMoveDialog(
     loadFailed: Boolean, onRetryLoad: () -> Unit, onCreateDestination: () -> Unit,
     onDismiss: () -> Unit, onMove: (String) -> Unit, copy: Boolean = false, canConfirm: Boolean = true,
 ) {
-    val paths = remember(nodes, copy) { moveDestinationPaths(nodes.orEmpty(), includeCustomers = copy) }
+    val paths = remember(nodes) { photoDestinationPaths(nodes.orEmpty()) }
     val availability = organizationDestinationAvailability(nodes, loadFailed, paths)
     val rawLabels = paths.map { path ->
         val id = path.last().id
@@ -85,7 +85,6 @@ internal fun OrganizationMoveDialog(
     }
     val title = if (copy) R.string.organization_copy_photos else R.string.organization_move_photos
     val confirm = if (copy) R.string.organization_copy_confirm else R.string.organization_move_confirm
-    val empty = if (copy) R.string.organization_copy_no_destinations else R.string.organization_move_no_destinations
     val failure = if (copy) R.string.organization_copy_start_failed else R.string.organization_move_failed
     var destination by remember { mutableStateOf<String?>(null) }
     val current = paths.firstOrNull { it.last().id == destination }
@@ -101,9 +100,9 @@ internal fun OrganizationMoveDialog(
                         Text(stringResource(R.string.organization_load_failed))
                     }
                     OrganizationDestinationAvailability.EMPTY -> {
-                        Text(stringResource(empty))
+                        Text(stringResource(R.string.organization_transfer_no_destinations))
                         TextButton(onClick = onCreateDestination, enabled = !busy) {
-                            Text(stringResource(if (copy) R.string.organization_new_customer else R.string.organization_new_job))
+                            Text(stringResource(R.string.organization_new_customer))
                         }
                     }
                     OrganizationDestinationAvailability.AVAILABLE -> LazyColumn(Modifier.heightIn(max = 220.dp)) {

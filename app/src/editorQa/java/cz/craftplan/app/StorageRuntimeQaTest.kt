@@ -379,15 +379,17 @@ class StorageRuntimeQaTest {
             assertTrue(runCatching { organization.moveConfirmedPhotos(
                 mapOf(loose to null, pending.photoId to null), destination.id,
             ) }.isFailure)
+            val toCustomer = mapOf(loose to null, placedId to source.id)
+            organization.moveConfirmedPhotos(toCustomer, customer.id)
+            organization.moveConfirmedPhotos(toCustomer, customer.id)
+            assertEquals(setOf(loose, placedId), imports.list().inOrganization(customer.id).toSet())
+            assertTrue(imports.list().inOrganization(source.id).isEmpty())
             assertTrue(runCatching { organization.moveConfirmedPhotos(
-                mapOf(loose to null), customer.id,
-            ) }.isFailure)
-            assertTrue(runCatching { organization.moveConfirmedPhotos(
-                mapOf(loose to null, placedId to "stale"), destination.id,
+                mapOf(loose to customer.id, placedId to "stale"), destination.id,
             ) }.exceptionOrNull() is DocumentConflict)
-            assertEquals(listOf(loose), imports.list().inOrganization(null))
-            assertEquals(listOf(placedId), imports.list().inOrganization(source.id))
-            val selection = mapOf(loose to null, placedId to source.id)
+            assertEquals(setOf(loose, placedId), imports.list().inOrganization(customer.id).toSet())
+            assertTrue(imports.list().inOrganization(null).isEmpty())
+            val selection = mapOf(loose to customer.id, placedId to customer.id)
             organization.moveConfirmedPhotos(selection, destination.id)
             organization.moveConfirmedPhotos(selection, destination.id)
         }

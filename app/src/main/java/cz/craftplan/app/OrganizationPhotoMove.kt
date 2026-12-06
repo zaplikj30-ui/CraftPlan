@@ -19,12 +19,9 @@ internal fun toggleVisiblePhotoSelection(
 }
 
 /** Root-to-leaf paths distinguish same-named folders; incomplete/cyclic paths are not offered. */
-internal fun moveDestinationPaths(
-    nodes: List<OrganizationNode>, includeCustomers: Boolean = false,
-): List<List<OrganizationNode>> {
+internal fun photoDestinationPaths(nodes: List<OrganizationNode>): List<List<OrganizationNode>> {
     val byId = nodes.associateBy { it.id }
     return nodes.mapNotNull { target ->
-        if (!includeCustomers && target.kind == OrganizationKind.CUSTOMER) return@mapNotNull null
         val path = mutableListOf(target)
         val seen = hashSetOf(target.id)
         var child = target

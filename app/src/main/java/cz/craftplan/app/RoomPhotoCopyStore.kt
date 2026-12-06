@@ -311,7 +311,7 @@ internal class RoomPhotoCopyStore(
         value.length == 36 && runCatching { UUID.fromString(value).toString() == value }.getOrDefault(false)
 
     private suspend fun verifyDestination(id: String, hidden: Set<String>): OrganizationNode =
-        organization.node(id)?.takeIf { id !in hidden && it.acceptsPhotoCopies() }
+        organization.node(id)?.takeIf { id !in hidden && it.acceptsPhotoTransfer() }
             ?: throw PhotoCopyConflict()
 
     private suspend fun DocumentDao.readSources(
@@ -372,7 +372,7 @@ internal class RoomPhotoCopyStore(
                 }
 
                 override suspend fun acceptsDestination(id: String): Boolean =
-                    id == intent.destination && id !in hidden && organization.node(id)?.acceptsPhotoCopies() == true
+                    id == intent.destination && id !in hidden && organization.node(id)?.acceptsPhotoTransfer() == true
 
                 override suspend fun sourceIsUnchanged(source: BackupDocument, photo: StoredPhoto): Boolean {
                     val id = source.head.documentId
