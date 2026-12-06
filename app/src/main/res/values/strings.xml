@@ -432,6 +432,9 @@
     <string name="organization_save_folder">Uložit složku</string>
     <string name="organization_save_customer">Uložit zákazníka</string>
     <string name="organization_choose_customer">Vyber zákazníka pro zakázku</string>
+    <string name="organization_kind_customer">Zákazník</string>
+    <string name="organization_kind_job">Zakázka</string>
+    <string name="organization_kind_folder">Složka</string>
     <string name="organization_customer_at">Zákazník · %1$s</string>
     <string name="organization_job_at">Zakázka · %1$s</string>
     <string name="organization_folder_at">Složka · %1$s</string>

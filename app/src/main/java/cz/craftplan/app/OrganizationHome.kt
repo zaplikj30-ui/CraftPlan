@@ -455,16 +455,25 @@ internal fun OrganizationHome(
                     Text(stringResource(R.string.organization_back))
                 }
             }
-            Text(
-                when {
-                    current != null -> nodeLabel(current)
-                    gallery == GallerySource.RECOVERED -> stringResource(R.string.organization_trash_recovered)
-                    gallery != null -> stringResource(R.string.organization_gallery)
-                    navigating -> stringResource(R.string.organization_jobs)
-                    else -> stringResource(R.string.app_name)
-                }, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge,
-                maxLines = 2,
-            )
+            Column(Modifier.weight(1f)) {
+                if (current != null) {
+                    Text(stringResource(when (current.kind) {
+                        OrganizationKind.CUSTOMER -> R.string.organization_kind_customer
+                        OrganizationKind.JOB -> R.string.organization_kind_job
+                        OrganizationKind.FOLDER -> R.string.organization_kind_folder
+                    }), style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Text(
+                    when {
+                        current != null -> nodeLabel(current)
+                        gallery == GallerySource.RECOVERED -> stringResource(R.string.organization_trash_recovered)
+                        gallery != null -> stringResource(R.string.organization_gallery)
+                        navigating -> stringResource(R.string.organization_jobs)
+                        else -> stringResource(R.string.app_name)
+                    }, style = MaterialTheme.typography.titleLarge, maxLines = 2,
+                )
+            }
             OrganizationViewMenu(viewMode, canNavigate, state::chooseOrganizationViewMode)
             if (current?.kind == OrganizationKind.CUSTOMER || current?.kind == OrganizationKind.JOB) {
                 val node = checkNotNull(current)
@@ -567,10 +576,10 @@ internal fun OrganizationHome(
                         Text(stringResource(R.string.organization_new_job))
                     }
                 }
-            } else if (current != null) {
+            } else if (current != null && !inSelection) {
                 val kind = if (current.kind == OrganizationKind.CUSTOMER) OrganizationKind.JOB else OrganizationKind.FOLDER
                 item(span = { GridItemSpan(maxLineSpan) }) {
-                    TextButton(onClick = { create(kind, current.id) }, enabled = canNavigate && !inSelection) {
+                    TextButton(onClick = { create(kind, current.id) }, enabled = canNavigate) {
                         Text(stringResource(if (kind == OrganizationKind.JOB) R.string.organization_new_job
                             else R.string.organization_new_folder))
                     }
