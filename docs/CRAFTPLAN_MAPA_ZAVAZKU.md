@@ -76,6 +76,20 @@ Brána pro první ukládané tvary: po přidání tvaru musí zůstat staré JPE
 
 Rozsah posouzení: cílená kontrola dnešních rozhraní editoru, revizí a kopírování, nikoliv schválení nového formátu či nezávislý audit. Bez plošného přepisu M1/M2, další hranice ověřovat před každým zásahem do trvalého ukládání.
 
+### M3: posouzení architektury a rozhodnutí k prvnímu ukládanému tvaru
+
+**Rozhodnutí:** zachovat jeden fotografický editor, jedno trvalé potvrzení revize a jeden mechanismus kopírování identit. Pro první výřez přidat obdélník/čtverec jako typované prvky v nové verzi fotografického snímku revize, nikoliv vlastními soubory vedle zálohy ani přetížením kóty. Obyčejné kóty ponechat beze změny. Tvar má stabilní ID, polohu v obrazu a samostatné přesné volitelné skutečné rozměry. Společný výběr rozlišuje typ prvku, koncový/rohový úchop, popisek a tělo. Historie ukládá potvrzenou editovatelnou scénu všech typů jako jeden krok; náhledy tahu do historie ani na disk nejdou.
+
+**Nejdůležitější zjištění z kódu:** `DocumentRepository` dnes při nečitelném posledním snímku zkouší starší revizi. Pro novější neznámou verzi to není bezpečný způsob zobrazení: mohl by vzniknout dojem, že fotografie s chybějícími tvary je úplná. Rozlišit neznámou verzi od skutečně poškozených dat, v podporovaném čteči ji odmítnout bez návratu do staré revize. Pro starou 1271, kterou už nezměníme, před zapnutím nového zápisu ověřit, že pokus o návrat ke starší aplikaci nespustí starý zapisovač na novém prostoru. V úvahu připadá pevná verze schématu s bezpečnou migrací dopředu a odmítnutím downgrade; pouhé zvýšení verze APK ani samotný nový formát revize nejsou důkazem ochrany. Nesmí se mazat data při chybě migrace.
+
+**Kopie a obnova:** obě cesty kopie mají využít společné typované mapování identit napříč všemi revizemi. Kopie dostane nová ID, čistá obnova zachová původní ID a editovatelné hodnoty. Nová záloha musí natažením do starého CraftPlanu selhat před první změnou cíle, ne otevřít jen část archivu. Podporovaný čteč M3 musí dál číst starší snímky v1–v5 a staré zálohy; limity a validaci nevypínat. Brána pro první tvar: starý dokument → otevření, nový tvar → Undo/Redo → restart, obě cesty kopie, čistá obnova, neznámá verze a přerušený zápis. Praktická zkouška oddělené schválené APK následuje, nikoli náhrada testu uloženého formátu.
+
+**Přílohy:** neukládat obraz, zvuk, video ani PDF do malého snímku revize. V revizi jen ověřené odkazy na soukromá média s evidovanou identitou, velikostí a hashem. Potvrdit poznámku až po potvrzení originálu a vazby v revizi; pokus při změně cíle nesmí přiřadit soubor jinam. Současný `BackupCut` eviduje média fotografií, ne obecné přílohy; před povolením příloh musí záloha, import, Koš a obnova znát jejich vazby a všechny historické odkazy. Toto je samostatná bezpečnostní brána, ne blokace geometrie a čistě textových prvků.
+
+**Půdorys a plány:** stěna, plán zakázky a výchozí šablona mají vlastní stabilní identity. Odkaz na fotku není kopie bajtů a při přesunu ji identita neopustí; Koš/obnova a kopie musí vazby řešit výslovně. U rozdělení stěny zachovat jednoznačné vazby, nejasnou vazbu nepřiřazovat potichu. Založený plán uchovává vlastní kopii obsahu šablony a předané PDF odkazuje na konkrétní neměnnou revizi. První orientační plán má vzniknout i bez půdorysu.
+
+Stav: vlastní statické architektonické posouzení a pořadí realizace zapsáno; nový formát, migrace, UI a provázané zkoušky na zařízení dosud NOT RUN. Dílčí nezávislou kontrolu zaměřit na skutečný diff zápisu, obnovy a downgrade, až bude co kontrolovat. Zbytek bezpečné práce může pokračovat.
+
 ## Další etapy a jejich závislosti
 
 | Etapa | Nezapomenout před návrhem a při přejímce |
