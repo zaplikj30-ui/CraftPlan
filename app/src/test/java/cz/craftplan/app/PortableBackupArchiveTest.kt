@@ -221,6 +221,27 @@ class PortableBackupArchiveTest {
     }
 
     @Test
+    fun backupPreservesCustomerLevelCopyAndItsReceipt() {
+        val base = cut()
+        val customer = base.nodes.single { it.kind == OrganizationKind.CUSTOMER }
+        val source = base.documents.last()
+        val plan = planOrganizationPhotoCopy(listOf(source), customer)
+        val copy = plan.photos.single()
+        val receipt = PhotoCopyReceipt(plan.intent.operationId, sha256(sample), customer.id,
+            listOf(PhotoCopyOrigin(copy.target.head.documentId, source.head.documentId,
+                checkNotNull(source.head.revisionId))))
+        val operation = BackupCopyOperation(plan.intent, receipt)
+        val archive = folder.newFile()
+        PortableBackupArchive.write(archive, base.copy(documents = base.documents + copy.target,
+            copyOperations = listOf(operation))) { sample }
+        val decoded = PortableBackupArchive.read(archive)
+        assertEquals(listOf(operation), decoded.copyOperations)
+        assertEquals(customer.id,
+            decoded.documents.single { it.head == copy.target.head }.nodeId)
+        assertEquals(source.nodeId, decoded.documents.single { it.head == source.head }.nodeId)
+    }
+
+    @Test
     fun candidateOrganizationTrashReaderCanStillDecodeEarlierManifestVersions() {
         val base = cut()
         val saved = base.documents.last()

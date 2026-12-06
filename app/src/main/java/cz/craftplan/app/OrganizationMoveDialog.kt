@@ -68,14 +68,14 @@ internal fun OrganizationSelectionBar(
 @Composable
 internal fun OrganizationMoveDialog(
     nodes: List<OrganizationNode>?, count: Int, busy: Boolean, failed: Boolean,
-    loadFailed: Boolean, onRetryLoad: () -> Unit, onCreateJob: () -> Unit,
+    loadFailed: Boolean, onRetryLoad: () -> Unit, onCreateDestination: () -> Unit,
     onDismiss: () -> Unit, onMove: (String) -> Unit, copy: Boolean = false, canConfirm: Boolean = true,
 ) {
-    val paths = remember(nodes) { moveDestinationPaths(nodes.orEmpty()) }
+    val paths = remember(nodes, copy) { moveDestinationPaths(nodes.orEmpty(), includeCustomers = copy) }
     val availability = organizationDestinationAvailability(nodes, loadFailed, paths)
     val rawLabels = paths.map { path ->
         val id = path.last().id
-        id to movePathLabel(path)
+        id to organizationPhotoDestinationLabel(path)
     }
     val duplicates = remember(rawLabels) {
         rawLabels.groupingBy { it.second }.eachCount().filterValues { it > 1 }.keys
@@ -102,8 +102,8 @@ internal fun OrganizationMoveDialog(
                     }
                     OrganizationDestinationAvailability.EMPTY -> {
                         Text(stringResource(empty))
-                        TextButton(onClick = onCreateJob, enabled = !busy) {
-                            Text(stringResource(R.string.organization_new_job))
+                        TextButton(onClick = onCreateDestination, enabled = !busy) {
+                            Text(stringResource(if (copy) R.string.organization_new_customer else R.string.organization_new_job))
                         }
                     }
                     OrganizationDestinationAvailability.AVAILABLE -> LazyColumn(Modifier.heightIn(max = 220.dp)) {
@@ -135,8 +135,9 @@ internal fun OrganizationMoveDialog(
 }
 
 @Composable
-private fun movePathLabel(path: List<OrganizationNode>): String {
+internal fun organizationPhotoDestinationLabel(path: List<OrganizationNode>): String {
     val parts = ArrayList<String>(path.size)
     for (node in path) parts += nodeLabel(node)
+    if (path.last().kind == OrganizationKind.CUSTOMER) parts += stringResource(R.string.organization_unassigned)
     return parts.joinToString(" / ")
 }

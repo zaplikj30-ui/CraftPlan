@@ -251,7 +251,7 @@ internal fun checkGalleryDeviceLoad(storage: DocumentStorage, count: Int, first:
                     putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, name)
                 }))
             }
-            fun selectThree() {
+            fun selectThree(copy: Boolean = false) {
                 val tile = waitNode(tile1) {
                     var n = nodes().firstOrNull { it.text?.toString() == tile1 }
                     while (n != null && n.actionList.none { it.id == action }) n = n.parent
@@ -262,7 +262,7 @@ internal fun checkGalleryDeviceLoad(storage: DocumentStorage, count: Int, first:
                 click(label(app.getString(R.string.import_open_confirmed, 3)))
                 label(app.getString(R.string.organization_selection_count, 3))
                 press(R.string.organization_selection_actions)
-                press(R.string.organization_move_photos)
+                press(if (copy) R.string.organization_copy_photos else R.string.organization_move_photos)
             }
             press(R.string.organization_back)
             click(label(mode(R.string.organization_view_large)))
@@ -308,6 +308,20 @@ internal fun checkGalleryDeviceLoad(storage: DocumentStorage, count: Int, first:
             check(kotlinx.coroutines.runBlocking { ids.all { placement.placement(it) == folder.id } })
             click(label("QA složka"))
             label(app.getString(R.string.import_open_confirmed, 3))
+            selectThree(copy = true)
+            val customerPath = "QA zákazník / " + text(R.string.organization_unassigned)
+            click(label(customerPath))
+            press(R.string.organization_copy_confirm)
+            label(text(R.string.organization_copy_committed))
+            label(app.getString(R.string.organization_move_destination, customerPath))
+            val work = onMain { checkNotNull(state.organizationCopyWork) }
+            val receipt = checkNotNull(work.receipt)
+            val customer = onMain { state.organizationNodes.orEmpty().single { it.kind == OrganizationKind.CUSTOMER } }
+            check(receipt.destination == customer.id)
+            check(kotlinx.coroutines.runBlocking {
+                ids.all { placement.placement(it) == folder.id } &&
+                    receipt.origins.size == 3 && receipt.origins.all { placement.placement(PhotoId(it.targetId)) == customer.id }
+            })
             inst.sendStatus(2, Bundle().apply {
                 putString("stream", "\nCRAFTPLAN_THREE_PHOTOS_MOVED_TO_NEW_JOB_AND_FOLDER\n")
             })

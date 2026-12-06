@@ -131,7 +131,7 @@ class OrganizationPhotoCopyPlanTest {
             planOrganizationPhotoCopy(emptyList(), destination)
         }
         assertThrows(IllegalArgumentException::class.java) {
-            planOrganizationPhotoCopy(listOf(valid), destination.copy(kindCode = OrganizationKind.CUSTOMER.code, parentId = null))
+            planOrganizationPhotoCopy(listOf(valid), destination.copy(kindCode = OrganizationKind.CUSTOMER.code, parentId = destination.id))
         }
         assertThrows(InvalidPortableBackup::class.java) {
             planOrganizationPhotoCopy(listOf(valid, valid), destination)
@@ -140,5 +140,18 @@ class OrganizationPhotoCopyPlanTest {
             val invalid = valid.copy(revisions = valid.revisions.dropLast(1))
             planOrganizationPhotoCopy(listOf(invalid), destination)
         }
+    }
+    @Test
+    fun copyDirectlyToCustomerUsesUnassignedPlacementAndKeepsSourcePlacements() {
+        val sources = listOf(document(null), document(id()), document(id()))
+        val customer = job().copy(kindCode = OrganizationKind.CUSTOMER.code, parentId = null)
+        val plan = planOrganizationPhotoCopy(sources, customer)
+        assertEquals(customer.id, plan.destination)
+        assertEquals(sources.map { it.nodeId }, plan.photos.map { it.source.nodeId })
+        assertEquals(List(3) { customer.id }, plan.photos.map { it.target.nodeId })
+        assertEquals(3, plan.photos.map { it.target.head.documentId }.toSet().size)
+        assertTrue(plan.photos.none { it.source.head.documentId == it.target.head.documentId })
+        assertEquals(plan.photos.map { it.target.head },
+            planOrganizationPhotoCopy(plan.intent, sources, customer).photos.map { it.target.head })
     }
 }

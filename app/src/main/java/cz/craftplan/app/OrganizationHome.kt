@@ -161,6 +161,11 @@ internal fun OrganizationHome(
         moveFailed = false
     }
 
+    fun create(kind: OrganizationKind, parentId: String?) {
+        formParent = parentId
+        formId = UUID.randomUUID().toString()
+        formKind = kind
+    }
     fun createTransferJob() {
         createForTransfer = true
         selectCustomer = true
@@ -169,7 +174,7 @@ internal fun OrganizationHome(
     if (moveDialog && inSelection && !createForTransfer) {
         OrganizationMoveDialog(nodes, selected.size, state.organizationBusy, moveFailed,
             loadFailed = state.organizationFailed, onRetryLoad = state::refreshOrganization,
-            onCreateJob = ::createTransferJob,
+            onCreateDestination = ::createTransferJob,
             onDismiss = { if (!state.organizationBusy) { moveDialog = false; moveFailed = false } },
             onMove = { destination ->
                 state.moveOrganizationPhotos(selected, destination) { succeeded ->
@@ -183,7 +188,10 @@ internal fun OrganizationHome(
     if (copyDialog && inSelection && !createForTransfer) {
         OrganizationMoveDialog(nodes, selected.size, state.organizationBusy, copyFailed,
             loadFailed = state.organizationFailed, onRetryLoad = state::refreshOrganization,
-            onCreateJob = ::createTransferJob,
+            onCreateDestination = {
+                createForTransfer = true
+                create(OrganizationKind.CUSTOMER, null)
+            },
             onDismiss = { if (!state.organizationBusy) { copyDialog = false; copyFailed = false } },
             onMove = { destination ->
                 state.copyOrganizationPhotos(selected, destination) {
@@ -294,11 +302,6 @@ internal fun OrganizationHome(
         )
     }
 
-    fun create(kind: OrganizationKind, parentId: String?) {
-        formParent = parentId
-        formId = UUID.randomUUID().toString()
-        formKind = kind
-    }
     fun openGallerySource(source: GallerySource) {
         if (source == gallery) return
         if (source == GallerySource.JOBS) state.showCustomers()

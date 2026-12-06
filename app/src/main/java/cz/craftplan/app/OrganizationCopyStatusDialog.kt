@@ -27,7 +27,7 @@ internal fun OrganizationCopyStatusDialog(
 ) {
     val completed = work.receipt != null
     val path = remember(nodes, work.intent.destination) {
-        moveDestinationPaths(nodes).firstOrNull { it.last().id == work.intent.destination }
+        moveDestinationPaths(nodes, includeCustomers = true).firstOrNull { it.last().id == work.intent.destination }
     }
     AlertDialog(
         onDismissRequest = { if (!busy) onClose() },
@@ -36,9 +36,7 @@ internal fun OrganizationCopyStatusDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (path != null) {
-                    val labels = mutableListOf<String>()
-                    for (node in path) labels += nodeLabel(node)
-                    Text(stringResource(R.string.organization_move_destination, labels.joinToString(" / ")))
+                    Text(stringResource(R.string.organization_move_destination, organizationPhotoDestinationLabel(path)))
                 } else Text(stringResource(R.string.organization_copy_destination_unavailable))
                 Text(stringResource(
                     if (completed && ready) R.string.organization_copy_finished_count else R.string.organization_selection_count,

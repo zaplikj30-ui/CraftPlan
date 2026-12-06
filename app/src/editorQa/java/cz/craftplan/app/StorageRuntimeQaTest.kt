@@ -45,7 +45,19 @@ class StorageRuntimeQaTest {
         check(android.os.StatFs(context.cacheDir.path).availableBytes >= 1024L * 1024 * 1024)
         withDatabase { db ->
             val (organization, imports) = organizedImports(db)
-            val storage = DocumentStorage(repository(db), imports, organization)
+            val copies = if (args.getString("craftplanGalleryTransferQa") == "true") {
+                OrganizationCopySession(copyStore(db), object : OrganizationCopyCheckpoint {
+                    private var pending: UUID? = null
+                    override fun read(): UUID? = pending
+                    override fun write(id: UUID?) { pending = id }
+                }) { expected ->
+                    val workspace = imports.list()
+                    check(expected.all { (photo, node) ->
+                        photo in workspace.confirmed && workspace.placements[photo.name] == node
+                    })
+                }
+            } else null
+            val storage = DocumentStorage(repository(db), imports, organization, copies = copies)
             val bitmap = android.graphics.Bitmap.createBitmap(96, 72, android.graphics.Bitmap.Config.ARGB_8888)
             var added = 0
             try {
@@ -725,6 +737,55 @@ class StorageRuntimeQaTest {
                     check(archive.delete())
                     if (historical.exists()) check(historical.delete())
                 }
+            }
+        }
+
+    @Test
+    fun m2CopiesThreePhotosDirectlyToCustomerAndKeepsPlacementAfterRestore() =
+        isolated(allowIsolatedM2Tablet = true) {
+            val first = PhotoId(UUID.randomUUID().toString())
+            val original = seedV2Photo(first)
+            withDatabase { db ->
+                val (organization, imports) = organizedImports(db)
+                val customer = organization.create(UUID.randomUUID().toString(), OrganizationKind.CUSTOMER,
+                    null, "Cvičný zákazník", "", "")
+                val sources = listOf(first) + List(2) {
+                    val staged = imports.receiveInto(photoBytes.inputStream(), null, PhotoQuality.FULL, null)
+                    imports.confirm(staged, StoredPhoto.synthetic.copy(id = staged.photoId, mediaId = UUID.randomUUID()))
+                    staged.photoId
+                }
+                val operation = UUID.randomUUID()
+                val copy = copyStore(db)
+                val intent = copy.pin(operation, sources.associateWith { null }, customer.id)
+                copy.reserve(intent)
+                val receipt = copy.resume(operation)
+                assertEquals(receipt, copy.resume(operation))
+                assertEquals(3, receipt.origins.size)
+                val targets = receipt.origins.map { PhotoId(it.targetId) }.toSet()
+                assertEquals(sources.toSet(), imports.list().inOrganization(null).toSet())
+                assertEquals(targets, imports.list().inOrganization(customer.id).toSet())
+                assertEquals(listOf(customer), organization.nodes())
+                assertEquals(original.snapshot, imports.open(first).snapshot)
+                val mapping = receipt.origins.associateBy { it.sourceId }
+                val firstCopy = imports.open(PhotoId(mapping.getValue(first.documentId).targetId))
+                assertArrayEquals(imports.open(first).photoBytes, firstCopy.photoBytes)
+                assertEquals(original.snapshot.dimensions.size, firstCopy.snapshot.dimensions.size)
+                for ((before, after) in original.snapshot.dimensions.zip(firstCopy.snapshot.dimensions)) {
+                    assertEquals(before.copy(id = after.id, photoId = after.photoId), after)
+                }
+                val archive = backupStore(db, imports).exportToPrivateStage()
+                try {
+                    val target = newBackupTarget()
+                    target.withDatabase { restored ->
+                        val (restoredOrganization, restoredImports) = target.organizedImports(restored)
+                        val cut = archive.inputStream().use { target.backupStore(restored, restoredImports).restoreClean(it) }
+                        assertEquals(listOf(BackupCopyOperation(intent, receipt)), cut.copyOperations)
+                        assertEquals(listOf(customer), restoredOrganization.nodes())
+                        assertEquals(sources.toSet(), restoredImports.list().inOrganization(null).toSet())
+                        assertEquals(targets, restoredImports.list().inOrganization(customer.id).toSet())
+                        assertEquals(firstCopy.snapshot, restoredImports.open(firstCopy.snapshot.photo.id).snapshot)
+                    }
+                } finally { check(archive.delete()) }
             }
         }
 

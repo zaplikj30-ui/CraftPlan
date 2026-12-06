@@ -26,6 +26,11 @@ internal data class OrganizationPhotoCopy(
     val targetPhoto: StoredPhoto,
 )
 
+internal fun OrganizationNode.acceptsPhotoCopies(): Boolean = when (kind) {
+    OrganizationKind.CUSTOMER -> parentId == null
+    OrganizationKind.JOB, OrganizationKind.FOLDER -> true
+}
+
 internal fun planOrganizationPhotoCopy(
     sources: List<BackupDocument>,
     destination: OrganizationNode,
@@ -39,7 +44,7 @@ internal fun planOrganizationPhotoCopy(
     sources: List<BackupDocument>,
     destination: OrganizationNode,
 ): OrganizationPhotoCopyPlan {
-    require(destination.kind == OrganizationKind.JOB || destination.kind == OrganizationKind.FOLDER)
+    require(destination.acceptsPhotoCopies())
     if (intent.destination != destination.id) throw PhotoCopyConflict()
     return reconstructOrganizationPhotoCopy(intent, sources)
 }

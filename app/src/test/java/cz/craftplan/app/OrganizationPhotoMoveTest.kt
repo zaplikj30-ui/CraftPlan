@@ -43,8 +43,10 @@ class OrganizationPhotoMoveTest {
         val folder = node("folder", job.id, OrganizationKind.FOLDER)
         val broken = node("broken", "missing", OrganizationKind.FOLDER)
         val cycle = node("cycle", "cycle", OrganizationKind.FOLDER)
-        assertEquals(listOf(listOf(customer, job), listOf(customer, job, folder)),
-            moveDestinationPaths(listOf(customer, job, folder, broken, cycle)))
+        val nodes = listOf(customer, job, folder, broken, cycle)
+        assertEquals(listOf(listOf(customer, job), listOf(customer, job, folder)), moveDestinationPaths(nodes))
+        assertEquals(listOf(listOf(customer), listOf(customer, job), listOf(customer, job, folder)),
+            moveDestinationPaths(nodes, includeCustomers = true))
     }
     @Test fun noDestinationIsNotReportedWhileLoadingOrAfterReadFailure() {
         assertEquals(OrganizationDestinationAvailability.LOADING,

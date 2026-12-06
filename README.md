@@ -14,6 +14,12 @@ Hlášení z interní verze 1270: při výběru tří fotografií nabídka kopí
 
 **PASS:** 16/16 cílených JVM testů (dostupnost cílů, platné cesty, organizace a výběr), strict offline; Android QA zkompilována včetně scénáře vytvoření zakázky z výběru, přesunu tří fotek a jejich následného přesunu do nové složky. **NOT RUN:** tento scénář na zařízení a APK; fyzicky ověřit v jedné společné sestavě s gestem výběru.
 
+### M2: kopie přímo k zákazníkovi
+
+Rozhodnutí vlastníka 6. 12. 2026: cílem volby Kopírovat fotky je i samostatný zákazník. Zobrazuje se jako `Zákazník / Nezařazené` v nabídce i potvrzení; nevytváří se zakázka ani složka. Pokud v aplikaci není žádný cíl, lze zákazníka založit přímo z dialogu a vrátit se k označeným fotkám. Kopie mají nové identity; původní fotky a kóty nemění umístění. Přesun nadále nabízí zakázky a složky. Pro kopii k zákazníkovi se znovu ověřuje dostupnost cíle při potvrzení zápisu stejně jako u původních cílů. Databázové schéma a formát zálohy jsou beze změny.
+
+**PASS:** 74/74 cílených JVM testů včetně výběru cíle, zachování původního umístění, samostatných identit a čtení zálohy s kopírovacím dokladem. Android QA obsahuje přesun tří fotek do zakázky a složky, kopii k zákazníkovi a samostatný scénář obnovy kopie ze zálohy. **NOT RUN:** fyzická zkouška těchto scénářů, sestavení APK a instalace.
+
 ### M2: výběr fotografií po podržení a tahu
 
 Podržení způsobilé fotografie přidá první položku a následný tah bez zvednutí prstu přidává další v pořadí aktuálního přehledu. Dříve vybrané položky zůstávají označené i při obrácení tahu. Běžný tah bez podržení dál posouvá seznam; kliknutí a dostupné akce výběru se nemění. U okraje se přehled při aktivním tahu posouvá. Skryté položky, nezpůsobilé fotky a složky se tímto gestem nevyberou; gesto nic nezapisuje.
