@@ -48,6 +48,16 @@ Potvrzení nyní vybraný ZIP uvolní až po skutečném přijetí obnovy. V odd
 
 Pole telefonu nebo e-mailu z pracovního návrhu formuláře není součástí verze 1271. Při doplnění musí být nepovinné, uložené odděleně od adresy a poznámky, podporované při úpravě zákazníka a zachované v přenosné záloze, obnově i importu kopie. Starší zálohy musí zůstat čitelné a chybějící hodnotu doplnit jako prázdnou. Tento záznam není implementace ani změna datového schématu.
 
+## M2: závěrečné architektonické posouzení
+
+Předběžná kontrola 6. 12. 2026: interní milník 1270 a praktická zkouška 1271 nejsou totéž jako závěrečná nezávislá kontrola architektury celé M2. Dosavadní nezávislé revize z užších oblastí (zejména příjem/obnova a import jako kopie) a fyzické důkazy použít znovu, ale nepřisuzovat jim větší rozsah. Závěrečné posouzení vztáhnout ke skutečně nainstalované 1271, kódu `7827535b7d8794b5dd461f6e7ec65b3b4833d4ac`, nikoli k poznámkám přidaným později.
+
+- **Zachovat:** organizace zakázek a galerie oddělené od úpravy kót a trvalých revizí. Při přesunu se mění umístění, při kopii vzniká samostatná identita; katalog, původní média a potvrzené revize se nesmějí rozcházet. Kopie fotky už využívá společné mapování identit zálohy.
+- **Hlavní místo k prověření:** `PortableBackupStore` koordinuje víc postupů a některé evidenční služby získává konkrétní vazbou na Room. Projít hranici mezi zápisem archivu, obnovou, Košem a importem do obsazeného prostoru: kdo drží výlučný přístup, kdy se potvrzuje revize a jak se dořeší přerušení. Ponechat sjednocenou ochranu zápisu; oddělovat jen odpovědnosti, pokud je pro to doložený důvod, nikoliv kvůli velikosti souboru.
+- **Brána:** cílená kontrola těchto rozhraní proti kódu 1271, vyhodnotit starší nálezy a současné důkazy, oddělit blokující chyby od úklidu do budoucna. Potvrdit konkrétní návaznosti pro M3: kopie/obnova neztratí nové typy objektů, jejich média ani vazby. Návrhové posouzení M3 je samostatné a předchází zásahu do formátu uložených dat.
+
+Tento záznam je první čtení kódu a rozsahu ověření, nikoliv dokončený audit ani nový fyzický test.
+
 ## Další etapy a jejich závislosti
 
 | Etapa | Nezapomenout před návrhem a při přejímce |
