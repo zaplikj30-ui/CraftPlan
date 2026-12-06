@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   sign:
-    if: github.repository_id == '1466994998' && github.run_attempt == 1 && github.event.head_commit.message == '[sign m2 tablet 1270 protected Lenovo]'
+    if: github.repository_id == '1466994998' && github.run_attempt == 1 && github.event.head_commit.message == '[sign m2 tablet 1271 protected Lenovo]'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -31,7 +31,7 @@ jobs:
           sdkmanager --install 'platforms;android-37.1' 'build-tools;36.0.0'
           python3 .github/scripts/stage-m1-compose-marker.py "$RUNNER_TEMP/m2-compose-marker"
           export CRAFTPLAN_MAVEN_CACHE="$RUNNER_TEMP/m2-compose-marker"
-          ./gradlew --no-daemon --dependency-verification strict --max-workers=2 '-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g' -PcraftplanM2InternalVersionCode=1270 -PcraftplanM2InternalBackups=true -PcraftplanM2InternalOrganization=true :app:assembleRelease :app:lintVitalRelease
+          ./gradlew --no-daemon --dependency-verification strict --max-workers=2 '-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g' -PcraftplanM2InternalVersionCode=1271 -PcraftplanM2InternalBackups=true -PcraftplanM2InternalOrganization=true :app:assembleRelease :app:lintVitalRelease
       - name: Fetch and verify the accepted signed M1 baseline
         env:
           GH_TOKEN: ${{ github.token }}
@@ -80,41 +80,40 @@ jobs:
             "$dir/m1.apk" "$dir/m2.apk" >> "$GITHUB_STEP_SUMMARY"
           cat > "$dir/recipient.pem" <<'PEM'
           -----BEGIN CERTIFICATE-----
-          MIID7zCCAlegAwIBAgIJAM0uj3moSDi8MA0GCSqGSIb3DQEBCwUAMC0xKzApBgNV
-          BAMTIkNyYWZ0UGxhbiBvbmUtdGltZSB0YWJsZXQgdHJhbnNmZXIwHhcNMjYxMjA1
-          MjIxNzEwWhcNMjYxMjA4MjIyMjEwWjAtMSswKQYDVQQDEyJDcmFmdFBsYW4gb25l
-          LXRpbWUgdGFibGV0IHRyYW5zZmVyMIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIB
-          igKCAYEAyqRdzdFXiBAHMqYmYsRnxhimACd6JViNKo5r5qxmqfFRJYdpNzJnsfKq
-          8I8cFMMEuboAtnoTy+qCG/9ZwKPyOqY7fPczfDNkJpPsDvyx4304otUT+7KMQlX1
-          nMJ57Yw/8ibxVzz6UwWthyzav+tQZs/lNZGjmx/9itRoHjFuIWr/DEFzikfXewRr
-          tnoMKtCycUXUxlvgAXFLbgvMeEngrBaHOxQgsUf6j+6TeJ7mgTdl8mmfVexexM4a
-          H4qr2mtqaSEjmBal13k5OicVEKXLNmhgYtNQvfRjb4ceOkt9V9npwE6+TjiECVk6
-          D9NnDGYA649mu0xk8lSvISayJv+uzdkdmZeiypJO+uzQK3GU4qX4SNdFkQrgM4mw
-          VnpQLOorBOmpMue9a+p9Wm3JSXCz5Vzh8r19+oemz/oK8PiCi9cBqpCRpz3oCvH1
-          vnF67Eu7rOA//Cyt27g4Dasij8AcGcG7K5cK87DOVz1aaHkV7jZZekEe5v0NrFB5
-          0Mn4JB75AgMBAAGjEjAQMA4GA1UdDwEB/wQEAwIFIDANBgkqhkiG9w0BAQsFAAOC
-          AYEAIKWIbl4Nl2N2rA6U/KnK82fMJyZtkcfdehl0sMDrcSHFQ7HAmpuuEVryddB5
-          XF+diqtDJ0bVN4h0H2azeeAFP7vxtx2r3z+e4nlm3oeinwBRMwpaU5n4b2wxahI6
-          Lay/058vtBl09r7NOnvx6e+Vn8f9WglkWEBaPfUzGELtLAqd2Hvd0IaDFnafMurb
-          CZQn6d/3ugHZLairlBNhEgmqogH3bE9gJnFoo5uw9jYQ5l1fesxwaeplMcJMt15m
-          HSe0i/S2kNKqj0vVU63f1EAV1y+StvDpfQH7Jzq/+PY0jqrwLLEAtp5R30DjQnx6
-          n/TUMtxi5QPu7Ctc6Lk83M+kHyvTduaBU7aLGZ+YAYDAzBsZ5uTRLe6czbqW3sL7
-          C5fxHECTC6ENDaDFMWIYC/LbEFal+mT93br07FfkLu2Co8cs5ao8NCya76bmqq/i
-          cPby6auv47Y5fvlDRSvylcysoFf3SfZdR3L0/rNdvoL23tYIIqPbzz42OhMRAD5V
-          mlJx
+          MIID6TCCAlGgAwIBAgIJAPxW+VR60/rXMA0GCSqGSIb3DQEBCwUAMCoxKDAmBgNV
+          BAMTH0NyYWZ0UGxhbiAxMjcxIHByaXZhdGUgdHJhbnNmZXIwHhcNMjYxMjA2MDAw
+          OTUzWhcNMjYxMjA5MDAxNDUzWjAqMSgwJgYDVQQDEx9DcmFmdFBsYW4gMTI3MSBw
+          cml2YXRlIHRyYW5zZmVyMIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEA
+          5mxotK7G8O12m5ubUZtoTvKw9ZLKUXWxN5hKMJABQbuTe4nsbEmyuYeNrSUbF060
+          IzKpPDYWji2V+OnHV/ZbfgFZyT/HAvBV2HwODff2YTeMK4Sbp3DMbgK93OXlTpXl
+          MVIZ9DjBB4vrsB+CRCEzueKWvqrZd3DqEZ665Lwdt7xZgMW7iumwqPwYnj/Qff1C
+          IKQ37+1sYdSV9XvQm3JIRuaukbY6wb/7CPyFbHKX7Wz+YlGO/RH54/yhDDCEVPX9
+          TaX/tpptru+HoIWlXEJUm7PtPs/zATVfX2R3bPItySupPTrMXGSVJ8nLxlVPGBj+
+          SxRgjGXYat+K3MyqgCGW783L/O/joOBut+uBwz4Lz3Ats7ZllfZ1YW7BKam2Gxzl
+          AbF9+t0I3sUTVKSFhqgFlHXmZ9B4i367m9jI22InP4UtS5c7H0NzgPl6XG9toC7c
+          t/IO/DVVnAF/K1zk64+ZGhu3Tl8r5kjvnwP6pIlDeSPYmzIE2fW/EFgdeOlGwp8h
+          AgMBAAGjEjAQMA4GA1UdDwEB/wQEAwIFIDANBgkqhkiG9w0BAQsFAAOCAYEAeUSI
+          L1/h51M5uJzWOYMYKZyYRx4bkQkwcUr6fwL1oliMpBVHi0HyZBmGBgDed/HN0zfm
+          6f3eDviQZoUc4AqOnX+ZGgC+LsC5nPmAAWKmvtiSNkxKJwv+DZR1PPsaGlc3IRCX
+          fWcL6earIgSHYBIu9cLQWskc3ELyS1T4Mbpj5iYSIkGa22VC65IooEkqAHZqAFTr
+          2ErUw2T+6JGLXQQqpt+qN7wg8bWJmz+PThl1F6Y7dWcXeyMpgm75V4tEGt/wQE9t
+          dV7frAYz/V8Kch80vD/+FzzFYW/bCnpZNDMdNKhyYE+6fVSXAEpTLEC1SZ6VMtIV
+          ajWmak8ZBkaBrI73rd0eYOJeaK3PuiFVRoOJ+qV7Fh9xZeB4qAoiYblGVRxgHU1l
+          CGaZGcDtjA2utlAyWeT1o+ZtrLwS1G84LxvX5nc1PSAib+ANv6LR1wGScHVpcBYp
+          EdAT/frlxpVRNW1o7tv0KebOOlzNb8+HOyyBfRkZ+jbaj6UYsysdkTJq4HIa
           -----END CERTIFICATE-----
           PEM
           openssl cms -encrypt -binary -aes-256-cbc -outform DER -in "$dir/m2.apk" \
             -out "$dir/m2-tablet.apk.cms" "$dir/recipient.pem"
           "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$dir/m2.apk" > "$dir/m2-badging.txt"
-          grep -Eq "^package: name='cz.craftplan.app' versionCode='1270'" "$dir/m2-badging.txt"
+          grep -Eq "^package: name='cz.craftplan.app' versionCode='1271'" "$dir/m2-badging.txt"
           test -s "$dir/m2-tablet.apk.cms"
           (cd "$dir"; sha256sum m1.apk m2.apk)
           rm -- "$dir/m2.apk"
       - name: Transfer only encrypted APK
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: craftplan-m2-tablet-encrypted-1270
+          name: craftplan-m2-tablet-encrypted-1271
           path: ${{ runner.temp }}/signed-upgrade/m2-tablet.apk.cms
           if-no-files-found: error
           compression-level: 0
