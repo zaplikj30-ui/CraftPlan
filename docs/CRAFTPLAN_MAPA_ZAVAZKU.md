@@ -48,6 +48,22 @@ Potvrzení nyní vybraný ZIP uvolní až po skutečném přijetí obnovy. V odd
 
 Pole telefonu nebo e-mailu z pracovního návrhu formuláře není součástí verze 1271. Při doplnění musí být nepovinné, uložené odděleně od adresy a poznámky, podporované při úpravě zákazníka a zachované v přenosné záloze, obnově i importu kopie. Starší zálohy musí zůstat čitelné a chybějící hodnotu doplnit jako prázdnou. Tento záznam není implementace ani změna datového schématu.
 
+### M3: samostatná pracovní větev
+
+M3 se vyvíjí ve větvi `m3/editor` z ověřeného CraftPlanu 1271, bez změny větve M2 a bez změny nainstalovaných aplikací. Předlohou pro ovládání je návod původního Zaměřovače (tvary, výběr a úchopy, poznámky, vložené fotografie). Přenáší se uživatelský postup, nikoli jeho ukládání ani staré zakázky.
+
+- **M3a — tvary:** nejprve obdélník a čtverec. Obdélník má samostatně zadanou šířku, výšku a jejich popisky. Roh mění geometrii bez změny zadaných rozměrů; protilehlý roh zůstává na místě. Přesun celého tvaru nemění jeho geometrii, hodnoty ani identitu. Lupa sleduje upravovaný roh, ne přesun celku. Čtverec respektuje poměr stran obrazu; jeho kresba není skutečné měření.
+- **M3a — poznámky a přílohy:** přenos bodové poznámky s nezávislou kotvou, textem a více detailními fotografiemi, později i zvukem či jiným schváleným médiem. Příloha smí skončit jen u původní poznámky a až po potvrzeném bezpečném zápisu. Detailní fotografie má samostatné editovatelné kóty. Soukromé poznámky a vložená média se bez vědomé volby nepublikují v PDF.
+- **Další etapy M3:** šipky, úhly, tvary, kreslení a další schválené nástroje; pak orientační instalační šablona s offline PDF, půdorys a nárys, konkrétní instalační dokument s revizemi. Rozsah a závislosti: [mapa závazků](#další-etapy-a-jejich-závislosti).
+
+První krok implementace: samostatná geometrie tvarů v souřadnicích fotografie. Další krok je napojení výběru a gest, Undo/Redo a stejného bezpečného ukládání jako u kót. Před povolením v běžném editoru ověřit čtení starších revizí, otevření po restartu, kopii a obnovu ze zálohy. Zatím žádné nové tlačítko ani změna formátu úložiště, APK, Actions ani zkouška M3 na tabletu.
+
+**Ověřeno (6. 12. 2026):** strict offline JVM 56/56 (6 nových testů geometrie, 44 existujících regresí kót, 6 formátu revizí). Obdélník normalizuje směr tahu, čtverec zohledňuje poměr stran zobrazené fotografie, fungují i okraje mimo fotku a přesun/tažení rohu; nepřípustný tvar nevznikne.
+
+**Reference M3b:** [Orientační instalační plán IKEA](https://www.ikea.com/cz/cs/files/pdf/d6/03/d6037b3d/kitchen_schema_fy20_czhusk.pdf) jako příklad nárysu s očíslovanými body a legendou. Nepřebírat jeho rozměry jako výchozí pravidlo, grafiku ani značku; pro zakázku vyžadovat ruční potvrzení vlastních poloh.
+
+Brána pro první ukládané tvary: po přidání tvaru musí zůstat staré JPEG/PNG/HEIF revize čitelné. Kromě `DocumentRepository` a `SnapshotCodec` ověřit čtení archivu, kopírování fotky v aplikaci a import zálohy jako kopie: nový obsah musí zůstat editovatelný a zkopírované prvky nesmějí sdílet zaměnitelné identity s originálem. Nepoužít falešnou kótu jako způsob uložení tvaru.
+
 ## Další etapy a jejich závislosti
 
 | Etapa | Nezapomenout před návrhem a při přejímce |
