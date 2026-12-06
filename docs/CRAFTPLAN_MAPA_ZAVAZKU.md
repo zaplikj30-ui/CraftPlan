@@ -66,6 +66,14 @@ První krok implementace: samostatná geometrie tvarů v souřadnicích fotograf
 
 Brána pro první ukládané tvary: po přidání tvaru musí zůstat staré JPEG/PNG/HEIF revize čitelné. Kromě `DocumentRepository` a `SnapshotCodec` ověřit čtení archivu, kopírování fotky v aplikaci a import zálohy jako kopie: nový obsah musí zůstat editovatelný a zkopírované prvky nesmějí sdílet zaměnitelné identity s originálem. Nepoužít falešnou kótu jako způsob uložení tvaru.
 
+### M3: architektonické hranice před napojením
+
+- **Editor fotografie:** nástroje mají samostatnou geometrii, výběr/gesta a vykreslení; sdílejí pohled na snímek, lupu a návrat změn. Tvar, kóta a bodová poznámka mají vlastní stabilní identitu a typ. Rozměr zadaný člověkem se nemění při posunu geometrie. Jeden uživatelský krok se vrací celý; ukázka tahu nesmí sama zapisovat.
+- **Zakázka, instalační plán a půdorys:** samostatné editovatelné dokumenty navázané identitami, ne další režimy uvnitř editoru fotografie. Výchozí šablona není dokument zákazníka. Plán lze založit i bez půdorysu. Půdorys váže stěnu k fotografii, nevytváří další fyzickou kopii snímku. PDF se generuje z konkrétní čitelné revize a nesmí měnit zdrojový dokument.
+- **Společná ochrana dat:** nadále využít ověřený princip celé potvrzené revize, oddělené ukládání médií, bezpečný zápis a obnovu. Nové typy revizí a médií musí mít výslovně řešenou kompatibilitu, obnovu, koš a kopii; nezavádět nový samostatný soubor vedle normální zálohy, který by mohla vynechat. Dnes `DocumentSnapshot`, `DimensionHistory` a mapování identit při kopii znají jen kóty. První změna trvalého formátu se proto ověří najednou v editoru, opravdovém uložení/znovuotevření, záloze a obou cestách kopie; starší verze musí data buď číst bez ztráty, nebo novější obsah výslovně odmítnout. Přílohy přidat až po ověření zápisu média a jeho svázání s poznámkou, zejména při přerušení a změně otevřeného cíle.
+
+Rozsah posouzení: cílená kontrola dnešních rozhraní editoru, revizí a kopírování, nikoliv schválení nového formátu či nezávislý audit. Bez plošného přepisu M1/M2, další hranice ověřovat před každým zásahem do trvalého ukládání.
+
 ## Další etapy a jejich závislosti
 
 | Etapa | Nezapomenout před návrhem a při přejímce |
