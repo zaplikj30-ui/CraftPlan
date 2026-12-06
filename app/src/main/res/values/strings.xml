@@ -408,6 +408,8 @@
     <string name="photo_add_unknown_geometry">Nepodařilo se bezpečně ověřit orientaci fotografie. Originál se nezměnil; rozpracovaný import zůstává v nabídce Obnova.</string>
     <string name="organization_add">Přidat</string>
     <string name="organization_repeat">Opakovat</string>
+    <string name="organization_home">Hlavní obrazovka</string>
+    <string name="organization_home_job_counts">Složky: %1$d · Fotky: %2$d</string>
     <string name="organization_jobs">Zakázky</string>
     <string name="organization_drafts">Rozpracované zaměření</string>
     <string name="organization_unassigned">Nezařazené</string>
@@ -430,6 +432,16 @@
     <string name="organization_save_job">Uložit zakázku</string>
     <string name="organization_save_folder">Uložit složku</string>
     <string name="organization_save_customer">Uložit zákazníka</string>
+    <string name="organization_customer_search">Hledat zákazníka</string>
+    <string name="organization_no_customers">Zatím tu není žádný zákazník.</string>
+    <string name="organization_customer_no_matches">Žádný zákazník neodpovídá hledání.</string>
+    <string name="organization_customer_job_count">Zakázky: %1$d</string>
+    <string name="organization_fields_optional">Všechna pole jsou nepovinná.</string>
+    <string name="organization_customer_name">Jméno nebo název</string>
+    <string name="organization_job_name">Název zakázky</string>
+    <string name="organization_customer_address">Adresa zákazníka</string>
+    <string name="organization_job_address">Adresa zakázky</string>
+    <string name="organization_label_unnamed_customer">Zákazník bez názvu</string>
     <string name="organization_choose_customer">Vyber zákazníka pro zakázku</string>
     <string name="organization_kind_customer">Zákazník</string>
     <string name="organization_kind_job">Zakázka</string>

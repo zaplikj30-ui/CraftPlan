@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -18,6 +19,9 @@ import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.rememberDrawerState
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -33,6 +37,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -44,6 +49,7 @@ import androidx.compose.ui.unit.dp
 import java.text.DateFormat
 import java.util.Date
 import java.util.UUID
+import kotlinx.coroutines.launch
 
 @Composable
 internal fun OrganizationHome(
@@ -64,7 +70,9 @@ internal fun OrganizationHome(
         if (canNavigate && !state.organizationCopyChecked) state.refreshOrganizationCopies()
     }
     val locationReady = state.organizationNodeId == null || current != null
-    var menu by rememberSaveable { mutableStateOf(false) }
+    val drawer = rememberDrawerState(DrawerValue.Closed)
+    val drawerScope = rememberCoroutineScope()
+    var addPanel by rememberSaveable { mutableStateOf(false) }
     var galleryMenu by rememberSaveable { mutableStateOf(false) }
     val viewMode = state.organizationViewMode
     var gallery by rememberSaveable { mutableStateOf<GallerySource?>(null) }
@@ -73,6 +81,7 @@ internal fun OrganizationHome(
     var backupSettings by rememberSaveable { mutableStateOf(false) }
     var photoSettings by rememberSaveable { mutableStateOf<PhotoSettingsEntry?>(null) }
     var selectCustomer by rememberSaveable { mutableStateOf(false) }
+    var customerSearch by rememberSaveable(selectCustomer) { mutableStateOf("") }
     var formKind by rememberSaveable { mutableStateOf<OrganizationKind?>(null) }
     var formParent by rememberSaveable { mutableStateOf<String?>(null) }
     var formId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -92,6 +101,7 @@ internal fun OrganizationHome(
     }
     val photos = state.importedPhotos
     val hasRecovered = remember(photos.trashEntries) { photos.trashEntries.any { it.restoredToRecovery } }
+    val homeJobs = remember(nodes, photos) { projectHomeJobs(nodes.orEmpty(), photos) }
     val trashCanMutate = state.photoListStatus == PhotoListStatus.READY && state.organizationCopyReady &&
         state.organizationCopyWork?.let { it.receipt != null } != false
 
@@ -340,6 +350,8 @@ internal fun OrganizationHome(
         OrganizationPhotoSettings(state) {
             photoSettings = null
             settings = entry == PhotoSettingsEntry.SETTINGS
+            if (entry == PhotoSettingsEntry.ADD) addPanel = true
+            if (entry == PhotoSettingsEntry.DRAWER) drawerScope.launch { drawer.open() }
         }
     }
     if (selectCustomer) {
@@ -351,12 +363,23 @@ internal fun OrganizationHome(
             onDismissRequest = ::dismissCustomerPicker,
             title = { Text(stringResource(R.string.organization_choose_customer)) },
             text = {
-                LazyColumn {
-                    itemsIndexed(nodes.orEmpty().filter { it.kind == OrganizationKind.CUSTOMER }, key = { _, node -> node.id }) { _, customer ->
-                        TextButton(onClick = {
-                            selectCustomer = false
-                            create(OrganizationKind.JOB, customer.id)
-                        }) { Text(nodeLabel(customer)) }
+                val customers = remember(nodes, customerSearch) { filterOrganizationCustomers(nodes.orEmpty(), customerSearch) }
+                val counts = remember(nodes) {
+                    nodes.orEmpty().filter { it.kind == OrganizationKind.JOB }.groupingBy { it.parentId }.eachCount()
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(customerSearch, { if (it.length <= 200) customerSearch = it },
+                        modifier = Modifier.fillMaxWidth(), singleLine = true,
+                        label = { Text(stringResource(R.string.organization_customer_search)) })
+                    if (customers.isEmpty()) Text(stringResource(if (customerSearch.isBlank())
+                        R.string.organization_no_customers else R.string.organization_customer_no_matches))
+                    else LazyColumn(Modifier.heightIn(max = 220.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        itemsIndexed(customers, key = { _, node -> node.id }) { _, customer ->
+                            OrganizationCustomerChoice(customer, counts[customer.id] ?: 0) {
+                                selectCustomer = false
+                                create(OrganizationKind.JOB, customer.id)
+                            }
+                        }
                     }
                 }
             },
@@ -383,6 +406,10 @@ internal fun OrganizationHome(
                 kind, state.organizationBusy, state.organizationFailed,
                 onDismiss = { if (!state.organizationBusy) dismissForm() },
                 advancesToJob = customerForNewJob && kind == OrganizationKind.CUSTOMER,
+                customerName = if (kind == OrganizationKind.JOB)
+                    (customerDraft?.firstOrNull()?.trim()?.takeIf(String::isNotEmpty)
+                        ?: nodes?.firstOrNull { it.id == formParent }?.let { nodeLabel(it) }
+                        ?: stringResource(R.string.organization_label_unnamed_customer)) else null,
                 onSave = { name, address, note ->
                     if (customerForNewJob && kind == OrganizationKind.CUSTOMER) {
                         customerDraft = arrayListOf(name, address, note)
@@ -405,7 +432,35 @@ internal fun OrganizationHome(
             )
         }
     }
-    Column(screen.padding(horizontal = 16.dp, vertical = 8.dp)) {
+    fun chooseDrawerAction(action: () -> Unit) {
+        drawerScope.launch { drawer.close(); action() }
+    }
+    ModalNavigationDrawer(
+        modifier = screen,
+        drawerState = drawer,
+        gesturesEnabled = drawer.isOpen,
+        drawerContent = {
+            OrganizationMainDrawer(
+                drawerState = drawer,
+                backupLabel = state.portableBackup.settingsLabel.takeIf { backupAvailable },
+                showPractice = context.wideBackupEnabled(),
+                showTools = BuildConfig.ENABLE_STRESS_TOOLS,
+                onClose = { drawerScope.launch { drawer.close() } },
+                onHome = { chooseDrawerAction { gallery = null; state.restoreOrganizationLocation(false, null) } },
+                onDrafts = { chooseDrawerAction { openGallerySource(GallerySource.DRAFTS) } },
+                onJobs = { chooseDrawerAction { gallery = null; state.showCustomers() } },
+                onSettings = { chooseDrawerAction { settings = true } },
+                onPhotoSettings = { chooseDrawerAction { photoSettings = PhotoSettingsEntry.DRAWER } },
+                onBackup = { chooseDrawerAction { backupSettings = true } },
+                onTrash = { chooseDrawerAction { state.clearOrganizationTrashMessage(); trashDialog = true } },
+                onPractice = { chooseDrawerAction {
+                    context.startActivity(android.content.Intent(context, TrashPracticeActivity::class.java))
+                } },
+                onTools = { chooseDrawerAction { tools = !tools } },
+            )
+        },
+    ) {
+    Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
         if (inBranchSelection) {
             OrganizationSelectionBar(selectedBranches.size, selectableBranches.size, canNavigate,
                 onClose = { branchIds = emptySet() },
@@ -428,27 +483,8 @@ internal fun OrganizationHome(
             )
         } else Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             if (root && gallery == null) {
-                Box {
-                    IconButton(onClick = { menu = true }, enabled = canNavigate) {
-                        Icon(painterResource(R.drawable.ic_home_menu), stringResource(R.string.organization_menu))
-                    }
-                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                        DropdownMenuItem(text = { Text(stringResource(R.string.organization_trash)) },
-                            onClick = { menu = false; state.clearOrganizationTrashMessage(); trashDialog = true })
-                        DropdownMenuItem(text = { Text(stringResource(R.string.editor_settings)) },
-                            onClick = { menu = false; settings = true })
-                        if (context.wideBackupEnabled()) {
-                            DropdownMenuItem(text = { Text(stringResource(R.string.trash_practice_title)) },
-                                onClick = {
-                                    menu = false
-                                    context.startActivity(android.content.Intent(context, TrashPracticeActivity::class.java))
-                                })
-                        }
-                        if (BuildConfig.ENABLE_STRESS_TOOLS) {
-                            DropdownMenuItem(text = { Text(stringResource(R.string.home_tools_open)) },
-                                onClick = { menu = false; tools = !tools })
-                        }
-                    }
+                IconButton(onClick = { drawerScope.launch { drawer.open() } }, enabled = canNavigate) {
+                    Icon(painterResource(R.drawable.ic_home_menu), stringResource(R.string.organization_menu))
                 }
             } else {
                 TextButton(onClick = ::back, enabled = canNavigate) {
@@ -474,7 +510,7 @@ internal fun OrganizationHome(
                     }, style = MaterialTheme.typography.titleLarge, maxLines = 2,
                 )
             }
-            OrganizationViewMenu(viewMode, canNavigate, state::chooseOrganizationViewMode)
+            if (gallery == null) OrganizationViewMenu(viewMode, canNavigate, state::chooseOrganizationViewMode)
             if (current?.kind == OrganizationKind.CUSTOMER || current?.kind == OrganizationKind.JOB) {
                 val node = checkNotNull(current)
                 IconButton(onClick = { state.openOrganizationDetails(node.id) }, enabled = canNavigate) {
@@ -505,19 +541,22 @@ internal fun OrganizationHome(
             }
         }
         if (!inSelection) gallery?.let { source ->
-            Box {
-                OutlinedButton(onClick = { galleryMenu = true }, enabled = canNavigate) {
-                    Text(stringResource(R.string.organization_gallery_show, stringResource(source.label)))
-                }
-                DropdownMenu(expanded = galleryMenu && canNavigate, onDismissRequest = { galleryMenu = false }) {
-                    for (option in GallerySource.entries) {
-                        if (option == GallerySource.RECOVERED && !hasRecovered) continue
-                        DropdownMenuItem(
-                            text = { Text(stringResource(option.label)) },
-                            onClick = { galleryMenu = false; openGallerySource(option) },
-                        )
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(1f)) {
+                    OutlinedButton(onClick = { galleryMenu = true }, enabled = canNavigate) {
+                        Text(stringResource(R.string.organization_gallery_show, stringResource(source.label)))
+                    }
+                    DropdownMenu(expanded = galleryMenu && canNavigate, onDismissRequest = { galleryMenu = false }) {
+                        for (option in GallerySource.entries) {
+                            if (option == GallerySource.RECOVERED && !hasRecovered) continue
+                            DropdownMenuItem(
+                                text = { Text(stringResource(option.label)) },
+                                onClick = { galleryMenu = false; openGallerySource(option) },
+                            )
+                        }
                     }
                 }
+                OrganizationViewMenu(viewMode, canNavigate, state::chooseOrganizationViewMode)
             }
         }
         if (BuildConfig.ENABLE_STRESS_TOOLS) DiagnosticsOverlay(state)
@@ -553,9 +592,11 @@ internal fun OrganizationHome(
         ) {
             if (root && gallery == null) {
                 item(span = { GridItemSpan(maxLineSpan) }) {
-                    Button(onClick = state::showCustomers, enabled = canNavigate && !inSelection) {
-                        Text(stringResource(R.string.organization_jobs))
-                    }
+                    OrganizationJobsHeading(canNavigate && !inSelection, onOpen = state::showCustomers)
+                }
+                if (!inSelection) itemsIndexed(homeJobs, key = { _, job -> "home-job:${job.job.id}" },
+                    span = { _, _ -> GridItemSpan(maxLineSpan) }) { _, card ->
+                    OrganizationJobCard(card, canNavigate) { state.showOrganizationNode(card.job.id) }
                 }
                 item(span = { GridItemSpan(maxLineSpan) }) {
                     Text(stringResource(R.string.organization_drafts), style = MaterialTheme.typography.titleMedium)
@@ -640,14 +681,16 @@ internal fun OrganizationHome(
                 }
             },
             onPhotoSettings = { photoSettings = PhotoSettingsEntry.ADD },
+            addPanelOpen = addPanel, onAddPanelOpen = { addPanel = it },
             modifier = Modifier.fillMaxWidth(),
             allowAutomaticRecovery = root && gallery == null && !settings && !backupSettings &&
                 photoSettings == null && !inSelection,
         )
     }
+    }
 }
 
-private enum class PhotoSettingsEntry { ADD, SETTINGS }
+private enum class PhotoSettingsEntry { ADD, SETTINGS, DRAWER }
 
 private enum class GallerySource(val label: Int) {
     ALL(R.string.organization_all_photos),
@@ -671,6 +714,7 @@ private fun OrganizationForm(
     kind: OrganizationKind, busy: Boolean, failed: Boolean,
     onDismiss: () -> Unit, onSave: (String, String, String) -> Unit,
     initial: OrganizationNode? = null, conflict: Boolean = false, advancesToJob: Boolean = false,
+    customerName: String? = null,
 ) {
     var name by rememberSaveable { mutableStateOf(initial?.name.orEmpty()) }
     var address by rememberSaveable { mutableStateOf(initial?.address.orEmpty()) }
@@ -684,13 +728,23 @@ private fun OrganizationForm(
         })) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (kind != OrganizationKind.FOLDER) Text(stringResource(R.string.organization_fields_optional),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (customerName != null) OrganizationFormCustomerBadge(customerName)
                 OutlinedTextField(name, { if (it.length <= 200) name = it }, singleLine = true,
-                    enabled = !busy, label = { Text(stringResource(R.string.organization_name)) })
+                    modifier = Modifier.fillMaxWidth(), enabled = !busy, label = { Text(stringResource(when (kind) {
+                        OrganizationKind.CUSTOMER -> R.string.organization_customer_name
+                        OrganizationKind.JOB -> R.string.organization_job_name
+                        OrganizationKind.FOLDER -> R.string.organization_name
+                    })) })
                 if (kind != OrganizationKind.FOLDER) {
                     OutlinedTextField(address, { if (it.length <= 500) address = it }, singleLine = true,
-                        enabled = !busy, label = { Text(stringResource(R.string.organization_address)) })
+                        modifier = Modifier.fillMaxWidth(), enabled = !busy, label = {
+                            Text(stringResource(if (kind == OrganizationKind.JOB) R.string.organization_job_address
+                                else R.string.organization_customer_address))
+                        })
                     OutlinedTextField(note, { if (it.length <= 4_000) note = it }, maxLines = 3,
-                        enabled = !busy, label = { Text(stringResource(R.string.organization_note)) })
+                        modifier = Modifier.fillMaxWidth(), enabled = !busy, label = { Text(stringResource(R.string.organization_note)) })
                 }
                 if (advancesToJob) Text(stringResource(R.string.organization_customer_then_job))
                 if (failed) Text(stringResource(R.string.organization_save_failed))
@@ -711,28 +765,5 @@ private fun OrganizationForm(
         dismissButton = {
             TextButton(onClick = onDismiss, enabled = !busy) { Text(stringResource(R.string.cancel_value)) }
         },
-    )
-}
-
-@Composable
-private fun OrganizationPhotoSettings(state: PhotoEditorState, onDismiss: () -> Unit) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.organization_photo_settings)) },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                CameraOptions(state.photoCamera, state::choosePhotoCamera)
-                for (forCamera in listOf(true, false)) {
-                    val label = stringResource(if (forCamera) R.string.photo_quality_camera_default
-                        else R.string.photo_quality_import_default)
-                    Text(label)
-                    PhotoQualityPicker(
-                        if (forCamera) state.photoQualityPreferences.camera else state.photoQualityPreferences.imported,
-                        true, { state.setDefaultPhotoQuality(forCamera, it) }, label = label,
-                    )
-                }
-            }
-        },
-        confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(android.R.string.ok)) } },
     )
 }

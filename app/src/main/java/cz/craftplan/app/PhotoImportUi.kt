@@ -181,6 +181,7 @@ internal fun PhotoImportControls(
     node: OrganizationNode?, contextReady: Boolean,
     onNewNode: (OrganizationAction) -> Unit,
     onPhotoSettings: () -> Unit,
+    addPanelOpen: Boolean, onAddPanelOpen: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
     allowAutomaticRecovery: Boolean = true,
 ) {
@@ -272,6 +273,7 @@ internal fun PhotoImportControls(
     val listStatus = state.photoListStatus
     val listEnabled = enabled && !seriesActive && listStatus != PhotoListStatus.LOADING
 
+    val addEnabled = canTakePhoto && contextReady && !state.organizationBusy
     Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
         if (seriesActive) {
             TextButton(onClick = state::stopCameraSeries, enabled = enabled && state.captureInFlight == null) {
@@ -304,28 +306,13 @@ internal fun PhotoImportControls(
             }
             PhotoListStatus.READY -> Unit
         }
-        var addMenu by remember { mutableStateOf(false) }
-        val addEnabled = canTakePhoto && contextReady && !state.organizationBusy
         val quickButton = Modifier.size(width = 72.dp, height = 56.dp)
         val quickShape = RoundedCornerShape(12.dp)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box {
-                FilledIconButton(onClick = { addMenu = true }, enabled = addEnabled,
-                    modifier = quickButton, shape = quickShape) {
-                    Icon(painterResource(R.drawable.ic_home_add), stringResource(R.string.organization_add),
-                        Modifier.size(28.dp))
-                }
-                DropdownMenu(expanded = addMenu && addEnabled, onDismissRequest = { addMenu = false }) {
-                    for (action in actions) {
-                        DropdownMenuItem(text = { Text(stringResource(action.label)) },
-                            onClick = { addMenu = false; runAction(action) })
-                    }
-                    DropdownMenuItem(text = { Text(stringResource(R.string.organization_photo_settings)) },
-                        leadingIcon = {
-                            Icon(painterResource(R.drawable.ic_photo_settings), contentDescription = null)
-                        },
-                        onClick = { addMenu = false; onPhotoSettings() })
-                }
+            FilledIconButton(onClick = { onAddPanelOpen(true) }, enabled = addEnabled,
+                modifier = quickButton, shape = quickShape) {
+                Icon(painterResource(R.drawable.ic_home_add), stringResource(R.string.organization_add),
+                    Modifier.size(28.dp))
             }
             val repeat = state.lastOrganizationAction?.takeIf { it in actions }
             FilledTonalIconButton(onClick = { repeat?.let(::runAction) }, enabled = addEnabled && repeat != null,
@@ -342,6 +329,13 @@ internal fun PhotoImportControls(
             }
         }
     }
+
+    if (addPanelOpen && addEnabled) OrganizationAddPanel(
+        actions = actions,
+        onDismiss = { onAddPanelOpen(false) },
+        onPhotoSettings = { onAddPanelOpen(false); onPhotoSettings() },
+        onAction = { onAddPanelOpen(false); runAction(it) },
+    )
 
     val noReview = state.cameraPreviewId == null && state.importCandidate == null && !state.cameraReviewHidden
     val canOffer = allowAutomaticRecovery && noReview && !recoveryOpen && !state.newPhotoFailed &&
